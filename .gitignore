@@ -1,1 +1,12 @@
 /target
+
+# Pictures and logs the tests and the trace build write
+*.log
+/*.png
+
+# Never in a repo
+.env*
+*.pem
+*.pfx
+*.key
+.claude/settings.local.json

@@ -5,9 +5,9 @@
 //! closed or minimized drops its snow.
 //!
 //! Every flake is a small picture the desktop compositor moves on its own thread, at the
-//! screen's refresh rate, so falling snow costs Limani next to nothing: it only starts each
+//! screen's refresh rate, so falling snow costs Macbar next to nothing: it only starts each
 //! flake's fall and is told when it ends. The drifts are strips of pictures that are drawn
-//! again, a little at a time, only while snow lands on them or is swept off. Limani looks at
+//! again, a little at a time, only while snow lands on them or is swept off. Macbar looks at
 //! the pointer and the windows as often as the screen shows a frame while something is being
 //! swept or dragged, and a few times a second otherwise.
 //!
@@ -422,8 +422,8 @@ impl Stage {
                     | WS_EX_TOPMOST
                     | WS_EX_NOACTIVATE
                     | WS_EX_NOREDIRECTIONBITMAP,
-                w!("LimaniSeason"),
-                w!("Limani"),
+                w!("MacbarSeason"),
+                w!("Macbar"),
             )?;
             let window = Window(hwnd);
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);

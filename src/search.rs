@@ -89,41 +89,12 @@ impl Entry {
     }
 }
 
-/// How well `name` matches `query`, both lower case; 0 is no match.
+/// How well `name` matches `query`, both lower case; 0 is no match. Loose matches, 300 and
+/// less, count too.
 fn name_score(name: &str, query: &str) -> i32 {
-    if query.is_empty() {
-        return 0;
-    }
-    if name == query {
-        return 1000;
-    }
-    if name.starts_with(query) {
-        return 900;
-    }
-    let words: Vec<&str> = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.iter().any(|w| w.starts_with(query)) {
-        return 800;
-    }
-    // "vsc" for Visual Studio Code.
-    let initials: String = words.iter().filter_map(|w| w.chars().next()).collect();
-    if query.chars().count() >= 2 && initials.starts_with(query) {
-        return 760;
-    }
-    if name.contains(query) {
-        return 600;
-    }
-    // Every word starting one of the name's, in any order: "mouse speed" for "Change mouse
-    // pointer speed".
-    let query_words: Vec<&str> = query.split_whitespace().collect();
-    if query_words.len() >= 2
-        && query_words
-            .iter()
-            .all(|q| words.iter().any(|w| w.starts_with(q)))
-    {
-        return 650;
+    let close = close_score(name, query);
+    if close > 0 || query.is_empty() {
+        return close;
     }
     // The letters in runs, each run starting a word: "dis c" in "Disk Cleanup". Only for
     // longer queries, as short ones match nearly everything this way.
@@ -133,6 +104,46 @@ fn name_score(name: &str, query: &str) -> i32 {
     // One letter left out: "chrme" for Chrome.
     if query.chars().count() >= 4 && misses_letter(name, query) {
         return 250;
+    }
+    0
+}
+
+/// `name_score` without the loose matches. It runs for every file at every keystroke, so it
+/// takes no memory.
+fn close_score(name: &str, query: &str) -> i32 {
+    if query.is_empty() {
+        return 0;
+    }
+    if name == query {
+        return 1000;
+    }
+    if name.starts_with(query) {
+        return 900;
+    }
+    let words = || {
+        name.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+    };
+    let within = name.contains(query);
+    if within && words().any(|w| w.starts_with(query)) {
+        return 800;
+    }
+    // "vsc" for Visual Studio Code.
+    let mut initials = words().filter_map(|w| w.chars().next());
+    if query.chars().nth(1).is_some() && query.chars().all(|q| initials.next() == Some(q)) {
+        return 760;
+    }
+    if within {
+        return 600;
+    }
+    // Every word starting one of the name's, in any order: "mouse speed" for "Change mouse
+    // pointer speed".
+    if query.split_whitespace().nth(1).is_some()
+        && query
+            .split_whitespace()
+            .all(|q| words().any(|w| w.starts_with(q)))
+    {
+        return 650;
     }
     0
 }
@@ -188,7 +199,11 @@ fn misses_letter(name: &str, query: &str) -> bool {
 /// How well `entry` matches `query` (lower case), counting how often it's been opened.
 fn score(entry: &Entry, query: &str, uses: &HashMap<String, u32>) -> i32 {
     let name = entry.lower.as_str();
-    let mut best = name_score(name, query);
+    // Loose matches are only worth it for apps' names; elsewhere they're mostly noise.
+    let mut best = match entry.kind {
+        Kind::App => name_score(name, query),
+        _ => close_score(name, query),
+    };
     let keywords = entry.lower_keywords.as_str();
     if best == 0 && !keywords.is_empty() {
         best = keywords
@@ -213,7 +228,6 @@ fn score(entry: &Entry, query: &str, uses: &HashMap<String, u32>) -> i32 {
             best = 520;
         }
     }
-    // Loose matches are only worth it for apps' names; elsewhere they're mostly noise.
     if best == 0 || (best <= 300 && entry.kind != Kind::App) {
         return 0;
     }
@@ -249,7 +263,7 @@ pub struct Sources {
     pub documents: bool,
     pub calculator: bool,
     pub web: bool,
-    /// Ctrl+2's filter: nothing but files and folders, not even Limani's own settings.
+    /// Ctrl+2's filter: nothing but files and folders, not even Macbar's own settings.
     pub only_files: bool,
 }
 
@@ -284,8 +298,8 @@ impl Sources {
     fn lists(self, entry: &Entry) -> bool {
         match entry.kind {
             Kind::App => self.apps,
-            // Limani's own settings are the way back to these switches.
-            Kind::Setting => self.settings || (entry.target == LIMANI_SETTINGS && !self.only_files),
+            // Macbar's own settings are the way back to these switches.
+            Kind::Setting => self.settings || (entry.target == MACBAR_SETTINGS && !self.only_files),
             Kind::Folder => self.folders,
             Kind::File => self.documents,
         }
@@ -522,14 +536,14 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ),
     ("Recovery", "ms-settings:recovery", "reset restore"),
     (
-        "Limani Settings",
-        LIMANI_SETTINGS,
+        "Macbar Settings",
+        MACBAR_SETTINGS,
         "dock menu bar magnification spotlight",
     ),
 ];
 
-/// Opens Limani's own settings window rather than a page of Windows'.
-pub const LIMANI_SETTINGS: &str = "limani:settings";
+/// Opens Macbar's own settings window rather than a page of Windows'.
+pub const MACBAR_SETTINGS: &str = "macbar:settings";
 
 fn settings_entries() -> Vec<Entry> {
     SETTINGS
@@ -716,7 +730,7 @@ fn gather(index: &Mutex<Index>, generation: u64, done: &dyn Fn()) {
     let mut cache = format!("{CACHE_HEADER}\n");
     let mut changed = false;
     for root in &roots {
-        let found = walk(root, MAX_PER_FOLDER);
+        let found = walk(root, MAX_PER_FOLDER, &roots);
         let source = Source::Folder(root.clone());
         changed |= lock(index).part(&source) != Some(found.as_slice());
         cache.push_str(&cache_section(root, &found));
@@ -852,12 +866,12 @@ const SKIP: &[&str] = &[
 ];
 const MAX_DEPTH: usize = 6;
 /// The most entries one folder adds, so a huge one can't use up what the others should have.
-const MAX_PER_FOLDER: usize = 10_000;
+const MAX_PER_FOLDER: usize = 40_000;
 
 /// The files and folders under `root`, at most `limit` of them, the nearest first: a folder is
 /// read through before any folder inside it, so a budget that runs out costs the deepest files
-/// and not the top ones.
-fn walk(root: &Path, limit: usize) -> Vec<Entry> {
+/// and not the top ones. A folder in `apart` is looked through on its own, so not again here.
+fn walk(root: &Path, limit: usize, apart: &[PathBuf]) -> Vec<Entry> {
     let mut entries = Vec::new();
     let mut queue = VecDeque::from([(root.to_path_buf(), 0usize)]);
     while let Some((dir, depth)) = queue.pop_front() {
@@ -877,6 +891,9 @@ fn walk(root: &Path, limit: usize) -> Vec<Entry> {
             let path = item.path();
             if kind.is_dir() {
                 if SKIP.iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                    continue;
+                }
+                if apart.contains(&path) {
                     continue;
                 }
                 if depth < MAX_DEPTH {
@@ -912,7 +929,7 @@ fn path_entry(name: &str, path: PathBuf, folder: bool, here: &str) -> Entry {
     Entry::new(shown, Kind::File, target, here, "")
 }
 
-const CACHE_HEADER: &str = "limani search cache 1";
+const CACHE_HEADER: &str = "macbar search cache 1";
 
 fn cache_path() -> Option<PathBuf> {
     Some(crate::settings::path()?.with_file_name("search-index.txt"))
@@ -1093,8 +1110,8 @@ mod tests {
             hits(&find(&entries, "sound", &HashMap::new(), folders)),
             ["Sounds"]
         );
-        let limani = find(&settings_entries(), "limani", &HashMap::new(), none);
-        assert_eq!(hits(&limani), ["Limani Settings"]);
+        let macbar = find(&settings_entries(), "macbar", &HashMap::new(), none);
+        assert_eq!(hits(&macbar), ["Macbar Settings"]);
     }
 
     #[test]
@@ -1110,8 +1127,8 @@ mod tests {
             hits(&find(&entries, "sound", &HashMap::new(), only)),
             ["Sounds", "sound.txt"]
         );
-        // Neither the calculator, the web search nor Limani's settings.
-        let lines = find(&entries, "limani", &HashMap::new(), only);
+        // Neither the calculator, the web search nor Macbar's settings.
+        let lines = find(&entries, "macbar", &HashMap::new(), only);
         assert!(lines.is_empty());
         assert!(find(&entries, "2+2", &HashMap::new(), only).is_empty());
         // Whatever is switched off in Settings stays off.
@@ -1174,6 +1191,44 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "times a look through this PC's own folders: run with --nocapture"]
+    fn time_my_folders() {
+        let roots = crate::search_sources::user_folders();
+        let mut all = Vec::new();
+        let start = Instant::now();
+        for root in &roots {
+            let one = Instant::now();
+            let found = walk(root, MAX_PER_FOLDER, &roots);
+            println!(
+                "{:>6} in {:>4} ms  {}",
+                found.len(),
+                one.elapsed().as_millis(),
+                root.display()
+            );
+            all.extend(found);
+        }
+        let bytes: usize = all
+            .iter()
+            .map(|e| size_of::<Entry>() + e.name.len() * 2 + e.target.len() + e.detail.len())
+            .sum();
+        println!(
+            "{} in all, {} ms, {} MB",
+            all.len(),
+            start.elapsed().as_millis(),
+            bytes >> 20
+        );
+        for query in ["r", "res", "resume", "trading bot", "calc", "offhand"] {
+            let one = Instant::now();
+            let lines = find(&all, query, &HashMap::new(), Sources::ALL);
+            println!(
+                "{query}: {} lines in {} us",
+                lines.len(),
+                one.elapsed().as_micros()
+            );
+        }
+    }
+
+    #[test]
     #[ignore = "searches this PC's settings: run with --nocapture"]
     fn try_real_setting_searches() {
         let mut entries = settings_entries();
@@ -1201,7 +1256,7 @@ mod tests {
 
     /// An empty folder of this test's own, made fresh.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("limani-search-{}-{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("macbar-search-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1227,7 +1282,7 @@ mod tests {
                     .join(format!("deep{n}.txt")),
             );
         }
-        let found = walk(&root, 12);
+        let found = walk(&root, 12, &[]);
         assert_eq!(found.len(), 12);
         let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
         for n in 0..5 {
@@ -1246,8 +1301,8 @@ mod tests {
             touch(&big.join(format!("{n}.txt")));
         }
         touch(&small.join("only.txt"));
-        assert_eq!(walk(&big, 10).len(), 10);
-        let found = walk(&small, 10);
+        assert_eq!(walk(&big, 10, &[]).len(), 10);
+        let found = walk(&small, 10, &[]);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].detail, "Small");
         let _ = std::fs::remove_dir_all(&base);
@@ -1261,7 +1316,7 @@ mod tests {
         touch(&root.join("desktop.ini"));
         touch(&root.join("Notes.lnk"));
         touch(&root.join("sub").join("a.txt"));
-        let found = walk(&root, 100);
+        let found = walk(&root, 100, &[]);
         let names: Vec<&str> = found.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names.len(), 3, "{names:?}");
         assert!(names.contains(&"Notes") && names.contains(&"sub") && names.contains(&"a.txt"));
@@ -1279,7 +1334,10 @@ mod tests {
         touch(&docs.join("sub").join("b.txt"));
         touch(&music.join("song.mp3"));
         let roots = vec![docs.clone(), music.clone()];
-        let walked: Vec<_> = roots.iter().map(|r| (r.clone(), walk(r, 100))).collect();
+        let walked: Vec<_> = roots
+            .iter()
+            .map(|r| (r.clone(), walk(r, 100, &[])))
+            .collect();
         let text = walked
             .iter()
             .fold(format!("{CACHE_HEADER}\n"), |mut t, (r, e)| {
@@ -1314,7 +1372,7 @@ mod tests {
         );
         assert!(
             parse_cache(
-                "limani search cache 9\nR\tC:\\Users\\x\\Docs\nF\ta.txt\n",
+                "macbar search cache 9\nR\tC:\\Users\\x\\Docs\nF\ta.txt\n",
                 roots,
                 10
             )

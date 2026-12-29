@@ -39,7 +39,7 @@ const WM_ASKED: u32 = WM_APP + 1;
 enum Ask {
     /// Show the file at `path` in `pane` (a window inside Quick Look's `host`), inside
     /// `rect`; `key` names it to Quick Look, and `width` is how wide a PDF's pages are drawn if
-    /// Limani has to draw it itself.
+    /// Macbar has to draw it itself.
     Show {
         key: String,
         path: String,
@@ -52,7 +52,7 @@ enum Ask {
     Resize(RECT),
     /// Quick Look closed: let the shown file go.
     Unload,
-    /// Limani is quitting: let the file go, then say so.
+    /// Macbar is quitting: let the file go, then say so.
     Finish(std::sync::mpsc::Sender<()>),
 }
 
@@ -146,13 +146,13 @@ fn run(ready: std::sync::mpsc::Sender<u32>) {
 
 /// Does what was asked: only the last file asked for is shown, as the selection may have
 /// moved on while a slow handler started.
-/// Unloads the shown file's handler and hides its pane, so Limani's own drawing shows.
+/// Unloads the shown file's handler and hides its pane, so Macbar's own drawing shows.
 fn let_go(shown: &mut Option<(IPreviewHandler, HWND)>) {
     if let Some((handler, pane)) = shown.take() {
         unsafe {
             let _ = ShowWindowAsync(pane, SW_HIDE);
             // As File Explorer ends a preview: Unload first, then the site is let go, so the app
-            // that drew it (Word) isn't kept alive by a reference to Limani's frame.
+            // that drew it (Word) isn't kept alive by a reference to Macbar's frame.
             let _ = handler.Unload();
             if let Ok(site) = handler.cast::<IObjectWithSite>() {
                 let _ = site.SetSite(None::<&windows::core::IUnknown>);
@@ -181,7 +181,7 @@ fn handle(shown: &mut Option<(IPreviewHandler, HWND)>) {
                 let_go(shown);
                 match preview(&path, pane, rect) {
                     Ok(handler) => {
-                        // The pane comes out only now: until then Limani's own drawing shows.
+                        // The pane comes out only now: until then Macbar's own drawing shows.
                         let _ = unsafe { ShowWindowAsync(pane, SW_SHOWNA) };
                         *shown = Some((handler, pane));
                         let _ = unsafe {
@@ -314,7 +314,7 @@ fn other_apps(extension: &str) -> Vec<String> {
 }
 
 /// What a preview handler is given to ask of the window it's in, as File Explorer gives its
-/// own: Office's previewers won't draw without it. Limani has no shortcuts to share.
+/// own: Office's previewers won't draw without it. Macbar has no shortcuts to share.
 #[implement(IPreviewHandlerFrame)]
 struct PreviewFrame;
 
@@ -375,7 +375,7 @@ fn preview(path: &str, host: HWND, rect: RECT) -> Result<IPreviewHandler, bool> 
         return Err(false);
     }
     // Windows' own text previewer draws white and ignores the colours Quick Look gives it, and
-    // reads the whole file: Limani's text view is dark like the rest, and reads the first part.
+    // reads the whole file: Macbar's text view is dark like the rest, and reads the first part.
     if matches!(
         std::path::Path::new(path)
             .extension()

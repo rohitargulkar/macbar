@@ -2,9 +2,12 @@
 //! battery. Each is read on demand; the menu bar looks again every few seconds.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
 use windows::Win32::NetworkManagement::WiFi::{
@@ -15,8 +18,11 @@ use windows::Win32::NetworkManagement::WiFi::{
 use windows::Win32::Networking::NetworkListManager::{
     INetworkListManager, NLM_CONNECTIVITY_DISCONNECTED, NetworkListManager,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Com::{
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::GUID;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,6 +60,63 @@ pub struct Status {
     pub headphones: bool,
     /// None on a computer without a battery.
     pub battery: Option<Battery>,
+}
+
+/// What the thread that asks Windows found last: the status, and whether the Recycle Bin has
+/// something in it.
+static FOUND: Mutex<Option<(Status, bool)>> = Mutex::new(None);
+/// It has been asked, and hasn't answered yet.
+static ASKED: AtomicBool = AtomicBool::new(false);
+
+/// How long the slow answers stand: the network, headphones and the Recycle Bin.
+const SLOW_STANDS: Duration = Duration::from_millis(8500);
+
+/// Looks at everything again on a thread of its own, as Windows can take several frames' time
+/// to answer, and posts `message` to `notify` once `found` has it. With `now`, the slow answers
+/// are asked for again too, whatever their age.
+pub fn ask(now: bool, notify: HWND, message: u32) {
+    static WORKER: OnceLock<Sender<(bool, isize, u32)>> = OnceLock::new();
+    if ASKED.swap(true, Ordering::Relaxed) && !now {
+        return;
+    }
+    let worker = WORKER.get_or_init(|| {
+        let (send, asked) = channel::<(bool, isize, u32)>();
+        std::thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let reader = Reader::new();
+            let mut slow: Option<(Status, bool, Instant)> = None;
+            while let Ok((now, notify, message)) = asked.recv() {
+                ASKED.store(false, Ordering::Relaxed);
+                let found = match &slow {
+                    Some((status, bin, at)) if !now && at.elapsed() < SLOW_STANDS => {
+                        let quick = Status {
+                            volume: volume(),
+                            battery: battery(),
+                            ..*status
+                        };
+                        (quick, *bin)
+                    }
+                    _ => {
+                        let found = (reader.read(), crate::apps::recycle_bin_full());
+                        slow = Some((found.0, found.1, Instant::now()));
+                        found
+                    }
+                };
+                *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+                unsafe {
+                    let notify = HWND(notify as *mut _);
+                    let _ = PostMessageW(Some(notify), message, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+        send
+    });
+    let _ = worker.send((now, notify.0 as isize, message));
+}
+
+/// What was found last, if it hasn't been taken yet.
+pub fn found() -> Option<(Status, bool)> {
+    FOUND.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// Reads the status, keeping the Wi-Fi service connection open between looks.
@@ -410,5 +473,43 @@ mod tests {
             power_of(255, 8, 50, u32::MAX).unwrap().lines(),
             ["Charging"]
         );
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+
+    #[test]
+    #[ignore = "timing, not a check: run with --nocapture"]
+    fn time_the_status() {
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            );
+        }
+        let reader = Reader::new();
+        let time = |name: &str, ask: &dyn Fn()| {
+            ask();
+            let start = Instant::now();
+            for _ in 0..20 {
+                ask();
+            }
+            println!(
+                "{name}: {:.2} ms a time",
+                start.elapsed().as_secs_f64() * 50.0
+            );
+        };
+        time("all of it", &|| drop(reader.read()));
+        time("network", &|| drop(reader.network()));
+        time("adapter", &|| {
+            drop(reader.wlan.and_then(crate::network::adapter))
+        });
+        time("cable", &|| drop(crate::network::wired()));
+        time("volume", &|| drop(volume()));
+        time("headphones", &|| drop(crate::sound::on_headphones()));
+        time("battery", &|| drop(battery()));
+        time("recycle bin", &|| drop(crate::apps::recycle_bin_full()));
     }
 }

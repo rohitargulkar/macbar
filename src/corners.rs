@@ -101,7 +101,7 @@ pub const NAMES: [(&str, &str); 4] = [
 pub const DEFAULT: [Action; 4] = [
     Action::Nothing,
     Action::Nothing,
-    Action::Desktop,
+    Action::Nothing,
     Action::Nothing,
 ];
 
@@ -123,14 +123,14 @@ struct Corner {
 /// Sets up the corners, which post `message` to `target` when one is reached.
 pub fn create(target: HWND, message: u32) {
     TARGET.set(Some((target, message)));
-    crate::win::register(crate::win::bare_class(w!("LimaniCorner"), corner_proc));
+    crate::win::register(crate::win::bare_class(w!("MacbarCorner"), corner_proc));
 }
 
 fn new_window() -> Option<HWND> {
     crate::win::popup(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-        w!("LimaniCorner"),
-        w!("Limani"),
+        w!("MacbarCorner"),
+        w!("Macbar"),
     )
     .ok()
 }

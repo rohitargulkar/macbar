@@ -199,8 +199,8 @@ fn open(
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let hwnd = crate::win::popup(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-        w!("LimaniStack"),
-        w!("Limani"),
+        w!("MacbarStack"),
+        w!("Macbar"),
     )
     .ok()?;
     let mut state = State {
@@ -737,7 +737,7 @@ unsafe extern "system" fn stack_proc(
 }
 
 fn register_class() {
-    crate::win::register(crate::win::class(w!("LimaniStack"), stack_proc));
+    crate::win::register(crate::win::class(w!("MacbarStack"), stack_proc));
 }
 
 #[cfg(test)]

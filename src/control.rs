@@ -1,12 +1,14 @@
 //! Control Center, as on macOS: a panel under the menu bar laid out as macOS Tahoe's, on a
 //! grid four round buttons wide. Wi-Fi, Bluetooth and Nearby Sharing down the left, what's
 //! playing beside them, Task View, Screen Mirroring, Dark Mode, Screenshot and Do Not
-//! Disturb below, then each display's brightness and the sound volume. Edit Controls, under
-//! the panel, adds, removes and moves them (see `control_layout`). `show` runs until the
-//! panel is put away (a click elsewhere, Esc, or another app coming to the front).
+//! Disturb below, then each display's brightness and the sound volume, and last the battery,
+//! Spotlight and the keyboard language. Edit Controls, under the panel, adds, removes and
+//! moves them (see `control_layout`). `show` runs until the panel is put away (a click
+//! elsewhere, Esc, or another app coming to the front).
 //!
-//! The radios and the monitors' brightness are slow to read and set, so that happens on other
-//! threads, which post `WM_READ` to the panel when they have an answer.
+//! The radios, the monitors' brightness, the battery and the sound outputs can be slow to read
+//! and set, so that happens on other threads, which post `WM_READ` to the panel when they have
+//! an answer.
 
 use std::cell::RefCell;
 use std::sync::Mutex;
@@ -29,10 +31,11 @@ use windows::Win32::System::Registry::{
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, HWND_BROADCAST, PostMessageW, SMTO_ABORTIFHUNG, SWP_SHOWWINDOW,
-    SendMessageTimeoutW, SetForegroundWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
-    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_SETTINGCHANGE,
-    WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    DefWindowProcW, DestroyWindow, HWND_BROADCAST, PBT_APMPOWERSTATUSCHANGE, PostMessageW,
+    SMTO_ABORTIFHUNG, SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, WA_INACTIVE,
+    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_POWERBROADCAST, WM_RBUTTONDOWN, WM_SETTINGCHANGE, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST,
 };
 use windows::core::{PCWSTR, w};
 
@@ -42,7 +45,8 @@ use crate::media::{self, NowPlaying};
 use crate::render::Canvas;
 use crate::render::rounded_rect;
 use crate::render::{blit, circle, fill_rounded, paint};
-use crate::status::{self, Network, Volume};
+use crate::sound::{self, Output};
+use crate::status::{self, Battery, Network, Power, Volume};
 use crate::surface::Surface;
 use crate::text;
 
@@ -51,6 +55,10 @@ pub struct Info {
     pub network: Network,
     /// The Wi-Fi network the computer is on.
     pub wifi_name: Option<String>,
+    /// None on a computer without a battery.
+    pub battery: Option<Battery>,
+    /// The code of the language the app in front types in, where there's another to switch to.
+    pub language: Option<String>,
     /// The controls to show, in order.
     pub controls: Controls,
 }
@@ -73,17 +81,31 @@ struct Display {
     level: f32,
 }
 
+/// The outputs sound can play on, as read when their list is opened or something in it chosen.
+struct Sounds {
+    outputs: Vec<Output>,
+    /// The volume of the one sound plays on now.
+    volume: Option<Volume>,
+    /// Windows wouldn't do what was chosen.
+    refused: bool,
+}
+
 /// What the other threads found out, waiting for the panel to take it.
 #[derive(Default)]
 struct Readings {
     radios: Option<Radios>,
     /// The monitors whose brightness can be set; empty when none can.
     brightness: Option<Vec<Display>>,
+    /// The battery, or that there is none.
+    power: Option<Option<Power>>,
+    sounds: Option<Sounds>,
 }
 
 static READINGS: Mutex<Readings> = Mutex::new(Readings {
     radios: None,
     brightness: None,
+    power: None,
+    sounds: None,
 });
 
 /// Posted to the panel when `READINGS` has something new.
@@ -95,7 +117,7 @@ const REFRESH_MS: u32 = 1000;
 /// Something in the panel the pointer can land on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
-    /// The round switch, and the rest of the row (which opens its settings).
+    /// The round switch, and the rest of the row (which opens its settings, or its menu).
     WifiSwitch,
     WifiRow,
     BluetoothSwitch,
@@ -111,6 +133,12 @@ enum Target {
     /// The brightness slider of the display at this place in `State::displays`.
     Brightness(usize),
     Volume,
+    /// The speaker before the volume's slider, and the button after it that lists the outputs.
+    Mute,
+    Outputs,
+    Battery,
+    Search,
+    Language,
     Previous,
     PlayPause,
     Next,
@@ -124,6 +152,11 @@ enum Target {
     Back,
     Share(u32),
     SharingSettings,
+    /// The output at this place in `State::outputs`, whether the one in use is headphones, and
+    /// the settings page. Their list has the same way back.
+    Output(usize),
+    Headphones,
+    SoundSettings,
     /// A control's remove badge, and the button that adds a removed one back.
     Remove(Kind),
     Add(Kind),
@@ -145,6 +178,9 @@ enum After {
     Open(PCWSTR),
     WinKey(u8),
     Screenshot,
+    BluetoothMenu,
+    Search,
+    Language,
 }
 
 /// Draws a button's picture: centre, scale and colour.
@@ -193,6 +229,14 @@ struct State {
     /// none can.
     displays: Vec<Display>,
     volume: Option<Volume>,
+    /// The outputs sound can play on; empty until their list is asked for.
+    outputs: Vec<Output>,
+    /// Their list was asked for, and opens once they're read.
+    outputs_asked: bool,
+    /// Their list is showing in the controls' place.
+    outputs_open: bool,
+    /// None on a computer without a battery. Until it's read, what the menu bar knew of it.
+    power: Option<Power>,
     now: Option<NowPlaying>,
     anchor: POINT,
     done: bool,
@@ -222,8 +266,9 @@ const PAD: f32 = 12.0;
 /// A round button's size, which is also a pill's height: the grid is four of them wide.
 const UNIT: f32 = 64.0;
 const PANEL_W: f32 = 4.0 * UNIT + 5.0 * PAD;
-const SLIDER_TILE_H: f32 = 62.0;
-const TILE_RADIUS: f32 = 22.0;
+const SLIDER_TILE_H: f32 = 64.0;
+/// The corners of the tiles that aren't capsules, as round as Spotlight's.
+const TILE_RADIUS: f32 = 27.0;
 const MARGIN: f32 = 20.0;
 /// How far the panel stays from the screen's right edge, which puts its tiles 16 from it, as
 /// on macOS.
@@ -239,6 +284,12 @@ pub enum Left {
     /// By the screenshot button: the caller takes the screenshot, once nothing of the panel or
     /// its menu bar highlight is left to be in the picture.
     Screenshot,
+    /// By the Bluetooth row: the caller opens the Bluetooth menu in the panel's place.
+    Bluetooth,
+    /// By the magnifying glass, and by the keyboard language: the caller opens Spotlight, or
+    /// the input menu.
+    Search,
+    Language,
 }
 
 /// The height of the buttons of editing.
@@ -259,14 +310,18 @@ pub fn edit_width(words: &str, s: f32) -> f32 {
     used as f32 + 2.0 * EDIT_END * s
 }
 /// A remove badge's radius.
-const BADGE: f32 = 9.0;
-/// A row of Nearby Sharing's choices, the room above and below them all, and the gap with a
-/// line across it before the settings row.
+const BADGE: f32 = 10.0;
+/// A row of a list in the controls' place, as Nearby Sharing's choices, the room above and
+/// below them all, and the gap with a line across it before the settings row.
 const ROW_H: f32 = 34.0;
 const CARD_END: f32 = 8.0;
 const LINE_GAP: f32 = 9.0;
 /// Nearby Sharing's choices, by the number Windows keeps for each.
 const SHARING: [&str; 3] = ["Off", "My devices only", "Everyone nearby"];
+/// How far the middle of the button that lists the outputs is from the Sound tile's right
+/// edge, and its radius.
+const OUTPUTS_IN: f32 = 25.0;
+const OUTPUTS_R: f32 = 13.0;
 
 /// Shows the panel until it's put away, and says how it was left and which controls it has
 /// then. As on macOS, it hangs at
@@ -281,7 +336,7 @@ pub fn show(anchor: POINT, info: Info) -> (Left, Controls) {
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let Ok(hwnd) = crate::win::popup(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-        w!("LimaniControlCenter"),
+        w!("MacbarControlCenter"),
         w!("Control Center"),
     ) else {
         return (Left::Closed, controls);
@@ -289,6 +344,11 @@ pub fn show(anchor: POINT, info: Info) -> (Left, Controls) {
     if let Ok(mut readings) = READINGS.lock() {
         *readings = Readings::default();
     }
+    let power = info.battery.map(|battery| Power {
+        battery,
+        plugged_in: None,
+        seconds_left: None,
+    });
     let mut state = State {
         hwnd,
         scale,
@@ -314,6 +374,10 @@ pub fn show(anchor: POINT, info: Info) -> (Left, Controls) {
         swapped: None,
         displays: Vec::new(),
         volume: status::volume(),
+        outputs: Vec::new(),
+        outputs_asked: false,
+        outputs_open: false,
+        power,
         now: media::now_playing(),
         anchor,
         done: false,
@@ -343,6 +407,7 @@ pub fn show(anchor: POINT, info: Info) -> (Left, Controls) {
     STATE.with_borrow_mut(|s| *s = Some(state));
     read_radios(hwnd);
     read_brightness(hwnd);
+    read_power(hwnd);
     unsafe {
         let _ = SetForegroundWindow(hwnd);
         // Every click comes here, so one outside the panel puts it away.
@@ -372,6 +437,9 @@ pub fn show(anchor: POINT, info: Info) -> (Left, Controls) {
         Some(After::Open(target)) => crate::shell::open(target),
         Some(After::WinKey(key)) => crate::shell::press_win_key(key),
         Some(After::Screenshot) => return (Left::Screenshot, controls),
+        Some(After::BluetoothMenu) => return (Left::Bluetooth, controls),
+        Some(After::Search) => return (Left::Search, controls),
+        Some(After::Language) => return (Left::Language, controls),
         None => return (Left::Closed, controls),
     }
     (Left::Opened, controls)
@@ -400,6 +468,8 @@ impl State {
         match kind {
             Kind::Display => !self.displays.is_empty(),
             Kind::Sound => self.volume.is_some(),
+            Kind::Battery => self.power.is_some(),
+            Kind::Language => self.info.language.is_some(),
             _ => true,
         }
     }
@@ -422,6 +492,9 @@ impl State {
     fn arrange(&mut self) {
         if self.sharing_open {
             return self.lay_out_sharing();
+        }
+        if self.outputs_open {
+            return self.lay_out_outputs();
         }
         let m = self.px(MARGIN);
         let pad = self.px(PAD);
@@ -506,6 +579,9 @@ impl State {
                 Kind::DarkMode => pill(None, Target::DarkMode),
                 Kind::Screenshot => pill(None, Target::Screenshot),
                 Kind::QuickSettings => pill(None, Target::QuickSettings),
+                Kind::Battery => pill(None, Target::Battery),
+                Kind::Search => pill(None, Target::Search),
+                Kind::Language => pill(None, Target::Language),
                 // What's playing, two rows tall, with its buttons while something is.
                 Kind::Music => {
                     music = Some(area);
@@ -530,12 +606,22 @@ impl State {
                     };
                     for (i, slider) in sliders.into_iter().enumerate() {
                         let (top, cy) = (row(at_row + i), row(at_row + i) + self.px(42.0));
+                        // The volume's has a button at both ends of it.
+                        let mut end = 36.0;
+                        if slider == Target::Volume {
+                            end += OUTPUTS_IN + OUTPUTS_R;
+                            let r = self.px(OUTPUTS_R);
+                            let button = |cx: f32| rect(cx - r, cy - r, 2.0 * r, 2.0 * r);
+                            targets.push((Target::Mute, button(x + self.px(22.0))));
+                            let list = button(x + size[0] - self.px(OUTPUTS_IN));
+                            targets.push((Target::Outputs, list));
+                        }
                         targets.push((
                             slider,
                             rect(
                                 x + self.px(36.0),
                                 cy - self.px(11.0),
-                                size[0] - self.px(72.0),
+                                size[0] - self.px(36.0 + end),
                                 self.px(22.0),
                             ),
                         ));
@@ -574,7 +660,9 @@ impl State {
                 let r = self.px(BADGE);
                 // A little past the badge, so it's easy to press.
                 let reach = r + self.px(3.0);
-                let area = rect(x + r - reach, y + r - reach, 2.0 * reach, 2.0 * reach);
+                // Higher than it is far in, off the name of what it removes.
+                let (x, y) = (x + r - reach, y + self.px(6.0) - reach);
+                let area = rect(x, y, 2.0 * reach, 2.0 * reach);
                 targets.push((Target::Remove(kind), area));
             }
         } else {
@@ -589,8 +677,44 @@ impl State {
         self.place(top);
     }
 
-    /// Nearby Sharing's choices, on one tile in the controls' place.
+    /// Nearby Sharing's choices.
     fn lay_out_sharing(&mut self) {
+        let choices = (0..SHARING.len() as u32).map(Target::Share);
+        let rows = [Target::Back]
+            .into_iter()
+            .chain(choices)
+            .chain([Target::SharingSettings]);
+        self.lay_out_list(rows.collect());
+    }
+
+    /// The outputs sound can play on.
+    fn lay_out_outputs(&mut self) {
+        let outputs = (0..self.outputs.len()).map(Target::Output);
+        let rows = [Target::Back]
+            .into_iter()
+            .chain(outputs)
+            .chain(self.told().map(|_| Target::Headphones))
+            .chain([Target::SoundSettings]);
+        self.lay_out_list(rows.collect());
+    }
+
+    /// Whether the user has said that the output in use is headphones; None where that's not
+    /// theirs to say (see `sound`).
+    fn told(&self) -> Option<bool> {
+        self.outputs.iter().find(|output| output.current)?.told
+    }
+
+    /// Whether the row of `target` has a line above it, between it and a list's choices.
+    fn has_line(&self, target: Target) -> bool {
+        match target {
+            Target::SharingSettings | Target::Headphones => true,
+            Target::SoundSettings => self.told().is_none(),
+            _ => false,
+        }
+    }
+
+    /// A list's rows, on one tile in the controls' place.
+    fn lay_out_list(&mut self, rows: Vec<Target>) {
         let m = self.px(MARGIN);
         let pad = self.px(PAD);
         let left = m + pad;
@@ -598,12 +722,8 @@ impl State {
         let row = self.px(ROW_H);
         let mut y = m + pad + self.px(CARD_END);
         let mut targets = Vec::new();
-        let rows = [Target::Back]
-            .into_iter()
-            .chain((0..SHARING.len() as u32).map(Target::Share))
-            .chain([Target::SharingSettings]);
         for target in rows {
-            if target == Target::SharingSettings {
+            if self.has_line(target) {
                 y += self.px(LINE_GAP);
             }
             targets.push((target, rect(left, y, full, row)));
@@ -694,6 +814,31 @@ impl State {
         self.hovered = None;
         self.lay_out();
         self.draw();
+    }
+
+    /// Shows the outputs sound can play on, or goes back to the controls.
+    fn show_outputs(&mut self, open: bool) {
+        (self.outputs_open, self.outputs_asked) = (open, false);
+        self.hovered = None;
+        self.lay_out();
+        self.draw();
+    }
+
+    /// Takes the outputs as they've been read. Their list opens if it was asked for and
+    /// nothing else has been opened since; where Windows wouldn't switch to one, its own page
+    /// can still do it. Whoever calls this lays out and draws the panel.
+    fn take_sounds(&mut self, sounds: Sounds) {
+        self.outputs = sounds.outputs;
+        if self.dragging != Some(Target::Volume) {
+            self.volume = sounds.volume;
+        }
+        if std::mem::take(&mut self.outputs_asked) && !self.editing && !self.sharing_open {
+            self.outputs_open = true;
+            self.hovered = None;
+        }
+        if sounds.refused {
+            self.close_then(After::Open(w!("ms-settings:sound")));
+        }
     }
 
     /// Starts or ends editing.
@@ -806,8 +951,9 @@ impl State {
             Target::FocusRow => self.close_then(After::Open(w!("ms-settings:notifications"))),
             Target::QuickSettings => self.close_then(After::WinKey(b'A')),
             Target::Screenshot => self.close_then(After::Screenshot),
-            Target::BluetoothRow => self.close_then(After::Open(w!("ms-settings:bluetooth"))),
+            Target::BluetoothRow => self.close_then(After::BluetoothMenu),
             Target::NearbySharing => return self.show_sharing(true),
+            Target::Back if self.outputs_open => return self.show_outputs(false),
             Target::Back => return self.show_sharing(false),
             Target::Share(who) => {
                 set_nearby_sharing(who);
@@ -815,6 +961,37 @@ impl State {
                 return self.show_sharing(false);
             }
             Target::SharingSettings => self.close_then(After::Open(w!("ms-settings:crossdevice"))),
+            Target::Mute => {
+                if let Some(volume) = &mut self.volume {
+                    volume.muted = !volume.muted;
+                    set_muted(volume.muted);
+                }
+            }
+            Target::Outputs => {
+                self.outputs_asked = true;
+                change_sound(self.hwnd, || true);
+            }
+            Target::Output(i) => {
+                if let Some(output) = self.outputs.get(i).cloned() {
+                    change_sound(self.hwnd, move || sound::set_default(&output));
+                }
+                return self.show_outputs(false);
+            }
+            Target::Headphones => {
+                let current = self.outputs.iter().find(|output| output.current);
+                if let Some(output) = current.cloned()
+                    && let Some(marked) = output.told
+                {
+                    change_sound(self.hwnd, move || {
+                        sound::mark_headphones(&output, !marked);
+                        true
+                    });
+                }
+            }
+            Target::SoundSettings => self.close_then(After::Open(w!("ms-settings:sound"))),
+            Target::Battery => self.close_then(After::Open(w!("ms-settings:powersleep"))),
+            Target::Search => self.close_then(After::Search),
+            Target::Language => self.close_then(After::Language),
             // Win+Tab.
             Target::TaskView => self.close_then(After::WinKey(0x09)),
             // Windows' own Cast panel.
@@ -884,7 +1061,14 @@ impl State {
         {
             self.displays = displays;
         }
+        if let Some(power) = readings.power.take() {
+            self.power = power;
+        }
+        let sounds = readings.sounds.take();
         drop(readings);
+        if let Some(sounds) = sounds {
+            self.take_sounds(sounds);
+        }
         // Light and dark changed while it was open: the glass's picture is tinted for the other.
         if self
             .behind
@@ -970,43 +1154,11 @@ impl State {
     fn render(&self) -> Option<Pixmap> {
         let mut canvas = Pixmap::new(self.size.0 as u32, self.size.1 as u32)?;
         let s = self.scale;
-        let m = self.px(MARGIN);
-        let (w, h) = (self.size.0 as f32 - 2.0 * m, self.size.1 as f32 - 2.0 * m);
         let canvas_ref = &mut canvas;
 
-        // A soft shadow, the panel, and a thin light edge. With glass there's no panel: each
-        // tile is a piece of glass of its own, as in macOS's Control Center.
-        if !crate::glass::on() {
-            crate::render::shadow(
-                canvas_ref,
-                m,
-                m,
-                w,
-                h,
-                16.0 * s,
-                crate::render::Shadow {
-                    steps: 8,
-                    spread: 1.5 * s,
-                    drop: 4.0 * s,
-                    alpha: 9,
-                },
-            );
-            fill_rounded(
-                canvas_ref,
-                m,
-                m,
-                w,
-                h,
-                16.0 * s,
-                crate::theme::rgba([34, 34, 38, 242], [246, 246, 248, 242]),
-            );
-            if let Some(edge) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, 16.0 * s) {
-                crate::render::edge(canvas_ref, &edge, 40);
-            }
-        }
-
-        // Each tile: over glass, which draws its background, only kept clickable; otherwise a
-        // faint fill. A tile lights up a little while the pointer is on it.
+        // Each tile stands on its own, as in macOS's Control Center: over glass, which draws
+        // its shadow, background and edge, only kept clickable; otherwise solid, as Notification
+        // Center's cards are. A tile lights up a little while the pointer is on it.
         let glass = crate::glass::on();
         for tile in &self.tiles {
             let [x, y, w, h] = tile.area;
@@ -1017,10 +1169,24 @@ impl State {
             let fill = match (glass, lit) {
                 (true, false) => Color::from_rgba8(0, 0, 0, 1),
                 (true, true) => crate::theme::ink(18),
-                (false, false) => crate::theme::ink(20),
-                (false, true) => crate::theme::ink(32),
+                (false, false) => crate::theme::rgba([46, 46, 50, 242], [248, 248, 252, 242]),
+                (false, true) => crate::theme::rgba([62, 62, 66, 242], [236, 236, 240, 242]),
             };
+            if !glass {
+                let look = crate::render::Shadow {
+                    steps: 6,
+                    spread: 1.5 * s,
+                    drop: 2.0 * s,
+                    alpha: 8,
+                };
+                crate::render::shadow(canvas_ref, x, y, w, h, tile.radius, look);
+            }
             fill_rounded(canvas_ref, x, y, w, h, tile.radius, fill);
+            if !glass
+                && let Some(edge) = rounded_rect(x + 0.5, y + 0.5, w - 1.0, h - 1.0, tile.radius)
+            {
+                crate::render::edge(canvas_ref, &edge, 36);
+            }
         }
 
         // The Wi-Fi pill: its round switch, then its name and what it's connected to.
@@ -1086,12 +1252,13 @@ impl State {
 
         // The round buttons. Dark Mode turns white while Windows is dark, as a switch that's
         // on does.
-        let buttons: [(Target, Icon); 5] = [
+        let buttons: [(Target, Icon); 6] = [
             (Target::TaskView, draw_task_view),
             (Target::ScreenMirroring, draw_mirroring),
             (Target::DarkMode, draw_dark_mode),
             (Target::Screenshot, draw_screenshot),
             (Target::QuickSettings, draw_tune),
+            (Target::Search, crate::glyphs::magnifier),
         ];
         for (target, icon) in buttons {
             let Some(area) = self.area(target) else {
@@ -1103,7 +1270,7 @@ impl State {
             } else {
                 crate::theme::ink(255)
             };
-            icon(canvas_ref, cx, cy, 1.25 * s, ink);
+            icon(canvas_ref, cx, cy, 1.6 * s, ink);
         }
 
         // The Focus pill: Do Not Disturb.
@@ -1127,39 +1294,48 @@ impl State {
                 matches!(self.focus, Some(FocusState::On | FocusState::Held)),
                 self.hovered == Some(Target::FocusSwitch),
             );
-            draw_moon(canvas_ref, cx, cy, 1.1 * s, ink);
-            let text_x = cx + side / 2.0 + 8.0 * s;
+            draw_moon(canvas_ref, cx, cy, 1.3 * s, ink);
+            let text_x = cx + side / 2.0 + 7.0 * s;
             let room = area.right as f32 - text_x - 10.0 * s;
-            self.label(canvas_ref, "Do Not", true, text_x, cy - 18.0 * s, room, 1.0);
-            self.label(canvas_ref, "Disturb", true, text_x, cy - 1.0 * s, room, 1.0);
+            self.label(canvas_ref, "Do Not", true, text_x, cy - 17.5 * s, room, 1.0);
+            self.label(canvas_ref, "Disturb", true, text_x, cy - 1.5 * s, room, 1.0);
         }
 
         self.draw_sliders(canvas_ref);
+        self.draw_outputs_button(canvas_ref);
+        self.draw_battery(canvas_ref);
+        self.draw_language(canvas_ref);
         self.draw_editing(canvas_ref);
         self.draw_choices(canvas_ref);
         Some(canvas)
     }
 
-    /// Nearby Sharing's choices: a way back, the three with a tick on the one in force, and
-    /// under a line its settings.
+    /// The list in the controls' place. Nearby Sharing's choices: a way back, the three with a
+    /// tick on the one in force, and under a line its settings. The sound outputs likewise.
     fn draw_choices(&self, canvas: &mut Pixmap) {
-        if !self.sharing_open {
+        if !self.sharing_open && !self.outputs_open {
             return;
         }
         let s = self.scale;
+        let title = if self.outputs_open {
+            "Sound Output"
+        } else {
+            "Nearby Sharing"
+        };
         for &(target, area) in &self.targets {
             let (left, right) = (area.left as f32, area.right as f32);
             let (_, cy) = centre(&area);
             if self.hovered == Some(target) {
                 let (x, w) = (left + 6.0 * s, right - left - 12.0 * s);
                 let h = (area.bottom - area.top) as f32;
+                // A capsule, as round as a row this near the tile's corners can be.
                 fill_rounded(
                     canvas,
                     x,
                     area.top as f32,
                     w,
                     h,
-                    8.0 * s,
+                    h / 2.0,
                     crate::theme::ink(30),
                 );
             }
@@ -1168,35 +1344,38 @@ impl State {
             let words = |canvas: &mut Pixmap, words: &str, bold: bool, x: f32| {
                 self.label(canvas, words, bold, x, cy - 9.0 * s, room, 1.0);
             };
+            if self.has_line(target) {
+                let y = area.top as f32 - LINE_GAP / 2.0 * s;
+                let w = right - left - 36.0 * s;
+                let ink = crate::theme::ink(40);
+                fill_rounded(canvas, text_x, y.floor(), w, s.max(1.0), 0.0, ink);
+            }
             match target {
                 Target::Back => {
                     let ink = crate::theme::ink(255);
                     crate::glyphs::chevron(canvas, text_x + 3.0 * s, cy, s, ink, true);
-                    words(canvas, "Nearby Sharing", true, text_x + 16.0 * s);
+                    words(canvas, title, true, text_x + 16.0 * s);
                 }
+                Target::Output(i) => {
+                    if let Some(output) = self.outputs.get(i) {
+                        draw_output(canvas, output, text_x + 8.0 * s, cy, s);
+                        words(canvas, &output.name, false, text_x + 28.0 * s);
+                    }
+                }
+                Target::Headphones => {
+                    words(canvas, "These Are Headphones", false, text_x);
+                    if self.told() == Some(true) {
+                        draw_tick(canvas, right - 24.0 * s, cy, s);
+                    }
+                }
+                Target::SoundSettings => words(canvas, "Sound Settings…", false, text_x),
                 Target::Share(who) => {
                     words(canvas, SHARING[who as usize], false, text_x);
                     if who == self.sharing {
-                        let x = right - 24.0 * s;
-                        let mut tick = PathBuilder::new();
-                        tick.move_to(x - 5.0 * s, cy);
-                        tick.line_to(x - 1.5 * s, cy + 3.5 * s);
-                        tick.line_to(x + 5.0 * s, cy - 4.0 * s);
-                        stroke_with(canvas, tick, crate::theme::accent(255), 2.0 * s);
+                        draw_tick(canvas, right - 24.0 * s, cy, s);
                     }
                 }
                 Target::SharingSettings => {
-                    let y = area.top as f32 - LINE_GAP / 2.0 * s;
-                    let (x, w) = (text_x, right - left - 36.0 * s);
-                    fill_rounded(
-                        canvas,
-                        x,
-                        y.floor(),
-                        w,
-                        s.max(1.0),
-                        0.0,
-                        crate::theme::ink(40),
-                    );
                     words(canvas, "Nearby Sharing Settings…", false, text_x);
                 }
                 _ => {}
@@ -1238,31 +1417,43 @@ impl State {
             }
             let (cx, cy) = centre(&area);
             let grey = if self.hovered == Some(target) {
-                Color::from_rgba8(232, 232, 237, 255)
+                Color::WHITE
             } else {
-                Color::from_rgba8(190, 190, 196, 255)
+                Color::from_rgba8(236, 236, 240, 255)
             };
+            // A dark rim, which it needs over a white switch or in light.
+            circle(
+                canvas,
+                cx,
+                cy,
+                (BADGE + 0.75) * s,
+                Color::from_rgba8(0, 0, 0, 56),
+            );
             circle(canvas, cx, cy, BADGE * s, grey);
             let mut minus = PathBuilder::new();
-            minus.move_to(cx - 4.0 * s, cy);
-            minus.line_to(cx + 4.0 * s, cy);
-            stroke_with(canvas, minus, Color::from_rgba8(40, 40, 44, 255), 2.0 * s);
+            minus.move_to(cx - 4.5 * s, cy);
+            minus.line_to(cx + 4.5 * s, cy);
+            stroke_with(canvas, minus, Color::from_rgba8(28, 28, 30, 255), 1.8 * s);
         }
     }
 
-    /// The round part of a switch: white with a sign in the accent while it's on, faint otherwise, and
-    /// a little brighter under the pointer. Returns the sign's colour.
+    /// The round part of a switch: while it's on, white with its sign in the accent, or in light,
+    /// where white wouldn't stand out, the accent with a white sign; faint otherwise. It changes
+    /// a little under the pointer. Returns the sign's colour.
     fn disc(&self, canvas: &mut Pixmap, area: &RECT, on: bool, lit: bool) -> Color {
         let fill = match (on, lit) {
-            (true, false) => Color::WHITE,
-            (true, true) => Color::from_rgba8(230, 232, 238, 255),
+            (true, false) => crate::theme::pick(Color::WHITE, crate::theme::accent(255)),
+            (true, true) => crate::theme::pick(
+                Color::from_rgba8(230, 232, 238, 255),
+                crate::theme::accent_hover(255),
+            ),
             (false, false) => crate::theme::ink(40),
             (false, true) => crate::theme::ink(60),
         };
         let (cx, cy) = centre(area);
         circle(canvas, cx, cy, (area.right - area.left) as f32 / 2.0, fill);
         if on {
-            crate::theme::accent(255)
+            crate::theme::pick(crate::theme::accent(255), Color::WHITE)
         } else {
             crate::theme::ink(255)
         }
@@ -1277,7 +1468,7 @@ impl State {
         switch: Target,
         (title, sub): (&str, &str),
         on: bool,
-        icon: fn(&mut Pixmap, f32, f32, f32, Color),
+        icon: impl Fn(&mut Pixmap, f32, f32, f32, Color),
     ) {
         let Some(row) = self.area(whole) else { return };
         let s = self.scale;
@@ -1292,10 +1483,10 @@ impl State {
         let ink = self.disc(canvas, &area, on, lit);
         let (cx, cy) = centre(&area);
         icon(canvas, cx, cy, 1.1 * s, ink);
-        let text_x = area.right as f32 + 8.0 * s;
+        let text_x = area.right as f32 + 7.0 * s;
         let room = row.right as f32 - text_x - 10.0 * s;
-        self.label(canvas, title, true, text_x, cy - 18.0 * s, room, 1.0);
-        self.label(canvas, sub, false, text_x, cy - 1.0 * s, room, 0.6);
+        self.label(canvas, title, true, text_x, cy - 17.5 * s, room, 1.0);
+        self.label(canvas, sub, false, text_x, cy - 0.5 * s, room, 0.85);
     }
 
     /// What's playing: its picture, its name and the buttons, which are faint and do nothing
@@ -1308,14 +1499,14 @@ impl State {
         let (left, top, side) = (x + 14.0 * s, y + 14.0 * s, 40.0 * s);
         let art = self.now.as_ref().and_then(|now| now.art.as_ref());
         match art {
-            Some(art) => crate::render::rounded_picture(canvas, art, left, top, side, 8.0 * s),
+            Some(art) => crate::render::rounded_picture(canvas, art, left, top, side, 10.0 * s),
             None => fill_rounded(
                 canvas,
                 left,
                 top,
                 side,
                 side,
-                8.0 * s,
+                10.0 * s,
                 crate::theme::ink(28),
             ),
         }
@@ -1324,13 +1515,12 @@ impl State {
         match &self.now {
             Some(now) if !now.artist.is_empty() => {
                 self.label(canvas, &now.title, true, text_x, y + 60.0 * s, room, 1.0);
-                self.label(canvas, &now.artist, false, text_x, y + 77.0 * s, room, 0.6);
+                self.label(canvas, &now.artist, false, text_x, y + 77.0 * s, room, 0.85);
             }
             Some(now) => self.label(canvas, &now.title, true, text_x, y + 69.0 * s, room, 1.0),
-            None => self.label(canvas, "Not Playing", true, text_x, y + 69.0 * s, room, 0.7),
+            None => self.label(canvas, "Not Playing", true, text_x, y + 69.0 * s, room, 1.0),
         }
         let playing = self.now.as_ref().is_some_and(|now| now.playing);
-        let ink = crate::theme::ink(if self.now.is_some() { 235 } else { 90 });
         let buttons = [
             (Target::Previous, media::Command::Previous),
             (Target::PlayPause, media::Command::PlayPause),
@@ -1339,9 +1529,15 @@ impl State {
         for (i, (target, command)) in buttons.into_iter().enumerate() {
             let (cx, cy) = (x + w / 2.0 + (i as f32 - 1.0) * 41.0 * s, y + 112.0 * s);
             if self.hovered == Some(target) {
-                circle(canvas, cx, cy, 16.0 * s, crate::theme::ink(30));
+                circle(canvas, cx, cy, 17.0 * s, crate::theme::ink(30));
             }
-            draw_media_button(canvas, cx, cy, s, command, playing, ink);
+            // Play is the larger, and the less faint with nothing to play.
+            let (size, faint) = match target {
+                Target::PlayPause => (1.5, 160),
+                _ => (1.2, 100),
+            };
+            let ink = crate::theme::ink(if self.now.is_some() { 255 } else { faint });
+            draw_media_button(canvas, cx, cy, size * s, command, playing, ink);
         }
     }
 
@@ -1364,21 +1560,89 @@ impl State {
                 continue;
             };
             let cy = (area.top + area.bottom) as f32 / 2.0;
-            let name_x = left + 14.0 * s;
+            let name_x = left + 16.0 * s;
             let name_y = cy - 33.0 * s;
-            self.label(canvas, title, true, name_x, name_y, right - name_x, 1.0);
-            let ink = crate::theme::ink(220);
+            // Half the tile is plenty for a name, and less to draw than all of it.
+            let room = (right - name_x) / 2.0;
+            self.label(canvas, title, true, name_x, name_y, room, 1.0);
+            let ink = crate::theme::ink(255);
             if slider == Target::Volume {
-                let speaker = crate::glyphs::speaker;
-                speaker(canvas, left + 17.75 * s, cy, s, ink, 0, false);
-                speaker(canvas, right - 26.8 * s, cy, s, ink, 3, false);
+                self.draw_speakers(canvas, &area, ink);
             } else {
-                draw_sun(canvas, left + 22.0 * s, cy, 0.75 * s, ink);
-                draw_sun(canvas, right - 20.0 * s, cy, 1.05 * s, ink);
+                draw_low_sun(canvas, left + 23.0 * s, cy, s, ink);
+                draw_sun(canvas, right - 22.5 * s, cy, s, ink);
             }
             let held = self.dragging == Some(slider) || self.hovered == Some(slider);
             self.draw_slider(canvas, &area, value, held);
         }
+    }
+
+    /// The speakers at the ends of the volume's slider in `area`. The first mutes it, and is
+    /// struck through while it's muted.
+    fn draw_speakers(&self, canvas: &mut Pixmap, area: &RECT, ink: Color) {
+        let s = self.scale;
+        let Some((cx, cy)) = self.area(Target::Mute).map(|r| centre(&r)) else {
+            return;
+        };
+        if self.hovered == Some(Target::Mute) {
+            circle(canvas, cx, cy, 12.0 * s, crate::theme::ink(30));
+        }
+        let muted = self.volume.is_some_and(|v| v.muted);
+        let left = cx - if muted { 6.65 } else { 4.25 } * s;
+        crate::glyphs::speaker(canvas, left, cy, s, ink, 0, muted);
+        let right = area.right as f32 + 9.0 * s;
+        crate::glyphs::speaker(canvas, right, cy, s, ink, 3, false);
+    }
+
+    /// The round button that lists what sound can play on.
+    fn draw_outputs_button(&self, canvas: &mut Pixmap) {
+        let Some(area) = self.area(Target::Outputs) else {
+            return;
+        };
+        let lit = self.hovered == Some(Target::Outputs);
+        let ink = self.disc(canvas, &area, false, lit);
+        let (cx, cy) = centre(&area);
+        draw_airplay(canvas, cx, cy, 0.95 * self.scale, ink);
+    }
+
+    /// The battery's pill: the charge, over what it's doing.
+    fn draw_battery(&self, canvas: &mut Pixmap) {
+        let Some(power) = &self.power else { return };
+        self.pill(
+            canvas,
+            Target::Battery,
+            Target::Battery,
+            (&format!("{}%", power.battery.percent), &power_state(power)),
+            false,
+            |canvas, cx, cy, s, _| {
+                let left = cx - 11.0 * s;
+                crate::menubar::draw_battery(canvas, left, cy, 0.92 * s, power.battery);
+            },
+        );
+    }
+
+    /// The keyboard language's button: its code cut out of a box, as the menu bar has it, or a
+    /// keyboard for a language Windows has no code for.
+    fn draw_language(&self, canvas: &mut Pixmap) {
+        let (Some(area), Some(code)) = (self.area(Target::Language), &self.info.language) else {
+            return;
+        };
+        let (s, ink) = (1.25 * self.scale, crate::theme::ink(255));
+        let (cx, cy) = centre(&area);
+        let style = text::Style {
+            size: 11.0 * s,
+            bold: true,
+        };
+        let side = (area.right - area.left) as u32;
+        let drawn = Pixmap::new(side, side).zip(text::render(code, &style, side));
+        let Some((mut picture, (letters, used))) = drawn.filter(|_| !code.is_empty()) else {
+            let keyboard = crate::devices::Kind::Keyboard;
+            return crate::glyphs::device(canvas, keyboard, cx, cy, s, ink);
+        };
+        let used = used as f32;
+        let left = (side as f32 - crate::glyphs::input_box_width(used, s)) / 2.0;
+        crate::glyphs::input_box(&mut picture, left, s, ink, &letters, used);
+        blit(canvas, &picture, area.left as f32, area.top as f32, 1.0);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1404,25 +1668,38 @@ impl State {
         }
     }
 
-    /// A thin track, filled as far as the value, with a knob while the pointer is on it.
+    /// A thin track, filled as far as the value, with a knob, a capsule as macOS's, while the
+    /// pointer is on it.
     fn draw_slider(&self, canvas: &mut Pixmap, area: &RECT, value: f32, held: bool) {
         let s = self.scale;
         let (left, w) = (area.left as f32, (area.right - area.left) as f32);
         let cy = (area.top + area.bottom) as f32 / 2.0;
-        let h = 4.0 * s;
-        let top = cy - h / 2.0;
-        fill_rounded(canvas, left, top, w, h, h / 2.0, crate::theme::ink(50));
+        // Whole pixels, so its edges stay sharp.
+        let h = (6.0 * s).round();
+        let top = (cy - h / 2.0).round();
+        // Fainter in light, where the accent stands out less from grey.
+        let track = crate::theme::ink(crate::theme::pick(50, 34));
+        fill_rounded(canvas, left, top, w, h, h / 2.0, track);
         if value > 0.0 {
             let filled = (value * w).max(h);
-            let colour = crate::theme::rgba([255, 255, 255, 240], [28, 28, 30, 220]);
+            let colour = crate::theme::pick(Color::WHITE, crate::theme::accent_switch(255));
             fill_rounded(canvas, left, top, filled, h, h / 2.0, colour);
         }
         if held {
-            let (x, r) = (left + value * w, 7.0 * s);
-            circle(canvas, x, cy, r, Color::WHITE);
-            if let Some(ring) = PathBuilder::from_circle(x, cy, r - 0.5) {
-                canvas.stroke_shape(&ring, &paint(Color::from_rgba8(0, 0, 0, 50)), &line(1.0));
-            }
+            let (wide, tall) = (22.0 * s, 14.0 * s);
+            let (x, y) = (left + value * w - wide / 2.0, top + (h - tall) / 2.0);
+            let rim = Color::from_rgba8(0, 0, 0, 50);
+            let o = 0.75 * s;
+            fill_rounded(
+                canvas,
+                x - o,
+                y - o,
+                wide + 2.0 * o,
+                tall + 2.0 * o,
+                wide,
+                rim,
+            );
+            fill_rounded(canvas, x, y, wide, tall, wide, Color::WHITE);
         }
     }
 }
@@ -1455,6 +1732,63 @@ fn fill_with(canvas: &mut Pixmap, path: PathBuilder, colour: Color) {
     }
 }
 
+/// What the battery is doing, in the few words its pill has room for.
+fn power_state(power: &Power) -> String {
+    let plugged_in = power.plugged_in == Some(true);
+    match power.seconds_left {
+        _ if power.battery.charging => "Charging".to_owned(),
+        _ if plugged_in && power.battery.percent >= 100 => "Charged".to_owned(),
+        _ if plugged_in => "Not Charging".to_owned(),
+        Some(seconds) if seconds < 3600 => format!("{} min left", seconds / 60),
+        Some(seconds) => format!("{}:{:02} left", seconds / 3600, seconds / 60 % 60),
+        None => "Battery".to_owned(),
+    }
+}
+
+/// A tick around `(cx, cy)`, for the choice in force.
+fn draw_tick(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32) {
+    let mut tick = PathBuilder::new();
+    tick.move_to(cx - 5.0 * s, cy);
+    tick.line_to(cx - 1.5 * s, cy + 3.5 * s);
+    tick.line_to(cx + 5.0 * s, cy - 4.0 * s);
+    stroke_with(canvas, tick, crate::theme::accent(255), 2.0 * s);
+}
+
+/// What an output is, in a disc that has the accent while sound plays on it, as macOS lists
+/// them.
+fn draw_output(canvas: &mut Pixmap, output: &Output, cx: f32, cy: f32, s: f32) {
+    let (disc, ink) = if output.current {
+        (crate::theme::accent_row(255), Color::WHITE)
+    } else {
+        (crate::theme::ink(40), crate::theme::ink(255))
+    };
+    circle(canvas, cx, cy, 13.0 * s, disc);
+    let s = 0.85 * s;
+    match output.kind {
+        sound::Kind::Speakers => {
+            crate::glyphs::speaker(canvas, cx - 6.5 * s, cy, s, ink, 2, false);
+        }
+        sound::Kind::Headphones => crate::glyphs::headphones(canvas, cx, cy, s, ink, false),
+        sound::Kind::Display => crate::glyphs::display(canvas, cx, cy, s, ink),
+    }
+}
+
+/// Rings over a triangle, macOS's sign for choosing where sound plays.
+fn draw_airplay(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
+    let mut rings = PathBuilder::new();
+    for radius in [3.4, 6.6] {
+        let (from, to) = (-38.0, 218.0);
+        crate::render::arc(&mut rings, cx, cy - 0.5 * s, radius * s, from, to, 28);
+    }
+    stroke_with(canvas, rings, ink, 1.4 * s);
+    let mut triangle = PathBuilder::new();
+    triangle.move_to(cx, cy + 0.6 * s);
+    triangle.line_to(cx + 4.6 * s, cy + 6.4 * s);
+    triangle.line_to(cx - 4.6 * s, cy + 6.4 * s);
+    triangle.close();
+    fill_with(canvas, triangle, ink);
+}
+
 fn draw_wifi(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     crate::glyphs::wifi(canvas, cx, cy, s, 3, ink, ink);
 }
@@ -1466,26 +1800,42 @@ fn draw_wired(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
 /// A screen in front of another, for mirroring to one.
 pub fn draw_mirroring(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     let mut behind = PathBuilder::new();
-    behind.move_to(cx - 5.0 * s, cy + 2.5 * s);
-    behind.line_to(cx - 8.0 * s, cy + 2.5 * s);
-    behind.line_to(cx - 8.0 * s, cy - 7.0 * s);
-    behind.line_to(cx + 4.0 * s, cy - 7.0 * s);
-    behind.line_to(cx + 4.0 * s, cy - 3.0 * s);
+    let (left, top, right, bottom) = (cx - 8.0 * s, cy - 7.0 * s, cx + 4.0 * s, cy + 2.5 * s);
+    let r = 1.5 * s;
+    behind.move_to(cx - 5.0 * s, bottom);
+    behind.line_to(left + r, bottom);
+    behind.quad_to(left, bottom, left, bottom - r);
+    behind.line_to(left, top + r);
+    behind.quad_to(left, top, left + r, top);
+    behind.line_to(right - r, top);
+    behind.quad_to(right, top, right, top + r);
+    behind.line_to(right, cy - 3.0 * s);
     stroke_with(canvas, behind, ink, 1.5 * s);
     if let Some(front) = rounded_rect(cx - 5.0 * s, cy - 3.0 * s, 13.0 * s, 10.0 * s, 1.5 * s) {
         canvas.stroke_shape(&front, &paint(ink), &line(1.5 * s));
     }
 }
 
-/// A circle with one half filled, macOS's sign for Dark Mode.
+/// `ink`, fainter, for the part of a sign that stands behind the rest.
+fn behind(mut ink: Color) -> Color {
+    ink.apply_opacity(0.65);
+    ink
+}
+
+/// A circle light on one side and dark on the other, with a smaller one inside it the other
+/// way round, for Dark Mode.
 fn draw_dark_mode(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     let mut ring = PathBuilder::new();
-    ring.push_circle(cx, cy, 7.5 * s);
-    stroke_with(canvas, ring, ink, 1.5 * s);
-    let mut half = PathBuilder::new();
-    crate::render::arc(&mut half, cx, cy, 5.0 * s, 90.0, 270.0, 24);
-    half.close();
-    fill_with(canvas, half, ink);
+    ring.push_circle(cx, cy, 6.6 * s);
+    stroke_with(canvas, ring, ink, 1.4 * s);
+    // The right half, less its middle, which goes the other way round it, and the left half
+    // of that.
+    let mut halves = PathBuilder::new();
+    for (radius, from, to) in [(6.6, -90.0, 90.0), (3.0, 90.0, -90.0), (3.0, 90.0, 270.0)] {
+        crate::render::arc(&mut halves, cx, cy, radius * s, from, to, 16);
+        halves.close();
+    }
+    fill_with(canvas, halves, ink);
 }
 
 /// The Bluetooth rune.
@@ -1537,36 +1887,52 @@ fn draw_tune(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
 fn draw_screenshot(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     let mut corners = PathBuilder::new();
     for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-        let (at_x, at_y) = (cx + x * 8.0 * s, cy + y * 7.0 * s);
-        corners.move_to(at_x, at_y - y * 3.5 * s);
-        corners.line_to(at_x, at_y);
-        corners.line_to(at_x - x * 3.5 * s, at_y);
+        let (at_x, at_y) = (cx + x * 7.8 * s, cy + y * 7.2 * s);
+        corners.move_to(at_x, at_y - y * 4.0 * s);
+        corners.line_to(at_x, at_y - y * 2.0 * s);
+        corners.quad_to(at_x, at_y, at_x - x * 2.0 * s, at_y);
+        corners.line_to(at_x - x * 4.0 * s, at_y);
     }
-    stroke_with(canvas, corners, ink, 1.4 * s);
+    stroke_with(canvas, corners, behind(ink), 1.5 * s);
     let mut camera = PathBuilder::new();
-    camera.move_to(cx - 1.8 * s, cy - 2.6 * s);
-    camera.line_to(cx - 0.9 * s, cy - 4.0 * s);
-    camera.line_to(cx + 0.9 * s, cy - 4.0 * s);
-    camera.line_to(cx + 1.8 * s, cy - 2.6 * s);
-    if let Some(body) = rounded_rect(cx - 4.8 * s, cy - 2.6 * s, 9.6 * s, 6.4 * s, 1.6 * s) {
+    camera.move_to(cx - 2.4 * s, cy - 2.8 * s);
+    camera.line_to(cx - 1.4 * s, cy - 4.3 * s);
+    camera.line_to(cx + 1.4 * s, cy - 4.3 * s);
+    camera.line_to(cx + 2.4 * s, cy - 2.8 * s);
+    camera.close();
+    if let Some(body) = rounded_rect(cx - 5.3 * s, cy - 3.0 * s, 10.6 * s, 7.2 * s, 1.7 * s) {
         camera.push_path(&body);
     }
-    stroke_with(canvas, camera, ink, 1.2 * s);
-    let mut lens = PathBuilder::new();
-    crate::render::arc(&mut lens, cx, cy + 0.6 * s, 1.6 * s, 0.0, 360.0, 20);
-    stroke_with(canvas, lens, ink, 1.1 * s);
+    // The lens: a ring left out of the camera, by going the other way round it.
+    crate::render::arc(&mut camera, cx, cy + 0.6 * s, 2.3 * s, 0.0, 360.0, 20);
+    camera.close();
+    crate::render::arc(&mut camera, cx, cy + 0.6 * s, 1.3 * s, 360.0, 0.0, 16);
+    camera.close();
+    fill_with(canvas, camera, ink);
+}
+
+/// A sun with dots for rays, for a dim screen.
+fn draw_low_sun(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
+    let mut sun = PathBuilder::new();
+    sun.push_circle(cx, cy, 3.4 * s);
+    for i in 0..8 {
+        let angle = (i as f32 * 45.0).to_radians();
+        let (dx, dy) = (angle.cos(), angle.sin());
+        sun.push_circle(cx + dx * 6.2 * s, cy + dy * 6.2 * s, 0.8 * s);
+    }
+    fill_with(canvas, sun, ink);
 }
 
 fn draw_sun(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    circle(canvas, cx, cy, 3.2 * s, ink);
+    circle(canvas, cx, cy, 3.7 * s, ink);
     let mut rays = PathBuilder::new();
     for i in 0..8 {
         let angle = (i as f32 * 45.0).to_radians();
         let (dx, dy) = (angle.cos(), angle.sin());
-        rays.move_to(cx + dx * 5.5 * s, cy + dy * 5.5 * s);
+        rays.move_to(cx + dx * 5.9 * s, cy + dy * 5.9 * s);
         rays.line_to(cx + dx * 7.5 * s, cy + dy * 7.5 * s);
     }
-    stroke_with(canvas, rays, ink, 1.4 * s);
+    stroke_with(canvas, rays, ink, 1.2 * s);
 }
 
 /// Rings open at the bottom round a dot, for sharing and for sound sent elsewhere.
@@ -1581,15 +1947,20 @@ fn draw_sharing(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
 
 /// A window with the others listed beside it, for Task View.
 fn draw_task_view(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    for dy in [-4.5, 0.0, 4.5] {
-        circle(canvas, cx - 7.0 * s, cy + dy * s, 1.4 * s, ink);
+    let mut others = PathBuilder::new();
+    for dy in [-4.6, 0.0, 4.6] {
+        let (x, y) = (cx - 8.4 * s, cy + (dy - 1.4) * s);
+        if let Some(other) = rounded_rect(x, y, 2.8 * s, 2.8 * s, 0.7 * s) {
+            others.push_path(&other);
+        }
     }
-    if let Some(window) = rounded_rect(cx - 3.0 * s, cy - 6.0 * s, 11.0 * s, 12.0 * s, 2.0 * s) {
-        canvas.stroke_shape(&window, &paint(ink), &line(1.5 * s));
+    fill_with(canvas, others, ink);
+    if let Some(window) = rounded_rect(cx - 3.0 * s, cy - 5.3 * s, 11.0 * s, 10.6 * s, 2.0 * s) {
+        canvas.stroke_shape(&window, &paint(behind(ink)), &line(1.5 * s));
     }
 }
 
-/// Previous and next as two triangles; play as one; pause as two bars.
+/// Previous and next as two triangles; play as one; pause as two bars. All have round corners.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_media_button(
     canvas: &mut Pixmap,
@@ -1603,9 +1974,15 @@ pub fn draw_media_button(
     let mut path = PathBuilder::new();
     let h = 6.0 * s;
     let triangle = |path: &mut PathBuilder, tip: f32, back: f32| {
-        path.move_to(back, cy - h);
-        path.line_to(tip, cy);
-        path.line_to(back, cy + h);
+        // Each corner starts and ends this far along its sides.
+        let long = (tip - back).hypot(h);
+        let (dx, dy, up) = ((tip - back) / long * 1.7 * s, h / long * 1.7 * s, 1.4 * s);
+        path.move_to(back, cy - h + up);
+        path.quad_to(back, cy - h, back + dx, cy - h + dy);
+        path.line_to(tip - dx, cy - dy);
+        path.quad_to(tip, cy, tip - dx, cy + dy);
+        path.line_to(back + dx, cy + h - dy);
+        path.quad_to(back, cy + h, back, cy + h - up);
         path.close();
     };
     match command {
@@ -1664,6 +2041,44 @@ fn read_radios(hwnd: HWND) {
         let found = radios();
         if let Ok(mut readings) = READINGS.lock() {
             readings.radios = Some(found);
+        }
+        post_readings(hwnd);
+    });
+}
+
+/// Reads the battery on another thread and tells the panel at `hwnd`.
+fn read_power(hwnd: HWND) {
+    let hwnd = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let found = status::power();
+        if let Ok(mut readings) = READINGS.lock() {
+            readings.power = Some(found);
+        }
+        post_readings(hwnd);
+    });
+}
+
+/// Mutes the speaker or lets it sound again.
+fn set_muted(muted: bool) {
+    if let Some(speaker) = status::speaker() {
+        let _ = unsafe { speaker.SetMute(muted, std::ptr::null()) };
+    }
+}
+
+/// Has `change` do something to the sound outputs, on another thread, then reads them again for
+/// the panel at `hwnd`. `change` returns whether Windows did it.
+fn change_sound(hwnd: HWND, change: impl FnOnce() -> bool + Send + 'static) {
+    let hwnd = hwnd.0 as usize;
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let refused = !change();
+        let found = Sounds {
+            outputs: sound::outputs(),
+            volume: status::volume(),
+            refused,
+        };
+        if let Ok(mut readings) = READINGS.lock() {
+            readings.sounds = Some(found);
         }
         post_readings(hwnd);
     });
@@ -1736,6 +2151,14 @@ fn set_radio(hwnd: HWND, kind: RadioKind, on: bool) {
     std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         switch_radios(kind, on);
+        if kind == RadioKind::Bluetooth {
+            // For the Bluetooth menu, which the row opens.
+            let wanted = crate::devices::Wanted {
+                bluetooth: true,
+                ..Default::default()
+            };
+            crate::devices::refresh(wanted, HWND::default(), 0);
+        }
         let found = radios();
         if let Ok(mut readings) = READINGS.lock() {
             readings.radios = Some(found);
@@ -1806,7 +2229,7 @@ fn set_windows_dark(hwnd: HWND, dark: bool) {
                 )
             };
         }
-        // Everything looks again, Limani too; the panel is told once they all have.
+        // Everything looks again, Macbar too; the panel is told once they all have.
         unsafe {
             SendMessageTimeoutW(
                 HWND_BROADCAST,
@@ -2134,10 +2557,20 @@ unsafe extern "system" fn control_proc(
             with(|s| s.refresh());
             LRESULT(0)
         }
+        // The adapter went in or out, or the charge moved. Windows says so itself, so nothing
+        // has to look for it.
+        WM_POWERBROADCAST => {
+            if wparam.0 as u32 == PBT_APMPOWERSTATUSCHANGE {
+                read_power(hwnd);
+            }
+            LRESULT(1)
+        }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
             with(|s| {
                 if s.sharing_open {
                     s.show_sharing(false);
+                } else if s.outputs_open {
+                    s.show_outputs(false);
                 } else if s.editing {
                     s.set_editing(false);
                 } else {
@@ -2160,12 +2593,41 @@ unsafe extern "system" fn control_proc(
 }
 
 fn register_class() {
-    crate::win::register(crate::win::class(w!("LimaniControlCenter"), control_proc));
+    crate::win::register(crate::win::class(w!("MacbarControlCenter"), control_proc));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn power(
+        percent: u8,
+        charging: bool,
+        plugged_in: Option<bool>,
+        seconds_left: Option<u32>,
+    ) -> Power {
+        Power {
+            battery: Battery { percent, charging },
+            plugged_in,
+            seconds_left,
+        }
+    }
+
+    /// Speakers that sound plays on, headphones, and a monitor's.
+    fn outputs() -> Sounds {
+        Sounds {
+            outputs: vec![
+                Output::example("Speakers", sound::Kind::Speakers, Some(false), true),
+                Output::example("AirPods Pro", sound::Kind::Headphones, None, false),
+                Output::example("DELL U2723QE", sound::Kind::Display, Some(false), false),
+            ],
+            volume: Some(Volume {
+                level: 0.6,
+                muted: false,
+            }),
+            refused: false,
+        }
+    }
 
     fn panel(levels: &[f32], now: Option<NowPlaying>) -> State {
         let screens: Vec<(RECT, bool)> = (0..levels.len())
@@ -2198,6 +2660,8 @@ mod tests {
             info: Info {
                 network: Network::Wired,
                 wifi_name: None,
+                battery: None,
+                language: Some("EN".to_owned()),
                 controls: default_controls(),
             },
             windows_dark: true,
@@ -2222,6 +2686,10 @@ mod tests {
                 level: 0.4,
                 muted: false,
             }),
+            outputs: Vec::new(),
+            outputs_asked: false,
+            outputs_open: false,
+            power: Some(power(62, false, Some(false), Some(2 * 3600 + 5 * 60))),
             now,
             anchor: POINT { x: 1900, y: 28 },
             done: false,
@@ -2345,7 +2813,18 @@ mod tests {
             bluetooth: Some(true),
         });
         state.click(Target::WifiSwitch);
-        assert_eq!(state.after, Some(After::Open(w!("ms-settings:network"))));
+        // The words themselves: equal ones aren't always kept in one place.
+        let Some(After::Open(page)) = state.after else {
+            panic!("{:?}", state.after);
+        };
+        assert_eq!(unsafe { page.to_string() }.unwrap(), "ms-settings:network");
+    }
+
+    #[test]
+    fn the_bluetooth_row_leaves_the_panel_for_its_menu() {
+        let mut state = panel(&[0.5], None);
+        state.click(Target::BluetoothRow);
+        assert!(state.done && state.after == Some(After::BluetoothMenu));
     }
 
     #[test]
@@ -2365,6 +2844,154 @@ mod tests {
         state.click(Target::Back);
         assert!(state.area(Target::WifiRow).is_some());
         assert_eq!(state.size, bare);
+    }
+
+    #[test]
+    fn the_last_row_has_the_battery_spotlight_and_the_language() {
+        let mut state = panel(&[0.5], None);
+        let at = |state: &State, target| state.area(target).unwrap();
+        let (wifi, sound) = (at(&state, Target::WifiRow), at(&state, Target::Volume));
+        let battery = at(&state, Target::Battery);
+        let (search, language) = (at(&state, Target::Search), at(&state, Target::Language));
+        assert_eq!((battery.left, battery.right), (wifi.left, wifi.right));
+        assert!(sound.bottom < battery.top);
+        assert_eq!((search.top, language.top), (battery.top, battery.top));
+        assert!(battery.right < search.left && search.right < language.left);
+        // No battery and one keyboard: neither shows, nor is offered for adding.
+        (state.power, state.info.language) = (None, None);
+        state.lay_out();
+        assert!(state.area(Target::Battery).is_none() && state.area(Target::Language).is_none());
+        assert_eq!(at(&state, Target::Search).left, wifi.left);
+        state.click(Target::Edit);
+        assert!(state.area(Target::Remove(Kind::Search)).is_some());
+        for kind in [Kind::Battery, Kind::Language] {
+            assert!(state.area(Target::Remove(kind)).is_none());
+            state.info.controls.remove(kind);
+            state.lay_out();
+            assert!(state.area(Target::Add(kind)).is_none());
+        }
+    }
+
+    #[test]
+    fn the_new_buttons_are_removed_added_and_moved_like_the_rest() {
+        let mut state = panel(&[0.5], None);
+        state.click(Target::Edit);
+        for kind in [Kind::Battery, Kind::Search, Kind::Language, Kind::Sound] {
+            state.click(Target::Remove(kind));
+            assert!(state.placed.iter().all(|&(shown, _)| shown != kind));
+            state.click(Target::Add(kind));
+            assert_eq!(state.info.controls.shown().last(), Some(&kind));
+            assert!(state.placed.iter().any(|&(shown, _)| shown == kind));
+        }
+        let (from, to) = (
+            middle(&state, Target::Search),
+            middle(&state, Target::DarkMode),
+        );
+        state.start_moving(from.0, from.1);
+        assert_eq!(state.moving, Some(Kind::Search));
+        state.move_over(to.0, to.1);
+        assert_eq!(middle(&state, Target::Search), to);
+    }
+
+    #[test]
+    fn spotlight_and_the_input_menu_open_once_the_panel_is_away() {
+        for (target, after) in [
+            (Target::Search, After::Search),
+            (Target::Language, After::Language),
+        ] {
+            let mut state = panel(&[0.5], None);
+            state.click(target);
+            assert!(state.done);
+            assert_eq!(state.after, Some(after));
+        }
+    }
+
+    #[test]
+    fn the_volume_has_a_button_at_each_end_of_its_slider() {
+        let state = panel(&[0.5], None);
+        for target in [Target::Mute, Target::Outputs, Target::Volume] {
+            let (x, y) = middle(&state, target);
+            assert_eq!(state.target_at(x, y), Some(target));
+        }
+        let [mute, volume, list] =
+            [Target::Mute, Target::Volume, Target::Outputs].map(|t| state.area(t).unwrap());
+        assert!(mute.right <= volume.left && volume.right < list.left);
+        // The button stays on the tile.
+        let tile = state.placed.iter().find(|p| p.0 == Kind::Sound).unwrap().1;
+        assert!((list.right as f32) < tile[0] + tile[2]);
+        assert!((list.bottom as f32) < tile[1] + tile[3]);
+    }
+
+    #[test]
+    fn the_outputs_open_once_read_and_go_back() {
+        let mut state = panel(&[0.5], None);
+        let bare = state.size;
+        // Read without the list having been asked for, as after a choice: it stays shut.
+        state.take_sounds(outputs());
+        assert!(!state.outputs_open);
+        assert_eq!(state.volume.unwrap().level, 0.6);
+        // Asked for, but Edit Controls was opened before they came.
+        (state.outputs_asked, state.editing) = (true, true);
+        state.take_sounds(outputs());
+        assert!(!state.outputs_open && !state.outputs_asked);
+        (state.outputs_asked, state.editing) = (true, false);
+        state.take_sounds(outputs());
+        state.lay_out();
+        assert!(state.outputs_open && state.area(Target::Volume).is_none());
+        for target in [
+            Target::Output(0),
+            Target::Output(2),
+            Target::Headphones,
+            Target::SoundSettings,
+        ] {
+            let (x, y) = middle(&state, target);
+            assert_eq!(state.target_at(x, y), Some(target));
+        }
+        assert!(state.area(Target::Output(3)).is_none());
+        // One line, above the first row that isn't an output.
+        assert!(state.has_line(Target::Headphones) && !state.has_line(Target::SoundSettings));
+        state.click(Target::Back);
+        assert!(state.area(Target::Volume).is_some());
+        assert_eq!(state.size, bare);
+    }
+
+    #[test]
+    fn what_windows_knows_to_be_headphones_is_not_asked_about() {
+        let mut state = panel(&[], None);
+        state.outputs = outputs().outputs;
+        (state.outputs[0].current, state.outputs[1].current) = (false, true);
+        state.show_outputs(true);
+        assert!(state.area(Target::Headphones).is_none());
+        assert!(state.has_line(Target::SoundSettings));
+    }
+
+    #[test]
+    fn an_output_windows_refuses_opens_its_settings() {
+        let mut state = panel(&[], None);
+        state.take_sounds(Sounds {
+            refused: true,
+            ..outputs()
+        });
+        let Some(After::Open(page)) = state.after else {
+            panic!("{:?}", state.after);
+        };
+        assert!(state.done);
+        assert_eq!(unsafe { page.to_string() }.unwrap(), "ms-settings:sound");
+    }
+
+    #[test]
+    fn the_battery_says_what_it_is_doing() {
+        let says = |percent, charging, plugged_in, seconds| {
+            power_state(&power(percent, charging, plugged_in, seconds))
+        };
+        assert_eq!(says(62, false, Some(false), Some(7500)), "2:05 left");
+        assert_eq!(says(9, false, Some(false), Some(45 * 60)), "45 min left");
+        assert_eq!(says(62, true, Some(true), Some(7500)), "Charging");
+        assert_eq!(says(100, false, Some(true), None), "Charged");
+        assert_eq!(says(80, false, Some(true), None), "Not Charging");
+        assert_eq!(says(62, false, Some(false), None), "Battery");
+        // As the menu bar knows it, before the rest is read.
+        assert_eq!(says(62, false, None, None), "Battery");
     }
 
     #[test]
@@ -2479,7 +3106,10 @@ mod tests {
         playing.sharing = 2;
         playing.windows_dark = false;
         let mut idle = panel(&[0.7], None);
-        idle.hovered = Some(Target::Volume);
+        idle.hovered = Some(Target::Mute);
+        idle.volume = idle.volume.map(|v| Volume { muted: true, ..v });
+        idle.power = Some(power(18, false, Some(true), None));
+        idle.info.language = Some(String::new());
         let mut editing = panel(&[0.7], None);
         editing.click(Target::Edit);
         editing.click(Target::Remove(Kind::Music));
@@ -2488,11 +3118,16 @@ mod tests {
         choices.sharing = 1;
         choices.click(Target::NearbySharing);
         choices.hovered = Some(Target::Share(2));
+        let mut sound = panel(&[0.7], None);
+        sound.outputs = outputs().outputs;
+        sound.show_outputs(true);
+        sound.hovered = Some(Target::Output(1));
         let images = [
             playing.render().unwrap(),
             idle.render().unwrap(),
             editing.render().unwrap(),
             choices.render().unwrap(),
+            sound.render().unwrap(),
         ];
         let w = images[0].width();
         let h = images.iter().map(Pixmap::height).max().unwrap();

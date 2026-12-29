@@ -255,7 +255,7 @@ fn copy_picture(picture: &Pixmap) {
 
 thread_local! {
     static OVERLAY: RefCell<Option<Overlay>> = const { RefCell::new(None) };
-    /// A window of Limani's to own the clipboard while a picture is put on it.
+    /// A window of Macbar's to own the clipboard while a picture is put on it.
     static OVERLAY_OWNER: std::cell::Cell<Option<HWND>> = const { std::cell::Cell::new(None) };
     static THUMBNAIL: RefCell<Option<Thumbnail>> = const { RefCell::new(None) };
 }
@@ -307,7 +307,7 @@ fn choose(frozen: &Frozen, toolbar: bool) -> Option<RECT> {
     let Ok(hwnd) = (unsafe {
         CreateWindowExW(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("LimaniCapture"),
+            w!("MacbarCapture"),
             w!("Screenshot"),
             WS_POPUP,
             frozen.origin.x,
@@ -990,7 +990,7 @@ fn thumbnail_show(picture: Pixmap, path: PathBuf, taken: RECT) {
     };
     let Ok(hwnd) = crate::win::popup(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-        w!("LimaniScreenshotThumbnail"),
+        w!("MacbarScreenshotThumbnail"),
         w!("Screenshot"),
     ) else {
         return;
@@ -1115,9 +1115,9 @@ unsafe extern "system" fn thumbnail_proc(
 }
 
 fn register_classes() {
-    crate::win::register(crate::win::bare_class(w!("LimaniCapture"), capture_proc));
+    crate::win::register(crate::win::bare_class(w!("MacbarCapture"), capture_proc));
     crate::win::register(crate::win::class(
-        w!("LimaniScreenshotThumbnail"),
+        w!("MacbarScreenshotThumbnail"),
         thumbnail_proc,
     ));
 }

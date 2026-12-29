@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tiny_skia::{Color, IntRect, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{Color, IntRect, Paint, Pixmap, Transform};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::DataExchange::{
@@ -35,12 +35,14 @@ use windows::core::{HSTRING, w};
 use crate::field::{Change, Field, Place};
 use crate::render::Canvas;
 use crate::render::rounded_rect;
-use crate::search::{self, Hit, Kind, LIMANI_SETTINGS, Line};
+use crate::search::{self, Hit, Kind, Line, MACBAR_SETTINGS};
 use crate::surface::Surface;
 use crate::text;
 
 /// Posted when the apps and files have been gathered again, to search them.
 const WM_GATHERED: u32 = WM_APP + 1;
+/// An icon a result was waiting for is there (see `ask_for_icon`).
+const WM_ICON: u32 = WM_APP + 2;
 const CARET_TIMER: usize = 1;
 /// Asks for the front again while Windows holds it back, as it can while Win is still down.
 const FOCUS_TIMER: usize = 2;
@@ -51,11 +53,25 @@ const TRIM_TIMER: usize = 3;
 const TRIM_MS: u32 = 120_000;
 
 /// Sizes at 100% scaling.
-const WIDTH: f32 = 680.0;
+const WIDTH: f32 = 660.0;
+/// The field is a capsule while it's alone, and its curve stays the panel's corners as the
+/// results open under it.
 const FIELD: f32 = 54.0;
 const HEADING: f32 = 24.0;
-const ROW: f32 = 34.0;
-const ICON: f32 = 24.0;
+const ROW: f32 = 36.0;
+const ICON: f32 = 28.0;
+/// The room between the panel's edge and the marked row, at the sides and under the last.
+const INSET: f32 = 10.0;
+/// From the panel's edge to the icons and headings, and to the words at the right.
+const EDGE: f32 = 20.0;
+/// From the panel's edge to the results' names, and to what's typed above them.
+const NAMES: f32 = EDGE + ICON + 10.0;
+/// Under the line below the field.
+const GAP: f32 = 4.0;
+/// The magnifying glass in the field, as a share of the menu bar's.
+const FIELD_GLASS: f32 = 1.4;
+/// How strong headings and the words at the right are, beside the names.
+const FAINT: f32 = 0.55;
 /// Room around the panel for its shadow.
 const MARGIN: f32 = 24.0;
 /// How many copies the clipboard history lists at once.
@@ -63,7 +79,7 @@ const CLIPS_SHOWN: usize = 12;
 
 /// What Spotlight asks of the dock.
 pub struct Host {
-    /// Open Limani's settings window.
+    /// Open Macbar's settings window.
     pub settings: fn(),
 }
 
@@ -94,8 +110,9 @@ struct Spot {
     room: f32,
     last_mouse: (i32, i32),
     icons: HashMap<String, Option<Pixmap>>,
-    /// Rendered text by words, size, boldness and whether it was for the dark look.
-    texts: HashMap<(String, u32, bool, bool), text::Rendered>,
+    /// Rendered text by words, size, boldness, whether it was for the dark look and the room
+    /// it had, each picture only as wide as its words.
+    texts: HashMap<(String, u32, bool, bool, u32), text::Rendered>,
     /// Searching the clipboard history (Ctrl+4) rather than everything.
     clipboard: bool,
     /// Searching only files and folders (Ctrl+2) rather than everything.
@@ -116,12 +133,13 @@ pub fn toggle(host: Host) {
 }
 
 fn show(host: Host) {
+    let _span = crate::trace::Span::new("opening the search box");
     register_class();
     let created = SPOT.with_borrow(|s| s.is_some());
     if !created {
         let hwnd = crate::win::popup(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("LimaniSpotlight"),
+            w!("MacbarSpotlight"),
             w!("Spotlight"),
         );
         let Ok(hwnd) = hwnd else { return };
@@ -224,6 +242,11 @@ impl Spot {
         (v * self.scale).round()
     }
 
+    /// The panel's corners: half the field, which makes a capsule of it on its own.
+    fn radius(&self) -> f32 {
+        self.px(FIELD) / 2.0
+    }
+
     /// Centred on the screen with the pointer, a fifth of the way down.
     fn place(&mut self) {
         let screen = crate::shell::screen_at(crate::win::cursor()).monitor;
@@ -264,6 +287,7 @@ impl Spot {
     }
 
     fn search(&mut self) {
+        let _span = crate::trace::Span::new("  a search");
         let lines = if self.clipboard {
             let found = crate::clipboard::find(&crate::clipboard::history(), &self.field.query);
             let mut lines = vec![Line::Heading(if found.is_empty() {
@@ -307,13 +331,13 @@ impl Spot {
             .sum();
         match lines.is_empty() {
             true => self.px(FIELD),
-            false => self.px(FIELD) + self.px(7.0) + rows + self.px(8.0),
+            false => self.px(FIELD) + self.px(GAP) + rows + self.px(INSET),
         }
     }
 
     /// The top and height of each line, from the panel's top.
     fn layout(&self) -> Vec<(f32, f32)> {
-        let mut y = self.px(FIELD) + self.px(7.0);
+        let mut y = self.px(FIELD) + self.px(GAP);
         self.lines
             .iter()
             .map(|line| {
@@ -362,7 +386,7 @@ impl Spot {
     fn icon_source(hit: &Hit) -> Option<String> {
         const SETTINGS_APP: &str = r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
         Some(match hit {
-            Hit::Entry(e) if e.target == LIMANI_SETTINGS => {
+            Hit::Entry(e) if e.target == MACBAR_SETTINGS => {
                 std::env::current_exe().ok()?.to_string_lossy().into_owned()
             }
             // Control Panel tasks have their own icons; Settings' pages share the app's.
@@ -381,26 +405,47 @@ impl Spot {
     fn icon(&mut self, hit: &Hit) -> Option<&Pixmap> {
         let source = Self::icon_source(hit)?;
         let side = self.px(ICON) as u32;
+        let app = matches!(hit, Hit::Entry(e) if e.kind == Kind::App);
+        let hwnd = self.hwnd;
         self.icons
             .entry(source)
             .or_insert_with_key(|source| {
-                let item = unsafe { SHCreateItemFromParsingName(&HSTRING::from(source), None) };
-                item.ok().and_then(|item| crate::icons::load(&item, side))
+                ask_for_icon(source.clone(), side, app, hwnd);
+                None
             })
             .as_ref()
     }
 
-    fn text(&mut self, text: &str, size: f32, bold: bool) -> Option<&(Pixmap, u32)> {
+    /// Takes the icons that have come, and shows them.
+    fn take_icons(&mut self) {
+        let come = std::mem::take(&mut *ICONS.lock().unwrap_or_else(|e| e.into_inner()));
+        if come.is_empty() {
+            return;
+        }
+        for (source, icon) in come {
+            self.icons.insert(source, icon);
+        }
+        self.draw();
+    }
+
+    /// `text` in at most `room`, shortened with an ellipsis past it.
+    fn text(&mut self, text: &str, size: f32, bold: bool, room: f32) -> Option<&(Pixmap, u32)> {
+        let room = room.max(1.0) as u32;
         let key = (
             text.to_owned(),
             (size * 10.0) as u32,
             bold,
             crate::theme::dark(),
+            room,
         );
-        let max = self.px(WIDTH) as u32;
         self.texts
             .entry(key)
-            .or_insert_with(|| text::render(text, &text::Style { size, bold }, max))
+            .or_insert_with(|| {
+                let (glyphs, used) = text::render(text, &text::Style { size, bold }, room)?;
+                // Only the words are kept, so each frame copies no empty room after them.
+                let words = IntRect::from_xywh(0, 0, used.max(1), glyphs.height())?;
+                Some((glyphs.clone_rect(words)?, used))
+            })
             .as_ref()
     }
 
@@ -426,7 +471,7 @@ impl Spot {
                 top: m,
                 width: self.px(WIDTH),
                 height: self.panel_height(),
-                radius: 14.0 * self.scale,
+                radius: self.radius(),
             };
             if let Some(behind) = &self.behind {
                 let style = crate::lens::PANEL;
@@ -447,7 +492,7 @@ impl Spot {
         let mut canvas = Pixmap::new(sw, sh)?;
         let id = Transform::identity();
         let mut paint = Paint::default();
-        let radius = 14.0 * s;
+        let radius = self.radius();
 
         // A soft shadow, then the panel: dark and slightly see-through, with a fine edge. Over
         // glass, which draws all three, the panel is only kept clickable.
@@ -464,10 +509,10 @@ impl Spot {
                 height,
                 radius,
                 crate::render::Shadow {
-                    steps: 10,
-                    spread: 2.0 * s,
+                    steps: 8,
+                    spread: 2.5 * s,
                     drop: 6.0 * s,
-                    alpha: 8,
+                    alpha: 10,
                 },
             );
             paint.set_color(crate::theme::rgba([32, 32, 36, 253], [244, 244, 246, 253]));
@@ -475,26 +520,23 @@ impl Spot {
             crate::render::edge(&mut canvas, &panel, 46);
         }
 
-        // The magnifying glass.
+        // The magnifying glass, over the middle of the icons, its line as thick as the words
+        // beside it.
         let field_mid = m + self.px(FIELD) / 2.0;
-        let glass_x = m + 22.0 * s;
-        let mut glass = PathBuilder::new();
-        glass.push_circle(glass_x, field_mid - 1.5 * s, 7.0 * s);
-        glass.move_to(glass_x + 5.0 * s, field_mid + 3.5 * s);
-        glass.line_to(glass_x + 10.0 * s, field_mid + 8.5 * s);
-        if let Some(glass) = glass.finish() {
-            paint.set_color(crate::theme::ink(140));
-            let stroke = Stroke {
-                width: 2.0 * s,
-                line_cap: LineCap::Round,
-                ..Stroke::default()
-            };
-            canvas.stroke_shape(&glass, &paint, &stroke);
-        }
+        let icon_side = self.px(ICON);
+        let icon_x = m + self.px(EDGE);
+        crate::glyphs::magnifier(
+            &mut canvas,
+            icon_x + icon_side / 2.0,
+            field_mid,
+            FIELD_GLASS * s,
+            crate::theme::ink(150),
+        );
 
-        // The query, or the field's name while it's empty.
-        let text_x = m + 46.0 * s;
-        let room = width - 46.0 * s - 20.0 * s;
+        // The query, or the field's name while it's empty, in line with the results' names.
+        let name_x = m + self.px(NAMES);
+        let end = m + width - self.px(EDGE);
+        let room = end - name_x;
         let field_size = 22.0 * s;
         let placeholder = if self.clipboard {
             "Search Clipboard"
@@ -503,21 +545,27 @@ impl Spot {
         } else {
             "Spotlight Search"
         };
-        let glyphs = self.text(placeholder, field_size, false).cloned();
+        let glyphs = if self.field.is_empty() {
+            self.text(placeholder, field_size, false, room).cloned()
+        } else {
+            None
+        };
         let place = Place {
-            x: text_x,
+            x: name_x,
             mid: field_mid,
             room,
             size: field_size,
             caret_height: 24.0 * s,
-            empty_caret: 0.0,
+            // Before the field's name, clear of its first letter.
+            empty_caret: -4.0 * s,
             faint: 0.38,
             scale: s,
         };
         self.field.draw(&mut canvas, glyphs.as_ref(), &place);
 
         if !self.lines.is_empty() {
-            if let Some(rule) = tiny_skia::Rect::from_xywh(m, m + self.px(FIELD), width, 1.0) {
+            let rule = tiny_skia::Rect::from_xywh(icon_x, m + self.px(FIELD), end - icon_x, 1.0);
+            if let Some(rule) = rule {
                 paint.set_color(crate::theme::ink(30));
                 canvas.fill_rect(rule, &paint, id, None);
             }
@@ -530,78 +578,83 @@ impl Spot {
             let mid = top + h / 2.0;
             match line {
                 Line::Heading(title) => {
-                    if let Some((glyphs, _)) = self.text(title, 11.5 * s, true).cloned() {
-                        crate::render::blit_text(
-                            &mut canvas,
-                            &glyphs,
-                            (m + 18.0 * s).floor(),
-                            mid - glyphs.height() as f32 / 2.0 + 2.0 * s,
-                            0.45,
-                        );
+                    if let Some((glyphs, _)) = self.text(title, 11.0 * s, true, room) {
+                        // Low in its row, close to the results it names.
+                        let y = top + h - 2.0 * s - glyphs.height() as f32;
+                        crate::render::blit_text(&mut canvas, glyphs, icon_x, y, FAINT);
                     }
                 }
                 Line::Hit(hit) => {
                     let lit = self.selected == Some(i);
                     if lit {
-                        if let Some(shape) =
-                            rounded_rect(m + 8.0 * s, top, width - 16.0 * s, h, 7.0 * s)
-                        {
+                        // Its corners turn round the same points as the panel's, so the room
+                        // between them is as wide round the bend as along the sides.
+                        let inset = self.px(INSET);
+                        let row = rounded_rect(
+                            m + inset,
+                            top,
+                            width - 2.0 * inset,
+                            h,
+                            self.radius() - inset,
+                        );
+                        if let Some(shape) = row {
                             paint.set_color(crate::theme::accent_row(255));
                             canvas.fill_shape(&shape, &paint);
                         }
                     }
-                    let icon_x = m + 18.0 * s;
-                    let icon_side = self.px(ICON);
-                    if let Some(icon) = self.icon(hit).cloned() {
+                    // Copied text has no icon: its words start where the icons would.
+                    let name_x = if matches!(hit, Hit::Clip(_)) {
+                        icon_x
+                    } else {
                         let y = (mid - icon_side / 2.0).round();
-                        crate::render::draw_scaled(&mut canvas, &icon, icon_x, y, icon_side, 1.0);
-                    }
-                    let (name, detail) = describe(hit);
-                    let name_x = icon_x + icon_side + 10.0 * s;
-                    let mut detail_room = width * 0.42;
-                    if let Some((glyphs, used)) = self.text(&name, 14.0 * s, false).cloned() {
-                        let room = (m + width - 20.0 * s - name_x)
-                            - if detail.is_empty() {
-                                0.0
-                            } else {
-                                detail_room + 12.0 * s
-                            };
-                        let room = room.max(40.0 * s);
-                        let shown = (used as f32).min(room);
-                        let crop = IntRect::from_xywh(0, 0, shown.max(1.0) as u32, glyphs.height());
-                        if let Some(part) = crop.and_then(|r| glyphs.clone_rect(r)) {
-                            crate::render::blit_text_on(
-                                &mut canvas,
-                                &part,
-                                name_x.floor(),
-                                mid - glyphs.height() as f32 / 2.0,
-                                1.0,
-                                lit,
-                            );
+                        match self.icon(hit) {
+                            Some(icon) => {
+                                let canvas = &mut canvas;
+                                crate::render::draw_scaled(canvas, icon, icon_x, y, icon_side, 1.0);
+                            }
+                            None => {
+                                let ink = match lit {
+                                    true => Color::from_rgba8(255, 255, 255, 50),
+                                    false => crate::theme::ink(24),
+                                };
+                                crate::app_tile::waiting(&mut canvas, icon_x, y, icon_side, ink);
+                            }
                         }
-                        detail_room = (m + width - 20.0 * s) - (name_x + shown + 16.0 * s);
+                        name_x
+                    };
+                    let (name, detail) = describe(hit);
+                    let room = end - name_x;
+                    let name_room = if detail.is_empty() {
+                        room
+                    } else {
+                        room - width * 0.42 - 16.0 * s
+                    };
+                    let mut detail_room = room;
+                    if let Some((glyphs, used)) = self.text(&name, 14.0 * s, false, name_room) {
+                        let y = mid - glyphs.height() as f32 / 2.0;
+                        crate::render::blit_text_on(&mut canvas, glyphs, name_x, y, 1.0, lit);
+                        detail_room -= *used as f32 + 16.0 * s;
                     }
                     if !detail.is_empty() && detail_room > 30.0 * s {
-                        if let Some((glyphs, used)) = self.text(&detail, 12.0 * s, false).cloned() {
+                        if let Some((glyphs, used)) = self.text(&detail, 12.0 * s, false, width) {
                             // Long folder paths keep their end, the folder the file is in.
-                            let used = used as f32;
-                            let shown = used.min(detail_room);
-                            let crop = IntRect::from_xywh(
-                                (used - shown) as i32,
-                                0,
-                                shown.max(1.0) as u32,
-                                glyphs.height(),
-                            );
-                            if let Some(part) = crop.and_then(|r| glyphs.clone_rect(r)) {
-                                crate::render::blit_text_on(
-                                    &mut canvas,
-                                    &part,
-                                    (m + width - 20.0 * s - shown).floor(),
-                                    mid - glyphs.height() as f32 / 2.0,
-                                    if lit { 0.8 } else { 0.5 },
-                                    lit,
-                                );
-                            }
+                            let shown = (*used as f32).min(detail_room).floor();
+                            let (x, y) = (end - shown, mid - glyphs.height() as f32 / 2.0);
+                            let opacity = if lit { 0.8 } else { FAINT };
+                            let cut = *used - shown as u32;
+                            let part = (cut > 0)
+                                .then(|| {
+                                    let end = IntRect::from_xywh(
+                                        cut as i32,
+                                        0,
+                                        (shown as u32).max(1),
+                                        glyphs.height(),
+                                    );
+                                    end.and_then(|r| glyphs.clone_rect(r))
+                                })
+                                .flatten();
+                            let words = part.as_ref().unwrap_or(glyphs);
+                            crate::render::blit_text_on(&mut canvas, words, x, y, opacity, lit);
                         }
                     }
                 }
@@ -609,6 +662,39 @@ impl Spot {
         }
         Some(canvas)
     }
+}
+
+/// The icons that have come since they were last taken, by what they're of.
+static ICONS: std::sync::Mutex<Vec<(String, Option<Pixmap>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Loads the icon of `source`, `side` pixels big, on a thread of its own, and posts `WM_ICON` to
+/// `hwnd`: Windows can take several frames' time over one, and typing waits for nothing.
+fn ask_for_icon(source: String, side: u32, app: bool, hwnd: HWND) {
+    use std::sync::mpsc::{Sender, channel};
+    type Request = (String, u32, bool, isize);
+    static LOADER: std::sync::OnceLock<Sender<Request>> = std::sync::OnceLock::new();
+    let loader = LOADER.get_or_init(|| {
+        let (send, asked) = channel::<Request>();
+        std::thread::spawn(move || {
+            let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            while let Ok((source, side, app, hwnd)) = asked.recv() {
+                let item: Option<IShellItem> =
+                    unsafe { SHCreateItemFromParsingName(&HSTRING::from(&source), None) }.ok();
+                let icon = item.and_then(|item| match app {
+                    true => crate::app_tile::or_plain(&item, side),
+                    false => crate::icons::load(&item, side),
+                });
+                (ICONS.lock().unwrap_or_else(|e| e.into_inner())).push((source, icon));
+                // Each message takes all that have come by the time it's read.
+                unsafe {
+                    let hwnd = HWND(hwnd as *mut _);
+                    let _ = PostMessageW(Some(hwnd), WM_ICON, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+        send
+    });
+    let _ = loader.send((source, side, app, hwnd.0 as isize));
 }
 
 /// A hit's name and the dimmed words beside it.
@@ -658,7 +744,7 @@ fn browser() -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end]))
 }
 
-/// Runs `target` as administrator, from a copy of Limani made for it.
+/// Runs `target` as administrator, from a copy of Macbar made for it.
 pub fn run_as_admin(target: &str) {
     if !crate::launch::admin_helper(target) {
         elevate(target);
@@ -815,7 +901,7 @@ fn result_menu(line: usize) {
     .flatten() else {
         return;
     };
-    if entry.target == LIMANI_SETTINGS {
+    if entry.target == MACBAR_SETTINGS {
         return;
     }
     let is_path = matches!(entry.kind, Kind::File | Kind::Folder);
@@ -868,7 +954,7 @@ fn open_selected(how: How) {
     match hit {
         Hit::Entry(entry) => {
             search::used(&entry.target);
-            if entry.target == LIMANI_SETTINGS {
+            if entry.target == MACBAR_SETTINGS {
                 settings();
             } else if how == How::Reveal && matches!(entry.kind, Kind::File | Kind::Folder) {
                 crate::shell::show_in_explorer(&entry.target);
@@ -1098,6 +1184,10 @@ unsafe extern "system" fn spotlight_proc(
             });
             LRESULT(0)
         }
+        WM_ICON => {
+            with(Spot::take_icons);
+            LRESULT(0)
+        }
         WM_GATHERED => {
             with(|s| {
                 if s.visible {
@@ -1111,12 +1201,37 @@ unsafe extern "system" fn spotlight_proc(
 }
 
 fn register_class() {
-    crate::win::register(crate::win::class(w!("LimaniSpotlight"), spotlight_proc));
+    crate::win::register(crate::win::class(w!("MacbarSpotlight"), spotlight_proc));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Spotlight as it stands with `query` typed, for a picture.
+    fn spot(query: &str, scale: f32) -> Spot {
+        Spot {
+            behind: None,
+            hwnd: HWND::default(),
+            host: Host { settings: || {} },
+            scale,
+            surface: None,
+            field: Field::with(query),
+            lines: Vec::new(),
+            selected: None,
+            visible: true,
+            focus_tries: 0,
+            previous: None,
+            origin: POINT::default(),
+            room: f32::MAX,
+            last_mouse: (-1, -1),
+            icons: HashMap::new(),
+            texts: HashMap::new(),
+            clipboard: false,
+            files: false,
+            glass: crate::glass::Glass::new(crate::glass::PANEL),
+        }
+    }
 
     #[test]
     #[ignore = "writes spotlight-*.png"]
@@ -1132,31 +1247,103 @@ mod tests {
                 false,
             ),
         ] {
-            let mut spot = Spot {
-                behind: None,
-                hwnd: HWND::default(),
-                host: Host { settings: || {} },
-                scale: 1.0,
-                surface: None,
-                field: Field::with(query),
-                lines: Vec::new(),
-                selected: None,
-                visible: true,
-                focus_tries: 0,
-                previous: None,
-                origin: POINT::default(),
-                room: f32::MAX,
-                last_mouse: (-1, -1),
-                icons: HashMap::new(),
-                texts: HashMap::new(),
-                clipboard: false,
-                files: false,
-                glass: crate::glass::Glass::new(crate::glass::PANEL),
-            };
+            let mut spot = spot(query, 1.0);
             spot.field.all_selected = all_selected;
             spot.field.caret_on = caret_on;
             spot.paint().unwrap().save_png(file).unwrap();
         }
+    }
+
+    /// Draws made-up results in both looks at 100% and 200%, with an icon still to come, the
+    /// first row marked and then the last, and says how long a frame takes.
+    #[test]
+    #[ignore = "writes spotlight-results-*.png"]
+    fn preview_results() {
+        let entry = |name: &str, kind, detail: &str| {
+            let target = format!("made-up:{name}");
+            Line::Hit(Hit::Entry(search::Entry::new(
+                name, kind, target, detail, "",
+            )))
+        };
+        let lines = vec![
+            Line::Heading("Top Hit"),
+            entry("Notes", Kind::App, ""),
+            Line::Heading("Applications"),
+            entry("Notepad", Kind::App, ""),
+            entry("OneNote", Kind::App, ""),
+            Line::Heading("Documents"),
+            entry("notes from the lab.docx", Kind::File, r"Documents\School"),
+            entry(
+                "Notes on a very long subject whose name goes on and on past the room there is.pdf",
+                Kind::File,
+                r"Documents\School\Physics",
+            ),
+            Line::Heading("Web"),
+            Line::Hit(Hit::Web("note".to_owned())),
+        ];
+        let icon = |side: u32, (r, g, b): (u8, u8, u8)| {
+            let mut picture = Pixmap::new(128, 128).unwrap();
+            crate::render::circle(
+                &mut picture,
+                64.0,
+                64.0,
+                56.0,
+                Color::from_rgba8(r, g, b, 255),
+            );
+            crate::app_tile::tile(&picture, side)
+        };
+        for dark in [true, false] {
+            for scale in [1.0, 2.0] {
+                let mut spot = spot("note", scale);
+                spot.lines = lines.clone();
+                let side = spot.px(ICON) as u32;
+                let colours = [(250, 190, 20), (60, 140, 220), (130, 60, 180)];
+                for (n, line) in lines.iter().enumerate() {
+                    let Line::Hit(hit) = line else { continue };
+                    if let Some(source) = Spot::icon_source(hit) {
+                        // The second app's is still on its way.
+                        let come = (n != 4).then(|| icon(side, colours[n % 3])).flatten();
+                        spot.icons.insert(source, come);
+                    }
+                }
+                for (name, marked) in [("top", 1), ("last", lines.len() - 1)] {
+                    spot.selected = Some(marked);
+                    let panel = crate::theme::in_look(dark, || spot.paint()).unwrap();
+                    let mut sheet = Pixmap::new(panel.width(), panel.height()).unwrap();
+                    sheet.fill(Color::from_rgba8(96, 132, 160, 255));
+                    crate::render::blit(&mut sheet, &panel, 0.0, 0.0, 1.0);
+                    let look = if dark { "dark" } else { "light" };
+                    sheet
+                        .save_png(format!("spotlight-results-{look}-{name}-{scale}.png"))
+                        .unwrap();
+                }
+                for glass in [false, true] {
+                    crate::glass::set_on(glass);
+                    // The quickest of many, as other programs' work only ever adds to it.
+                    let quickest = (0..150)
+                        .map(|_| {
+                            let start = std::time::Instant::now();
+                            crate::theme::in_look(dark, || spot.paint()).unwrap();
+                            start.elapsed().as_micros()
+                        })
+                        .min();
+                    println!("dark {dark}, glass {glass}, {scale}: {quickest:?} us a frame");
+                }
+                crate::glass::set_on(false);
+            }
+        }
+        // The clipboard history, whose rows have no icons.
+        let mut spot = spot("", 2.0);
+        spot.clipboard = true;
+        spot.lines = vec![Line::Heading(search::CLIPBOARD)];
+        for text in ["A line copied earlier", "Several\nlines\nof it"] {
+            spot.lines.push(Line::Hit(Hit::Clip(text.to_owned())));
+        }
+        spot.selected = Some(2);
+        spot.paint()
+            .unwrap()
+            .save_png("spotlight-clips.png")
+            .unwrap();
     }
 
     #[test]

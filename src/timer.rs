@@ -1,4 +1,4 @@
-//! The menu bar's timer: one countdown, which can be paused. It lasts as long as Limani
+//! The menu bar's timer: one countdown, which can be paused. It lasts as long as Macbar
 //! runs.
 
 use std::time::{Duration, Instant};

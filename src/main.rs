@@ -1,15 +1,17 @@
-//! Limani: a macOS-style Dock and menu bar in place of the Windows 11 taskbar. This is the
+//! Macbar: a macOS-style Dock and menu bar in place of the Windows 11 taskbar. This is the
 //! entry point and the Dock's window, whose message loop ties every other part together.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod about;
 mod alert;
+mod app_tile;
 mod apps;
 mod apps_view;
 mod arrangement;
 mod backlight;
 mod badges;
+mod bar_order;
 mod buddy;
 mod calc;
 mod clipboard;
@@ -22,6 +24,7 @@ mod desktop_click;
 mod devices;
 mod diagnostics;
 mod dialog;
+mod dismissed;
 mod dock_list;
 mod drag;
 mod drop;
@@ -38,6 +41,7 @@ mod hotkeys;
 mod icon_helper;
 mod icons;
 mod instance;
+mod island;
 mod jumplist;
 mod label;
 mod language;
@@ -85,9 +89,12 @@ mod text;
 mod theme;
 mod tiles;
 mod timer;
+mod trace;
 mod traffic;
 mod tray;
 mod update;
+#[cfg(test)]
+mod whole_bar;
 mod widgets;
 mod win;
 mod zoom;
@@ -113,19 +120,22 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GA_ROOTOWNER,
-    GetAncestor, GetWindowRect, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDC_SIZEWE, MA_NOACTIVATE, MSG,
-    MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT,
-    RegisterShellHookWindow, RegisterWindowMessageW, SC_MONITORPOWER, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE,
-    WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
+    GWLP_HWNDPARENT, GetAncestor, GetWindowRect, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDC_SIZEWE,
+    MA_NOACTIVATE, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
+    PostQuitMessage, QS_ALLINPUT, RegisterShellHookWindow, RegisterWindowMessageW, SC_MONITORPOWER,
+    SPI_SETDESKWALLPAPER, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_APP,
+    WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SYSCOMMAND,
+    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
 const MENU_QUIT: usize = 1;
+/// Set in a mouse message's wParam while the left button is down.
+const MK_LBUTTON: usize = 0x0001;
 /// Set in a mouse message's wParam while Shift is held.
 const MK_SHIFT: usize = 0x0004;
 const MK_CONTROL: usize = 0x0008;
@@ -209,10 +219,11 @@ const MENU_RESTART: usize = 5;
 const MENU_SHUT_DOWN: usize = 6;
 const MENU_LOCK: usize = 7;
 const MENU_LOG_OUT: usize = 8;
-const MENU_LIMANI_SETTINGS: usize = 9;
+const MENU_MACBAR_SETTINGS: usize = 9;
 const MENU_RECENT_CLEAR: usize = 10;
 const MENU_FORCE_QUIT: usize = 11;
 const MENU_STORE: usize = 12;
+const MENU_BAR_ITEMS: usize = 13;
 /// Recent Items' apps and documents are numbered from here.
 const MENU_RECENT_APP: usize = 100;
 const MENU_RECENT_DOCUMENT: usize = 200;
@@ -231,6 +242,9 @@ const MENU_SOUND_SETTINGS: usize = 99;
 const MENU_HEADPHONES: usize = 98;
 /// In the extra items' menus: the settings row, and where the other choices are numbered from.
 const MENU_EXTRA_SETTINGS: usize = 1;
+const MENU_ADD_DEVICE: usize = 2;
+const MENU_SEND_FILE: usize = 3;
+const MENU_RECEIVE_FILE: usize = 4;
 const MENU_EXTRA_FIRST: usize = 100;
 const MENU_NETWORK_SETTINGS: usize = 1;
 const MENU_NETWORK_OTHER: usize = 2;
@@ -257,6 +271,8 @@ const LENS_TIMER: usize = 61;
 const STATS_TIMER: usize = 63;
 const STATS_MS: u32 = 2000;
 const LENS_MS: u32 = 250;
+/// And this often while no window comes, goes or moves, in case Windows didn't say so.
+const LENS_REST_MS: u32 = 2000;
 /// The wallpaper behind the Dock has been read.
 const WM_LENS: u32 = WM_APP + 21;
 /// The left button went down (wparam 1) or came up (0) somewhere, for a click on the
@@ -271,7 +287,7 @@ const WM_TRAY_CHANGED: u32 = WM_APP + 4;
 const WM_DOCK_SHORTCUT: u32 = WM_APP + 9;
 /// Win+S, or a tap of the Windows key: open or close Spotlight.
 const WM_SPOTLIGHT: u32 = WM_APP + 10;
-/// Sent by a second copy of Limani, started from its own Dock icon or the Start menu: the
+/// Sent by a second copy of Macbar, started from its own Dock icon or the Start menu: the
 /// running one opens its settings, as a Mac app shows its window when opened again.
 const WM_OPEN_SETTINGS: u32 = WM_APP + 11;
 /// The pointer rested in a hot corner; wParam says which, as its place in `corners::NAMES`.
@@ -298,6 +314,8 @@ const COUNTDOWN_TIMER: usize = 50;
 const COUNTDOWN_MS: u32 = 250;
 /// Posted to the menu bar when what the extra items show has been read and changed.
 const WM_EXTRAS: u32 = WM_APP + 23;
+/// The network, sound, battery and Recycle Bin were looked at (see `status::ask`).
+const WM_STATUS: u32 = WM_APP + 24;
 /// Windows' key for a full stop: with Win, it opens the emoji panel.
 const VK_PERIOD: u8 = 0xBE;
 /// Sent to the menu bar after each copy, for the clipboard history.
@@ -337,6 +355,12 @@ const EQ_TIMER: usize = 66;
 const EQ_MS: u32 = 50;
 /// How long the bars can be out of sight before the listening stops.
 const EQ_LINGER: std::time::Duration = std::time::Duration::from_secs(2);
+/// Goes off once, when a paused song has been in the island long enough.
+const ISLAND_TIMER: usize = 68;
+/// Goes off once, when the pointer has been away from the menu bar long enough for the icons
+/// behind the arrow to go back there.
+const TRAY_TIMER: usize = 71;
+const TRAY_MS: u32 = 3000;
 /// The pointer has waited at the edge as long as the settings ask: the hidden Dock comes.
 const REVEAL_TIMER: usize = 30;
 const ATTENTION_MS: u32 = 2600;
@@ -344,6 +368,12 @@ const ATTENTION_MS: u32 = 2600;
 const ATTENTION_BOUNCES: f32 = 2.0;
 /// The shell's notice that a window flashed its taskbar button: HSHELL_REDRAW | HSHELL_HIGHBIT.
 const HSHELL_FLASH: usize = 0x8006;
+/// The shell's notice of a new window: HSHELL_WINDOWCREATED.
+const HSHELL_CREATED: usize = 1;
+/// And of one that's gone: HSHELL_WINDOWDESTROYED.
+const HSHELL_DESTROYED: usize = 2;
+/// How long a hidden Dock stays up for an app that wants attention.
+const CALL_SHOWS: std::time::Duration = std::time::Duration::from_secs(8);
 const SPOTLIGHT_MS: u32 = 150;
 
 struct Dock {
@@ -409,6 +439,8 @@ struct Dock {
     /// The running apps that aren't kept in the dock, as of the last look; one that's gone
     /// since was closed, and joins the recent apps.
     running_unpinned: Vec<apps::App>,
+    /// Running apps whose icons were taken out of the dock, until they close or want the user.
+    dismissed: dismissed::Dismissed,
     /// The system menu's Recent Items.
     recent_items: recent::Recent,
     /// The keys of the apps running at the last look, so newly opened ones join the recent
@@ -429,9 +461,12 @@ struct Dock {
     running: Vec<bool>,
     /// How strongly each app's indicator shows it's the app in front, from 0 to 1.
     active: Vec<Animated>,
+    /// The window that last asked for attention.
+    caller: Option<HWND>,
     /// The app whose window is in front, if it's in the dock.
     front: Option<usize>,
-    /// The app in the front icon's group whose window is in front, when that icon is a group.
+    /// The app whose window is in front, when it has no icon of its own: the front icon is its
+    /// group's, or it was taken out of the dock and there's no front icon.
     front_member: Option<apps::App>,
     /// The app a click last started, by key, and when.
     last_launch: Option<(String, Instant)>,
@@ -439,10 +474,16 @@ struct Dock {
     /// on that icon doesn't open it again.
     popup_closed: Option<usize>,
     menubar: menubar::MenuBars,
+    /// The black pill in the middle of the main menu bar.
+    island: island::Island,
     /// A tray icon's tooltip, under the menu bar.
     tooltip: label::Label,
     status: status::Reader,
     stats: stats::Sampler,
+    /// Who uses the microphone and camera, as the registry last said.
+    in_use: privacy::InUse,
+    /// Control Center is open, whose Bluetooth menu lists the devices.
+    center_open: bool,
     layout: render::Layout,
     canvas: Pixmap,
     surface: Surface,
@@ -497,6 +538,10 @@ struct Dock {
     launches: HashMap<String, Launch>,
     /// Apps asking for attention, by key, and when their current round of bounces began.
     attention: HashMap<String, Instant>,
+    /// Those that brought a hidden Dock up, and until when it stays; None is until the user has
+    /// seen to it, as something waits for their permission.
+    calling: HashMap<String, Option<Instant>>,
+
     /// The pointer moved since the last frame was drawn.
     dirty: bool,
     last_tick: Instant,
@@ -506,7 +551,7 @@ struct Dock {
     /// the way there, and the menu bar too if it's the primary screen. Other screens keep them.
     fullscreen: Option<RECT>,
     /// The window Windows last said was a full-screen app, with its place then. Windows' word
-    /// is kept while that window stays in front where it was, for games Limani's own check
+    /// is kept while that window stays in front where it was, for games Macbar's own check
     /// misses; Windows doesn't always say when it's over (not once the Dock has moved to
     /// another screen), so it lapses as soon as the window moves or another comes to the front.
     told_fullscreen: Option<(HWND, RECT)>,
@@ -563,12 +608,18 @@ struct Drag {
     out: bool,
     /// The icon it's held over the middle of, which dropping it there makes a group with.
     onto: Option<usize>,
+    /// It can't be taken out of the dock, as Windows asking for permission can't.
+    stays: bool,
+    /// Dropped where it's held now, it leaves the dock.
+    removes: bool,
 }
 
 /// What dropping a dragged icon does, carried out once the dock is no longer borrowed.
 enum DropAction {
-    /// Take the app out of the dock.
+    /// Take the kept app out of the dock.
     Remove(apps::App),
+    /// Take the icon of an app that isn't kept out of the dock; the app itself is left alone.
+    Dismiss(apps::App),
     /// Keep a running app in the dock, at this place among the kept ones.
     Keep(apps::App, usize),
     /// The kept apps are in a new order.
@@ -691,9 +742,11 @@ enum Click {
 
 impl Dock {
     /// Nothing is moving and nothing is waiting to be drawn.
-    /// Nothing moves: neither the dock nor the menu bar.
+    /// Nothing moves: neither the dock nor the menu bar, nor the island in it.
     fn settled(&self) -> bool {
-        self.dock_settled() && !self.menubar.all().any(menubar::MenuBar::sliding)
+        self.dock_settled()
+            && !self.menubar.all().any(menubar::MenuBar::sliding)
+            && self.island.settled()
     }
 
     /// Nothing of the dock itself moves, so it needs no new frame.
@@ -748,32 +801,76 @@ impl Dock {
     }
 
     /// `window` flashed its taskbar button: its app's icon bounces until the user goes to it.
-    fn want_attention(&mut self, window: HWND) {
-        if !self.settings.has(Feature::AttentionBounce) {
-            return;
-        }
+    /// Returns whether the Dock knows whose window it is.
+    fn want_attention(&mut self, window: HWND) -> bool {
         let front = running::foreground_window();
         let root = unsafe { GetAncestor(window, GA_ROOTOWNER) };
         let owns = |w: &running::Window| w.hwnd == window || w.hwnd == root;
-        let Some(app) = self
+        let Some((of_window, app)) = self
             .windows
             .iter()
             .find(|w| owns(w))
-            .and_then(|w| self.apps.iter().find(|app| app.owns(w)))
+            .and_then(|w| self.apps.iter().find(|app| app.owns(w)).map(|app| (w, app)))
         else {
-            return;
+            return false;
         };
+        let prompt = running::is_prompt(of_window);
+        if !prompt && !self.settings.has(Feature::AttentionBounce) {
+            return true;
+        }
         // An app already in front has the user's attention.
         let in_front =
             front.is_some_and(|front| self.windows.iter().any(|w| w.hwnd == front && app.owns(w)));
         if in_front || self.attention.contains_key(&app.key()) {
-            return;
+            return true;
         }
-        self.attention.insert(app.key(), Instant::now());
+        let key = app.key();
+        let until = (!prompt).then(|| Instant::now() + CALL_SHOWS);
+        self.attention.insert(key.clone(), Instant::now());
+        // A hidden Dock would bounce where nobody sees it.
+        self.calling.insert(key, until);
+        self.caller = Some(window);
+        self.island_sync();
+        if self.hides() {
+            self.reveal.target = 1.0;
+        }
         // Only a new request gets this far, not the flashes that follow it.
         self.buddy_react(buddy::Event::Attention);
         self.start_timer(ATTENTION_TIMER, ATTENTION_MS);
         self.start_animating();
+        true
+    }
+
+    /// Whether something waits for the user's permission or password.
+    fn prompt_waits(&self) -> bool {
+        self.calling.values().any(Option::is_none)
+    }
+
+    /// `window` wants the user: if its app was taken out of the dock, it's to have its icon
+    /// back. Returns whether it was, for the dock to look at the apps again.
+    fn bring_back(&mut self, window: HWND) -> bool {
+        if self.dismissed.is_empty() {
+            return false;
+        }
+        let root = unsafe { GetAncestor(window, GA_ROOTOWNER) };
+        // Asked of the windows themselves, as this one may be newer than the last look.
+        self.dismissed
+            .bring_back(&[window, root].map(running::window))
+    }
+
+    /// Has the Dock call for Windows' permission and password prompts that wait behind other
+    /// windows: Windows doesn't always flash them. So does `flashed`, a window that flashed
+    /// before the Dock had heard of it.
+    fn call_for_prompts(&mut self, flashed: Option<HWND>) {
+        let waiting: Vec<HWND> = self
+            .windows
+            .iter()
+            .filter(|w| running::is_prompt(w))
+            .map(|w| w.hwnd)
+            .collect();
+        for window in waiting.into_iter().chain(flashed) {
+            self.want_attention(window);
+        }
     }
 
     /// Starts the next round of attention bounces, for the apps still waiting for the user.
@@ -791,11 +888,22 @@ impl Dock {
                     .find(|app| app.key() == *key)
                     .is_some_and(|app| windows.iter().any(|w| app.owns(w)))
         });
+        let now = Instant::now();
+        let attention = &self.attention;
+        self.calling.retain(|key, until| {
+            attention.contains_key(key) && until.is_none_or(|until| now < until)
+        });
+        self.island_sync();
+        if !self.calling.is_empty() {
+            // Whatever else may have put it away meanwhile.
+            self.reveal.target = 1.0;
+        } else if !self.tracking {
+            self.hide_unless_pointer_near();
+        }
         if self.attention.is_empty() {
             self.stop_timer(ATTENTION_TIMER);
             return;
         }
-        let now = Instant::now();
         for round in self.attention.values_mut() {
             *round = now;
         }
@@ -987,12 +1095,20 @@ impl Dock {
         self.hide_preview();
         self.hovered_icon = None;
         self.label.hide();
+        let from_docked = index < self.docked_end;
+        let stays = !from_docked
+            && self
+                .apps
+                .get(index)
+                .is_some_and(|app| dismissed::must_stay(app, &self.windows, running::is_prompt));
         self.drag = Some(Drag {
             index,
-            from_docked: index < self.docked_end,
+            from_docked,
             grab,
             out: false,
             onto: None,
+            stays,
+            removes: false,
         });
         if let Some(picture) = self.icons.get(index).and_then(|icon| icon.small.clone()) {
             self.floating.show(picture, POINT::default());
@@ -1023,9 +1139,9 @@ impl Dock {
         let at = self.floating_at(drag, x, y);
         self.floating.move_to(at);
         let (x, y) = self.layout.to_row(x, y);
-        // Well clear of the bar, a kept app is taken out when dropped; a group never is.
+        // Well clear of the bar, an app is taken out when dropped; a group never is.
         let bar_top = (self.layout.thickness() - self.layout.icon - 2 * self.layout.pad) as i32;
-        let (index, from_docked) = (drag.index, drag.from_docked);
+        let (index, from_docked, stays) = (drag.index, drag.from_docked, drag.stays);
         let is_group = self
             .apps
             .get(index)
@@ -1054,9 +1170,11 @@ impl Dock {
                 drag.index = to.min(self.docked_end.saturating_sub(1));
             }
         }
+        let removes = drag::takes_out(from_docked, out, self.over_bin(x as f32), stays);
         if let Some(drag) = self.drag.as_mut() {
             drag.out = out;
             drag.onto = onto;
+            drag.removes = removes;
         }
         if let Some(target) = onto.and_then(|i| self.icon_rect(i).map(|r| (i, r))) {
             let (i, icon) = target;
@@ -1070,7 +1188,7 @@ impl Dock {
             let side = self.layout.side;
             self.label
                 .show_off(words, off_icon(side, icon, gap), side, &screen);
-        } else if out && from_docked {
+        } else if removes {
             let gap = (8.0 * self.scale).round() as i32;
             let size = self.layout.icon as i32;
             let floating = RECT {
@@ -1096,6 +1214,16 @@ impl Dock {
         }
         self.dirty = true;
         self.start_animating();
+    }
+
+    /// Whether `x` along the dock is over the Recycle Bin, if it's in the dock.
+    fn over_bin(&self, x: f32) -> bool {
+        let bin = |app: &apps::App| app.kind == apps::Kind::RecycleBin;
+        self.apps
+            .iter()
+            .position(bin)
+            .and_then(|i| Some((*self.frame.lefts.get(i)?, *self.frame.widths.get(i)?)))
+            .is_some_and(|(left, width)| drag::over(left, width, x))
     }
 
     /// The kept app `dragged` is held over the middle of, at window point `x` across, if
@@ -1135,6 +1263,7 @@ impl Dock {
             },
             Some(app) if drag.from_docked && drag.out => DropAction::Remove(app),
             Some(_) if drag.from_docked => DropAction::Reorder,
+            Some(app) if drag.removes => DropAction::Dismiss(app),
             Some(app) => {
                 // A running app let go over the kept ones joins them there.
                 let kept_end = match self.docked_end {
@@ -1154,7 +1283,7 @@ impl Dock {
             }
             None => DropAction::Cancel,
         };
-        if matches!(action, DropAction::Remove(_)) {
+        if matches!(action, DropAction::Remove(_) | DropAction::Dismiss(_)) {
             self.floating.poof();
             self.start_animating();
         } else {
@@ -1163,6 +1292,25 @@ impl Dock {
         self.dirty = true;
         self.start_animating();
         action
+    }
+
+    /// Takes the icon of `app`, which isn't kept in the dock, out of it at the next look at the
+    /// apps. The app is left as it is, running or not.
+    fn dismiss(&mut self, app: apps::App) {
+        let key = app.key();
+        let before = self.list.recent.len();
+        self.list
+            .recent
+            .retain(|kept| apps::App::from_kept(kept).key() != key);
+        if self.list.recent.len() != before {
+            self.list.save();
+        }
+        // An icon that isn't there has nothing to bounce, nor to bring a hidden dock up for.
+        self.launches.remove(&key);
+        self.attention.remove(&key);
+        self.calling.remove(&key);
+        self.dismissed.add(app);
+        self.island_sync();
     }
 
     /// The press or drag ended without a drop, such as when another window took the pointer.
@@ -1268,6 +1416,7 @@ impl Dock {
             self.genie.put_away();
         }
         let want = s.has(Feature::MinimizeAnimation) && s.has(Feature::Genie);
+        running::keep_places(want);
         match (want, self.title_genie) {
             (true, None) => {
                 // A Dock minimize under way already turned it off: what it saw counts.
@@ -1426,7 +1575,7 @@ impl Dock {
     fn equalizer_sync(&mut self) {
         let wanted = self.settings.has(Feature::MusicVisualizer)
             && self.settings.has(Feature::ShowMenuBar)
-            && self.menubar.main().playing();
+            && self.menubar.all().any(menubar::MenuBar::playing);
         if wanted && !self.equalizer_on {
             self.equalizer_on = true;
             self.start_timer(EQ_TIMER, EQ_MS);
@@ -1447,7 +1596,7 @@ impl Dock {
         }
         // With the bar hidden away or an app full screen, nothing is listened to. It waits a
         // moment first, so a bar that only slips away and back doesn't restart it.
-        if self.fullscreen.is_some() || !self.menubar.all().any(|bar| bar.showing()) {
+        if self.fullscreen.is_some() || !(self.menubar.all()).any(|b| b.showing() && b.playing()) {
             let since = *self.equalizer_unseen.get_or_insert_with(Instant::now);
             if since.elapsed() >= EQ_LINGER {
                 self.equalizer = None;
@@ -1462,6 +1611,87 @@ impl Dock {
                 bar.set_bars(bars);
             }
         }
+    }
+
+    /// The app that waits for the user, by its place among the Dock's, with its window and
+    /// whether it's a prompt for permission: a prompt before any other, then the app that asked
+    /// last.
+    fn caller(&self) -> Option<(usize, HWND, bool)> {
+        let waiting = self.calling.iter().filter_map(|(key, &until)| {
+            let index = self.apps.iter().position(|app| app.key() == *key)?;
+            let own = |w: &&running::Window| self.apps[index].owns(w);
+            let window = self
+                .windows
+                .iter()
+                .find(|w| own(w) && Some(w.hwnd) == self.caller)
+                .or_else(|| self.windows.iter().find(own))?;
+            Some((until, index, window.hwnd))
+        });
+        waiting
+            .max_by_key(|&(until, ..)| (until.is_none(), until))
+            .map(|(until, index, window)| (index, window, until.is_none()))
+    }
+
+    /// Has the island show what there is to tell now, where the menu bar has room for it, and
+    /// the bar leave that to it. Nothing is drawn unless something changed.
+    fn island_sync(&mut self) {
+        let on =
+            self.settings.has(Feature::DynamicIsland) && self.settings.has(Feature::ShowMenuBar);
+        self.island.set_on(on);
+        let call = self.caller().filter(|_| on).map(|(index, _, prompt)| {
+            let icon = self.icons.get(index).cloned();
+            let name = self.apps[index].name.clone();
+            island::Call { name, prompt, icon }
+        });
+        let running = TIMER.get();
+        let timer = (running.left(Instant::now()).filter(|_| on))
+            .map(|left| (timer::text(left), running.paused()));
+        let (mut playing, timing) = (self.island.has_song(), timer.is_some());
+        let mut place = self.island_place(playing, timing);
+        // Without room for both, the bar keeps the song.
+        if let Some((time, _)) = timer.as_ref().filter(|_| playing)
+            && !self.island.takes_both(time, &place)
+        {
+            playing = false;
+            place = self.island_place(playing, timing);
+        }
+        self.island.tell(call, timer, playing, place);
+        // A bar that's away keeps what it left out, or it would come back with it for a moment.
+        if place.room.is_some() || !on {
+            let span = self.island.span();
+            let bar = self.menubar.main_mut();
+            if bar.set_island(playing, timing, span) {
+                self.equalizer_sync();
+            }
+        }
+        self.start_animating();
+    }
+
+    /// Where the island is to be, with what's `playing` or a `timer` to show.
+    fn island_place(&self, playing: bool, timer: bool) -> island::Place {
+        let bar = self.menubar.main();
+        island::Place {
+            monitor: bar.monitor(),
+            room: bar.showing().then(|| bar.middle_room(playing, timer)),
+        }
+    }
+
+    /// Keeps the island clear of the menu bar's items as they come and go, and hides it with
+    /// the bar. Asked after every message, so it only compares a few numbers.
+    fn island_follow(&mut self) {
+        if let Some((place, playing, timer)) = self.island.told()
+            && place != self.island_place(playing, timer)
+        {
+            self.island_sync();
+        }
+    }
+
+    /// What's playing changed, or was paused or carried on from the island.
+    fn island_heard(&mut self, paused: bool) {
+        if paused && self.island.has_song() {
+            self.start_timer(ISLAND_TIMER, island::LINGER.as_millis() as u32 + 50);
+        }
+        self.island_sync();
     }
 
     /// Puts the Buddy where the Dock is now.
@@ -1588,18 +1818,24 @@ impl Dock {
             hidden: self.drag.as_ref().map(|drag| drag.index),
             glass: self.glass.shows() && !self.lens.solid(),
         };
+        let drawing = trace::Span::new("  drawing the icons");
         render::draw(&mut self.canvas, &self.layout, &self.frame, &scene);
+        std::mem::drop(drawing);
+        let bending = trace::Span::new("  bending the glass");
         if scene.glass {
             let bar = self.bar(drop);
             let scale = bar.radius / 18.0;
             self.lens
                 .paint(&mut self.canvas, self.position, &bar, scale);
         }
+        std::mem::drop(bending);
         // Coming back from solid: the glass is there before the bar turns see-through.
         if scene.glass && !self.glass.placed() {
             self.sync_glass(drop);
         }
+        let showing = trace::Span::new("  showing the frame");
         self.surface.present(self.hwnd, &self.canvas, self.position);
+        std::mem::drop(showing);
         self.lifts = lifts;
         self.sync_tiles();
         self.sync_glass(drop);
@@ -1758,6 +1994,8 @@ impl Dock {
     /// Whether glass should bend what's behind it, and the timer that goes with the Dock's and
     /// the menu bar's.
     fn apply_lens(&mut self) {
+        let glass = self.settings.has(Feature::Glass);
+        running::on_stir(glass.then_some((self.hwnd, LENS_TIMER, LENS_MS)));
         let s = &self.settings;
         if s.has(Feature::Glass) {
             crate::win::start_timer(self.hwnd, LENS_TIMER, LENS_MS);
@@ -1818,13 +2056,37 @@ impl Dock {
         lens::ask(menus.chain(dock).chain(pictures), self.hwnd, WM_LENS);
     }
 
+    /// How long until the next look: soon while windows have `stirred`, as they may go on, or
+    /// something of Macbar's moves, of which Windows says nothing.
+    fn lens_wait(&self, stirred: bool) -> u32 {
+        let front = running::foreground_window();
+        if stirred || self.animating || front.is_some_and(running::is_own) {
+            return LENS_MS;
+        }
+        let dock = (self.shown() && self.glass.shows()).then(|| self.lens.due_at());
+        let mirrors = self
+            .mirrors
+            .iter()
+            .filter(|mirror| mirror.shown().is_some());
+        let due = (self.menubar.all().filter_map(menubar::MenuBar::lens_due))
+            .chain(dock.flatten())
+            .chain(mirrors.filter_map(|mirror| mirror.lens.due_at()))
+            .min();
+        let left = due.map(|at| at.saturating_duration_since(Instant::now()).as_millis() as u32);
+        left.map_or(LENS_REST_MS, |ms| ms.clamp(LENS_MS, LENS_REST_MS))
+    }
+
     /// Reads afresh what the extra items in the bar show, where one is asked for.
     fn read_extras(&mut self) {
         let wanted = |extra: Extra| self.settings.extras[extra as usize] != Shown::Never;
         let s = &self.settings;
         let wanted = devices::Wanted {
             charges: s.has(Feature::MenuBarDeviceBattery) && s.has(Feature::ShowMenuBar),
-            bluetooth: wanted(Extra::Bluetooth),
+            bluetooth: wanted(Extra::Bluetooth)
+                || self.center_open
+                    && s.controls
+                        .shown()
+                        .contains(&control_layout::Kind::Bluetooth),
             mirroring: wanted(Extra::Mirroring),
             focus: wanted(Extra::Focus),
         };
@@ -1882,6 +2144,35 @@ impl Dock {
             bar.set_extras(looks.clone());
             bar.set_charges(charges.clone());
         }
+        self.island_sync();
+    }
+
+    /// Shows the tray icons as they are now, without those of Windows' that Macbar doubles,
+    /// and the dots of the microphone and camera. Not every Windows notes in the registry who
+    /// uses the microphone, so its icon for that lights the dot too.
+    fn refresh_tray(&mut self) {
+        let mut in_use = self.in_use.clone();
+        if in_use.microphone.is_empty() {
+            in_use.microphone.extend(tray::microphone_user());
+        }
+        let dot = !in_use.microphone.is_empty();
+        for bar in self.menubar.all_mut() {
+            bar.set_privacy(in_use.clone());
+        }
+        tray::leave_out(tray::doubles(&self.settings, dot));
+        let pictures = tray::with_icons(|icons| {
+            icons
+                .iter()
+                .filter(|icon| icon.visible())
+                .filter_map(|icon| {
+                    Some((icon.picture.clone()?, icon.tip.clone(), icon.key.clone()))
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+        for bar in self.menubar.all_mut() {
+            bar.set_tray(pictures.clone());
+        }
     }
 
     /// Shows the keyboard language of the app in front in the menu bar.
@@ -1900,13 +2191,23 @@ impl Dock {
         let window = running::foreground_window()
             .and_then(|hwnd| self.windows.iter().find(|window| window.hwnd == hwnd));
         let front = window.and_then(|window| self.apps.iter().position(|app| app.owns(window)));
-        self.front_member = front.zip(window).and_then(|(i, window)| {
-            let members = self.apps[i].members.iter();
-            members.into_iter().find(|m| m.owns(window)).cloned()
+        self.front_member = window.and_then(|window| {
+            let members = match front {
+                Some(i) => &self.apps[i].members,
+                // Taken out of the dock, it's in front all the same.
+                None => &self.running_unpinned,
+            };
+            members.iter().find(|m| m.owns(window)).cloned()
         });
         self.front = front;
         if let Some(app) = front.and_then(|i| self.apps.get(i)) {
             self.attention.remove(&app.key());
+            if self.calling.remove(&app.key()).is_some() {
+                self.island_sync();
+                if !self.tracking {
+                    self.hide_unless_pointer_near();
+                }
+            }
         }
         let name = self
             .front_app()
@@ -1937,7 +2238,7 @@ impl Dock {
     }
 
     /// Looks at which screens windows fill, for what hides there. The front app and its name
-    /// stay as they are, so this can run while a menu of Limani's own is in front.
+    /// stay as they are, so this can run while a menu of Macbar's own is in front.
     fn look_at_filled_screens(&mut self) {
         // A maximized app hides the menu bar and Dock, none does on the desktop. The
         // foreground window alone can't tell:
@@ -1982,6 +2283,10 @@ impl Dock {
     /// Shows the hovered app's name above its icon, following the icon as it grows and
     /// bounces. The previews show the names of the windows instead, so they replace it.
     fn update_label(&mut self) {
+        // It says what dropping the dragged icon does.
+        if self.drag.is_some() {
+            return;
+        }
         let hovered = self
             .hovered_icon
             .filter(|_| self.shown() && !self.preview.visible());
@@ -2030,6 +2335,8 @@ impl Dock {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_tick).as_secs_f32();
         self.last_tick = now;
+        trace::frame(elapsed);
+        let _frame = trace::Span::new("a frame");
         // Only the menu bar may be moving: then the dock needs no new frame.
         let dock_moving = !self.dock_settled();
         if self.menubar.all().any(menubar::MenuBar::sliding) {
@@ -2047,14 +2354,17 @@ impl Dock {
         self.floating.step(now);
         self.zoom.step(now);
         self.genie.step(now);
+        self.island.step(elapsed);
         if self.settled() {
             self.animating = false;
+            trace::frames_done();
         }
     }
 
     /// Looks at the taskbar's pins and the open windows again, rebuilding the dock if the set
     /// of apps changed. Returns true when the dock changed size and needs placing again.
     fn refresh(&mut self, reload_pins: bool) -> bool {
+        let _span = trace::Span::new("refresh of the apps");
         // The dock is being rearranged by hand: look again once the icon is dropped.
         if self.drag.is_some() {
             self.refresh_waiting = Some(self.refresh_waiting.unwrap_or(false) || reload_pins);
@@ -2111,10 +2421,22 @@ impl Dock {
         let pinned = docked.len();
         self.note_recent(&apps[..pinned], &apps[pinned..]);
         self.note_opened(&apps);
+        // Those taken out of the dock stay out until they close or want the user.
+        if !self.dismissed.is_empty() {
+            let windows = &self.windows;
+            let running = apps.split_off(pinned);
+            apps.extend(self.dismissed.leave_out(running, |app| {
+                dismissed::must_stay(app, windows, running::is_prompt)
+            }));
+        }
         // Recent apps that aren't open again follow the running ones, newest first.
         if self.settings.has(Feature::RecentApps) {
             for kept in &self.list.recent {
                 let app = apps::App::from_kept(kept);
+                // One that's been deleted since has no icon and can't be opened.
+                if app.is_gone() {
+                    continue;
+                }
                 if !apps.iter().any(|a| a.key() == app.key()) {
                     apps.push(app);
                 }
@@ -2235,15 +2557,16 @@ impl Dock {
     }
 
     /// Apps that were running unkept at the last look and have closed since join the front
-    /// of the recent apps; ones kept in the dock since leave them. Limani itself never joins.
+    /// of the recent apps; ones kept in the dock since leave them. Macbar itself never joins,
+    /// nor does an app that was taken out of the dock.
     fn note_recent(&mut self, docked: &[apps::App], running: &[apps::App]) {
         let own = std::env::current_exe()
             .ok()
             .map(|path| path.to_string_lossy().to_lowercase());
         let closed: Vec<dock_list::Kept> = self
-            .running_unpinned
-            .iter()
-            .filter(|app| !running.iter().any(|r| r.key() == app.key()))
+            .dismissed
+            .closed(&self.running_unpinned, running)
+            .into_iter()
             .filter(|app| app.exe.is_none() || app.exe != own)
             .filter_map(apps::App::to_kept)
             .collect();
@@ -2260,7 +2583,7 @@ impl Dock {
     }
 
     /// Apps that have started since the last look go to the front of the recent items. The
-    /// apps running when Limani starts are only noted, not counted as opened.
+    /// apps running when Macbar starts are only noted, not counted as opened.
     fn note_opened(&mut self, apps: &[apps::App]) {
         let running: Vec<&apps::App> = apps
             .iter()
@@ -2328,8 +2651,7 @@ impl Dock {
     }
 
     /// Looks whether the Recycle Bin filled up or emptied, and if so redraws its icon.
-    fn check_recycle_bin(&mut self) {
-        let full = apps::recycle_bin_full();
+    fn check_recycle_bin(&mut self, full: bool) {
         if full == self.recycle_bin_full {
             return;
         }
@@ -2439,6 +2761,7 @@ impl Dock {
         glass::set_tinted(s.liquid_glass == settings::LiquidGlass::Tinted);
         self.apply_stats();
         self.read_extras();
+        self.refresh_tray();
         self.apply_lens();
         let s = &self.settings;
         for bar in self.menubar.all_mut() {
@@ -2446,7 +2769,9 @@ impl Dock {
         }
         if !s.has(Feature::AttentionBounce) {
             self.attention.clear();
+            self.calling.clear();
         }
+        self.island_sync();
         self.update_language();
         self.apply_title_genie();
     }
@@ -2845,8 +3170,8 @@ impl Dock {
         let mut entries: Vec<switcher::Entry> = Vec::new();
         let all_desktops = self.settings.has(Feature::OtherDesktops);
         for window in running::taskbar_windows(all_desktops) {
-            // Limani's own windows stay out, but for Settings, a window like any app's.
-            if running::is_own(window.hwnd) && running::class_name(window.hwnd) != "LimaniSettings"
+            // Macbar's own windows stay out, but for Settings, a window like any app's.
+            if running::is_own(window.hwnd) && running::class_name(window.hwnd) != "MacbarSettings"
             {
                 continue;
             }
@@ -2880,9 +3205,12 @@ impl Dock {
     }
 
     /// The app in front. For a group it's the one of its apps in front, not the whole group:
-    /// Quit, Force Quit and Hide would otherwise take the others with it.
+    /// Quit, Force Quit and Hide would otherwise take the others with it. An app taken out of
+    /// the dock is still the one in front, though it has no icon.
     fn front_app(&self) -> Option<&apps::App> {
-        let app = self.apps.get(self.front?)?;
+        let Some(app) = self.front.and_then(|i| self.apps.get(i)) else {
+            return self.front_member.as_ref();
+        };
         let member = self
             .front_member
             .as_ref()
@@ -2968,7 +3296,7 @@ impl Dock {
     /// bottom row of the screen. Decided by position, since asking Windows which window is
     /// under the pointer can name the dock for its transparent parts too.
     fn hide_unless_pointer_near(&mut self) {
-        if self.hides() && !self.preview.visible() {
+        if self.hides() && !self.preview.visible() && self.calling.is_empty() {
             let cursor = crate::win::cursor();
             let (x, y) = (
                 (cursor.x - self.position.x) as f32,
@@ -3293,6 +3621,15 @@ fn load_icon(app: &apps::App, layout: &render::Layout, custom: bool) -> render::
         }
     }
     let item = app.shell_item();
+    if app.kind == apps::Kind::App
+        && let Some([Some(small), Some(large)]) =
+            (item.as_ref()).map(|item| app_tile::load(item, [layout.icon, layout.big]))
+    {
+        return render::Icon {
+            small: Some(small),
+            large: Some(large),
+        };
+    }
     render::Icon {
         small: item
             .as_ref()
@@ -3384,7 +3721,7 @@ fn main() -> windows::core::Result<()> {
         instance::wait_for_end(old);
     }
 
-    // Limani already runs: a second dock would fight it for the screen, so hand over.
+    // Macbar already runs: a second dock would fight it for the screen, so hand over.
     if let instance::Instance::Running(running) = instance::claim() {
         unsafe {
             let _ = PostMessageW(Some(running), WM_OPEN_SETTINGS, WPARAM(0), LPARAM(0));
@@ -3399,55 +3736,59 @@ fn main() -> windows::core::Result<()> {
 
         use crate::win::{bare_class, class, popup, register};
         for (name, procedure) in [
-            (w!("LimaniDock"), window_proc as WindowProc),
-            (w!("LimaniEdge"), edge_proc as WindowProc),
-            (w!("LimaniBarEdge"), bar_edge_proc as WindowProc),
-            (w!("LimaniFollow"), follow_proc as WindowProc),
-            (w!("LimaniMirror"), mirror_proc as WindowProc),
-            (w!("LimaniPreview"), preview_proc as WindowProc),
+            (w!("MacbarDock"), window_proc as WindowProc),
+            (w!("MacbarEdge"), edge_proc as WindowProc),
+            (w!("MacbarBarEdge"), bar_edge_proc as WindowProc),
+            (w!("MacbarFollow"), follow_proc as WindowProc),
+            (w!("MacbarMirror"), mirror_proc as WindowProc),
+            (w!("MacbarPreview"), preview_proc as WindowProc),
         ] {
             register(class(name, procedure));
         }
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
 
         let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-        let create = |class: PCWSTR| popup(style, class, w!("Limani"));
+        let create = |class: PCWSTR| popup(style, class, w!("Macbar"));
         // An ordinary window, not a layered one: the window picture fills it completely.
         register(WNDCLASSEXW {
             hbrBackground: HBRUSH(GetStockObject(BLACK_BRUSH).0),
-            ..bare_class(w!("LimaniZoom"), plain_proc)
+            ..bare_class(w!("MacbarZoom"), plain_proc)
         });
         let zoom_window = popup(
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            w!("LimaniZoom"),
-            w!("Limani"),
+            w!("MacbarZoom"),
+            w!("Macbar"),
         )?;
         // The genie's strips are drawn by the compositor onto a window with no surface of its
         // own, so all around them stays see-through.
         let surfaceless =
             WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP;
-        register(bare_class(w!("LimaniGenie"), plain_proc));
-        let genie_window = popup(surfaceless, w!("LimaniGenie"), w!("Limani"))?;
+        register(bare_class(w!("MacbarGenie"), plain_proc));
+        let genie_window = popup(surfaceless, w!("MacbarGenie"), w!("Macbar"))?;
         // The minimized windows' tiles are compositor thumbnails over the Dock, on a window
         // with no surface that lets the pointer through to the Dock below.
-        register(bare_class(w!("LimaniTiles"), see_through_proc));
-        let tiles_window = popup(surfaceless, w!("LimaniTiles"), w!("Limani"))?;
+        register(bare_class(w!("MacbarTiles"), see_through_proc));
+        let tiles_window = popup(surfaceless, w!("MacbarTiles"), w!("Macbar"))?;
         // The pointer passes straight through the label to whatever is below.
-        register(bare_class(w!("LimaniLabel"), plain_proc));
-        let label_window = || popup(style | WS_EX_TRANSPARENT, w!("LimaniLabel"), w!("Limani"));
+        register(bare_class(w!("MacbarLabel"), plain_proc));
+        let label_window = || popup(style | WS_EX_TRANSPARENT, w!("MacbarLabel"), w!("Macbar"));
         let tooltip_window = label_window()?;
         // Unlike the labels it takes the pointer, where its picture isn't see-through.
-        register(bare_class(w!("LimaniBuddy"), buddy::window_proc));
-        let buddy_window = popup(style, w!("LimaniBuddy"), w!("Limani"))?;
+        register(bare_class(w!("MacbarBuddy"), buddy::window_proc));
+        let buddy_window = popup(style, w!("MacbarBuddy"), w!("Macbar"))?;
         // The snow's window, which the snow makes when it falls, lets the pointer through too.
-        register(bare_class(w!("LimaniSeason"), plain_proc));
+        register(bare_class(w!("MacbarSeason"), plain_proc));
         let floating_window = label_window()?;
         let label_window = label_window()?;
         register(WNDCLASSEXW {
             style: CS_DBLCLKS,
-            ..class(w!("LimaniMenuBar"), menubar_proc)
+            ..class(w!("MacbarMenuBar"), menubar_proc)
         });
-        let menubar_window = create(w!("LimaniMenuBar"))?;
+        let menubar_window = create(w!("MacbarMenuBar"))?;
+        // Owned by the bar, so it always stands above it, whichever comes to the front.
+        register(class(w!("MacbarIsland"), island_proc));
+        let island_window = create(w!("MacbarIsland"))?;
+        SetWindowLongPtrW(island_window, GWLP_HWNDPARENT, menubar_window.0 as isize);
         let settings = settings::Settings::load();
         theme::apply(settings.appearance, settings.accent, settings.highlight);
         glass::set_on(settings.has(Feature::Glass));
@@ -3480,14 +3821,14 @@ fn main() -> windows::core::Result<()> {
             GetModuleHandleW(None).ok().map(Into::into),
             None,
         );
-        let edge = create(w!("LimaniEdge"))?;
-        let bar_edge = create(w!("LimaniBarEdge"))?;
-        let preview_window = create(w!("LimaniPreview"))?;
-        let hwnd = create(w!("LimaniDock"))?;
+        let edge = create(w!("MacbarEdge"))?;
+        let bar_edge = create(w!("MacbarBarEdge"))?;
+        let preview_window = create(w!("MacbarPreview"))?;
+        let hwnd = create(w!("MacbarDock"))?;
 
         let scale = GetDpiForSystem() as f32 / 96.0;
         let preview = preview::Preview::new(preview_window, scale);
-        // Kept pointing at this copy of Limani, in case it moved. A switch-off in Task
+        // Kept pointing at this copy of Macbar, in case it moved. A switch-off in Task
         // Manager's Startup apps counts as the user's choice, so the setting follows it.
         let settings = if settings.start_at_login && shell::start_at_login_switched_off() {
             let off = settings::Settings {
@@ -3533,6 +3874,7 @@ fn main() -> windows::core::Result<()> {
                 recycle_bin_full: apps::recycle_bin_full(),
                 unpinned_order: Vec::new(),
                 running_unpinned: Vec::new(),
+                dismissed: dismissed::Dismissed::default(),
                 recent_items: recent::Recent::load(),
                 running_keys: None,
                 hidden: Vec::new(),
@@ -3543,14 +3885,21 @@ fn main() -> windows::core::Result<()> {
                 rough_from: None,
                 running: Vec::new(),
                 active: Vec::new(),
+                caller: None,
                 front: None,
                 front_member: None,
                 last_launch: None,
                 popup_closed: None,
-                menubar: menubar::MenuBars::new(menubar::MenuBar::new(menubar_window, scale)),
+                menubar: menubar::MenuBars::new(
+                    menubar::MenuBar::new(menubar_window, scale),
+                    bar_order::BarOrder::load(),
+                ),
+                island: island::Island::new(island_window, scale),
                 tooltip: label::Label::new(tooltip_window, scale),
                 status: status::Reader::new(),
                 stats: stats::Sampler::default(),
+                in_use: privacy::InUse::default(),
+                center_open: false,
                 frame: layout.rest(),
                 layout,
                 canvas,
@@ -3564,6 +3913,8 @@ fn main() -> windows::core::Result<()> {
                 animating: false,
                 launches: HashMap::new(),
                 attention: HashMap::new(),
+                calling: HashMap::new(),
+
                 zoom: zoom::Zoom::new(zoom_window),
                 genie: genie::Genie::new(genie_window),
                 tiles: tiles::Tiles::new(tiles_window),
@@ -3611,6 +3962,7 @@ fn main() -> windows::core::Result<()> {
         // The shell tells hook windows when an app flashes its taskbar button.
         SHELL_HOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
         let _ = RegisterShellHookWindow(hwnd);
+        guard::dismiss_all_waiting();
         guard::start();
         shell::hide_taskbar();
         // The dock goes to whichever screen the user wants: Windows' taskbar leaves the others.
@@ -3631,10 +3983,8 @@ fn main() -> windows::core::Result<()> {
         media::start(menubar_window, WM_NOW_PLAYING);
         load_menu_bar_mark();
         with_dock(|d| {
-            let in_use = privacy::in_use();
-            for bar in d.menubar.all_mut() {
-                bar.set_privacy(in_use.clone());
-            }
+            d.in_use = privacy::in_use();
+            d.refresh_tray();
         });
         let icon_size = with_dock(|d| d.menubar.main().tray_icon_size()).unwrap_or(16);
         tray::start(tray_window, menubar_window, WM_TRAY_CHANGED, icon_size);
@@ -3709,6 +4059,7 @@ fn run_message_loop(hwnd: HWND) {
         let woke = unsafe { MsgWaitForMultipleObjects(Some(&events), false, wait, QS_ALLINPUT) };
         let signalled = (woke.0 - WAIT_OBJECT_0.0) as usize;
         if signalled < events.len() {
+            let _watched = trace::Span::new("a watched file or key");
             let event = events[signalled];
             if let Some(watch) = pins.as_ref().filter(|watch| watch.event == event) {
                 watch.arm();
@@ -3716,10 +4067,8 @@ fn run_message_loop(hwnd: HWND) {
             } else if let Some(watch) = privacy_watch.as_ref().filter(|w| w.event == event) {
                 watch.arm();
                 with_dock(|d| {
-                    let in_use = privacy::in_use();
-                    for bar in d.menubar.all_mut() {
-                        bar.set_privacy(in_use.clone());
-                    }
+                    d.in_use = privacy::in_use();
+                    d.refresh_tray();
                 });
             } else if let Some(watch) = &settings_watch {
                 watch.arm();
@@ -3728,14 +4077,32 @@ fn run_message_loop(hwnd: HWND) {
             continue;
         }
         unsafe {
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            loop {
+                // Windows' events about other apps' windows are answered in here.
+                let events = trace::Span::new("window events");
+                if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    break;
+                }
+                drop(events);
                 if msg.message == WM_QUIT {
                     return;
                 }
+                #[cfg(feature = "trace")]
+                let _message = trace::Span::new(format!(
+                    "message {:#x} {} to {}",
+                    msg.message,
+                    if msg.message == WM_TIMER {
+                        msg.wParam.0
+                    } else {
+                        0
+                    },
+                    running::class_name(msg.hwnd)
+                ));
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+        let _step = trace::Span::new("a step");
         step_frame();
     }
 }
@@ -3745,8 +4112,10 @@ fn run_message_loop(hwnd: HWND) {
 /// too, or the Dock would stand still until it's answered.
 fn step_frame() {
     let restore = with_dock(|d| {
+        d.island_follow();
         if d.animating {
             d.tick();
+            running::stir();
         }
         d.genie.take_restore()
     })
@@ -3764,6 +4133,8 @@ fn restore_from_genie(window: HWND) {
 }
 
 thread_local! {
+    /// A window that flashed before the Dock had heard of it.
+    static FLASHED: Cell<Option<HWND>> = const { Cell::new(None) };
     static PINS_DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -3996,9 +4367,9 @@ fn lay_menu_bars() {
         .collect();
     // Made with nothing borrowed: creating a window sends it messages.
     let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-    let window = |class| crate::win::popup(style, class, w!("Limani")).ok();
+    let window = |class| crate::win::popup(style, class, w!("Macbar")).ok();
     for _ in made..monitors.len() {
-        let (Some(bar), Some(edge)) = (window(w!("LimaniMenuBar")), window(w!("LimaniBarEdge")))
+        let (Some(bar), Some(edge)) = (window(w!("MacbarMenuBar")), window(w!("MacbarBarEdge")))
         else {
             break;
         };
@@ -4045,11 +4416,11 @@ fn make_mirrors() {
     // Made with nothing borrowed: creating a window sends it messages.
     let topmost = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
     for _ in made..wanted {
-        let picture = crate::win::popup(topmost | WS_EX_LAYERED, w!("LimaniMirror"), w!("Limani"));
+        let picture = crate::win::popup(topmost | WS_EX_LAYERED, w!("MacbarMirror"), w!("Macbar"));
         let tiles = crate::win::popup(
             topmost | WS_EX_NOREDIRECTIONBITMAP,
-            w!("LimaniTiles"),
-            w!("Limani"),
+            w!("MacbarTiles"),
+            w!("Macbar"),
         );
         let (Ok(picture), Ok(tiles)) = (picture, tiles) else {
             break;
@@ -4111,8 +4482,8 @@ fn place_follow_strips(screens: &[shell::Screen], dock: &RECT) {
     while strips.len() < others.len() {
         let strip = crate::win::popup(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            w!("LimaniFollow"),
-            w!("Limani"),
+            w!("MacbarFollow"),
+            w!("Macbar"),
         );
         match strip {
             Ok(strip) => strips.push(strip),
@@ -4149,7 +4520,11 @@ fn show_for_fullscreen(hwnd: HWND) {
         d.sync_bar_screens();
         d.keep_bar_stepping();
         d.sync_mirrors();
-        (d.fullscreen_here(), d.fullscreen.is_some())
+        // A prompt that waits is worth seeing over a film too.
+        (
+            d.fullscreen_here() && !d.prompt_waits(),
+            d.fullscreen.is_some(),
+        )
     }) else {
         return;
     };
@@ -4251,7 +4626,7 @@ fn shut_down(hwnd: HWND) {
     // Quitting may come in the middle of a peek, which would stay on.
     with_dock(|d| d.peek.hide());
     shake::set_on(false);
-    // A preview that's open ends here, so an app it started (Word) doesn't outlive Limani.
+    // A preview that's open ends here, so an app it started (Word) doesn't outlive Macbar.
     quicklook::shut_down();
     // A window on its way out of the Dock still comes back.
     let restore = with_dock(|d| {
@@ -4344,7 +4719,7 @@ fn show_menu(hwnd: HWND) {
     menu.separator();
     menu.add(MENU_DOCK_SETTINGS, "Dock Settings…");
     menu.separator();
-    menu.add(MENU_QUIT, "Quit Limani");
+    menu.add(MENU_QUIT, "Quit Macbar");
     let cursor = crate::win::cursor();
     let choice = menu::show(
         hwnd,
@@ -4374,14 +4749,14 @@ fn show_menu(hwnd: HWND) {
     }
 }
 
-/// Puts the user's picture, or Limani's mark again, at the left of every menu bar. Loading
+/// Puts the user's picture, or Macbar's mark again, at the left of every menu bar. Loading
 /// can let messages through, so nothing is borrowed meanwhile.
 fn load_menu_bar_mark() {
     let mark = menubar::Mark::load();
     with_dock(|d| d.menubar.set_mark(mark));
 }
 
-/// Opens Limani's settings window.
+/// Opens Macbar's settings window.
 fn open_settings() {
     settings_ui::open(settings_ui::Host {
         read: settings_values,
@@ -4393,6 +4768,14 @@ fn open_settings() {
             }
         },
         restart,
+        choose_icons: |window, below| {
+            let anchor = menu::Anchor {
+                point: below,
+                align: menu::Align::Right,
+                edge: menu::Edge::Top,
+            };
+            choose_bar_items(window, Some(anchor));
+        },
     });
 }
 
@@ -5242,7 +5625,10 @@ fn icon_menu(hwnd: HWND, index: usize) {
         }
         ICON_QUIT => windows.iter().for_each(|&window| running::close(window)),
         ICON_OPEN_FOLDER => app.launch(),
-        ICON_EMPTY_BIN => shell::empty_recycle_bin(hwnd),
+        ICON_EMPTY_BIN => {
+            shell::empty_recycle_bin(hwnd);
+            with_dock(|d| status::ask(true, d.menubar.main().hwnd, WM_STATUS));
+        }
         id if (ICON_WINDOW..ICON_WINDOW + MENU_ITEMS).contains(&id) => {
             if let Some(&window) = windows.get(id - ICON_WINDOW) {
                 running::activate(window);
@@ -5353,6 +5739,10 @@ fn finish_drop(hwnd: HWND, action: DropAction) {
         DropAction::Remove(app) if app.kind == apps::Kind::AllApps => remove_all_apps(hwnd),
         DropAction::Remove(app) if app.kind == apps::Kind::Start => remove_start(hwnd),
         DropAction::Remove(app) => keep_in_dock(hwnd, &app, false),
+        DropAction::Dismiss(app) => {
+            with_dock(|d| d.dismiss(app));
+            refresh(hwnd);
+        }
         DropAction::Keep(app, to) => {
             keep_in_dock(hwnd, &app, true);
             // It joined at the end of the kept apps; move it to where it was dropped.
@@ -5519,8 +5909,8 @@ unsafe extern "system" fn window_proc(
 ) -> LRESULT {
     match message {
         // A click never takes the front from the app the user is in. WS_EX_NOACTIVATE alone
-        // isn't enough while Limani's own Settings window is in front: being on the dock's
-        // thread, it would hand the front to the dock, and a click on Limani's icon would
+        // isn't enough while Macbar's own Settings window is in front: being on the dock's
+        // thread, it would hand the front to the dock, and a click on Macbar's icon would
         // bring Settings back instead of minimizing it.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         // An up-and-down arrow over a divider, which resizes the dock, and a hand over an
@@ -5686,7 +6076,7 @@ unsafe extern "system" fn window_proc(
                 apps_view::preload();
             }
             with_dock(|d| {
-                if d.hides() && !d.tracking {
+                if d.hides() && !d.tracking && d.calling.is_empty() {
                     d.reveal.target = 0.0;
                     d.start_animating();
                 }
@@ -5759,6 +6149,16 @@ unsafe extern "system" fn window_proc(
             if !with_dock(|d| d.moving()).unwrap_or(true) {
                 crate::win::stop_timer(hwnd, APPS_TIMER);
                 refresh(hwnd);
+                let flashed = FLASHED.take();
+                let over_film = with_dock(|d| {
+                    d.call_for_prompts(flashed);
+                    // What waited may have closed.
+                    d.island_sync();
+                    d.fullscreen_here() && d.prompt_waits()
+                });
+                if over_film == Some(true) {
+                    show_for_fullscreen(hwnd);
+                }
             }
             LRESULT(0)
         }
@@ -5858,6 +6258,18 @@ unsafe extern "system" fn window_proc(
         // every settings change gets a look; when nothing differs this does nothing.
         WM_SETTINGCHANGE => {
             check_soon(hwnd);
+            if wparam.0 == SPI_SETDESKWALLPAPER.0 as usize {
+                with_dock(|d| {
+                    running::stir();
+                    d.lens.recheck();
+                    for bar in d.menubar.all_mut() {
+                        bar.lens.recheck();
+                    }
+                    for mirror in &mut d.mirrors {
+                        mirror.lens.recheck();
+                    }
+                });
+            }
             // Windows' light or dark mode may have changed, its accent colour or transparency.
             if let Some(settings) = with_dock(|d| d.settings) {
                 apply_theme(&settings);
@@ -5880,7 +6292,7 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
-        // Shutting down or logging off ends Limani without `shut_down`: the taskbar setting it
+        // Shutting down or logging off ends Macbar without `shut_down`: the taskbar setting it
         // changed is put back here.
         WM_ENDSESSION => {
             if wparam.0 != 0 {
@@ -5906,7 +6318,19 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == LENS_TIMER => {
-            with_dock(|d| d.watch_lens());
+            let stirred = running::take_stirred();
+            let wait = with_dock(|d| {
+                d.watch_lens();
+                let wait = d.lens_wait(stirred);
+                d.settings.has(Feature::Glass).then_some(wait)
+            });
+            match wait {
+                Some(Some(ms)) => crate::win::start_timer(hwnd, LENS_TIMER, ms),
+                Some(None) => {}
+                // The dock is busy: it's looked at next time, as if just now.
+                None if stirred => running::stir(),
+                None => {}
+            }
             LRESULT(0)
         }
         WM_LENS => {
@@ -5949,9 +6373,22 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         message if message != 0 && message == SHELL_HOOK.get() => {
+            // Some protected windows only show up here.
+            if matches!(wparam.0, HSHELL_CREATED | HSHELL_DESTROYED) {
+                schedule_refresh(hwnd, false);
+            }
             if wparam.0 == HSHELL_FLASH {
                 let window = HWND(lparam.0 as *mut _);
-                with_dock(|d| d.want_attention(window));
+                // An app taken out of the dock goes back first, for its icon to bounce.
+                if with_dock(|d| d.bring_back(window)).unwrap_or(false) {
+                    refresh(hwnd);
+                }
+                // Only just there, or the Dock is busy: looked for again once the windows have
+                // been listed.
+                if !with_dock(|d| d.want_attention(window)).unwrap_or(false) {
+                    FLASHED.set(Some(window));
+                    schedule_refresh(hwnd, false);
+                }
             }
             LRESULT(0)
         }
@@ -5999,12 +6436,24 @@ unsafe extern "system" fn window_proc(
             with_dock(|d| d.equalizer_tick());
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == ISLAND_TIMER => {
+            if with_dock(|d| d.island_sync()).is_some() {
+                crate::win::stop_timer(hwnd, ISLAND_TIMER);
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == BUDDY_TIMER => {
             with_dock(|d| d.buddy_tick());
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == ATTENTION_TIMER => {
-            with_dock(|d| d.next_attention_round());
+            let in_film = with_dock(|d| {
+                d.next_attention_round();
+                d.fullscreen.is_some()
+            });
+            if in_film == Some(true) {
+                show_for_fullscreen(hwnd);
+            }
             LRESULT(0)
         }
         // The dock's own announcement, asking apps for their tray icons: nothing to redo.
@@ -6093,6 +6542,104 @@ unsafe extern "system" fn bar_edge_proc(
     }
 }
 
+/// The island: it grows under the pointer, and its buttons do what they say.
+unsafe extern "system" fn island_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_MOUSEMOVE => {
+            let (x, y) = win::point(lparam);
+            let came = with_dock(|d| {
+                let came = d.island.point_at(x, y);
+                d.start_animating();
+                came
+            });
+            if came == Some(true) {
+                track_leave(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            // Windows also says so when the window changes under a pointer that's still on it.
+            if unsafe { WindowFromPoint(crate::win::cursor()) } == hwnd {
+                track_leave(hwnd);
+                return LRESULT(0);
+            }
+            let handled = with_dock(|d| {
+                d.island.leave();
+                // A song paused a while ago stayed for the pointer.
+                d.island_sync();
+                d.start_animating();
+            });
+            if handled.is_none() {
+                retry_later(hwnd, message);
+            }
+            LRESULT(0)
+        }
+        // The app being used keeps the front.
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Everything on it can be clicked.
+        WM_SETCURSOR if win::over_inside(lparam) => win::show_pointer(IDC_HAND),
+        WM_LBUTTONDOWN => {
+            let (x, y) = win::point(lparam);
+            with_dock(|d| d.island.press(x, y));
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let (x, y) = win::point(lparam);
+            if let Some(action) = with_dock(|d| d.island.release(x, y)).flatten() {
+                island_action(action);
+            }
+            LRESULT(0)
+        }
+        _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Carries out a click on the island.
+fn island_action(action: island::Action) {
+    use island::Action;
+    let Some(bar) = with_dock(|d| {
+        let bar = d.menubar.main().hwnd;
+        // Menus and panels open under the bar the island is in.
+        d.menubar.point_at(bar);
+        // They run their own message loop, so the island is small again before they do.
+        match action {
+            Action::Show => d.island.shrink(false),
+            Action::TimerMenu | Action::Player => d.island.shrink(true),
+            _ => {}
+        }
+        d.start_animating();
+        bar
+    }) else {
+        return;
+    };
+    match action {
+        Action::Show => {
+            let window = with_dock(|d| d.caller().map(|(_, window, _)| window)).flatten();
+            if let Some(window) = window {
+                running::activate(window);
+            }
+        }
+        Action::TimerMenu => timer_menu(bar),
+        Action::PauseTimer => set_timer(bar, TIMER.get().toggle(Instant::now())),
+        Action::CancelTimer => set_timer(bar, timer::Timer::Idle),
+        Action::Player => now_playing_panel(bar),
+        Action::Media(command) => {
+            media::send(command);
+            if command == media::Command::PlayPause {
+                with_dock(|d| {
+                    let paused = d.island.toggle_song();
+                    d.island_heard(paused);
+                });
+            }
+        }
+    }
+}
+
 /// The previews: highlight the window under the pointer, switch to it on click, or close it
 /// with its close button.
 unsafe extern "system" fn preview_proc(
@@ -6174,9 +6721,24 @@ unsafe extern "system" fn menubar_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        // The items that can be dragged wait for the release, which says if it was a click.
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if press_bar_item(hwnd, message, lparam) => LRESULT(0),
+        WM_LBUTTONUP if release_bar_item(hwnd) => LRESULT(0),
+        WM_MOUSEMOVE if drag_bar_item(hwnd, wparam, lparam) => LRESULT(0),
+        // Something else took the mouse: the item goes back, and nothing is clicked.
+        WM_CAPTURECHANGED if lparam.0 != hwnd.0 as isize => {
+            let cancelled = with_dock(|d| d.menubar.at(hwnd).is_some_and(|bar| bar.cancel_press()));
+            if cancelled == Some(true) {
+                track_leave(hwnd);
+            } else if dock_busy() {
+                retry_later(hwnd, message);
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN | WM_LBUTTONUP | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP
         | WM_RBUTTONDBLCLK => {
             let (x, _) = win::point(lparam);
+            crate::win::stop_timer(hwnd, TOOLTIP_TIMER);
             let hit = with_dock(|d| {
                 d.tooltip.hide();
                 d.menubar.point_at(hwnd);
@@ -6201,14 +6763,10 @@ unsafe extern "system" fn menubar_proc(
                     };
                     tray::press(index, button, press, at.x, at.y);
                 }
-                // The bar's own menus open on press.
+                // Anywhere else in the bar, the right button lets the user choose its items.
+                _ if message == WM_RBUTTONUP => choose_bar_items(hwnd, None),
+                // The menus of the items that stay put open on press.
                 Some((item, _)) if message == WM_LBUTTONDOWN => menubar_click(hwnd, item),
-                // These open and shut, so a quick second click counts too.
-                Some((item @ (menubar::Item::TrayArrow | menubar::Item::Spotlight), _))
-                    if message == WM_LBUTTONDBLCLK =>
-                {
-                    menubar_click(hwnd, item)
-                }
                 _ => {}
             }
             LRESULT(0)
@@ -6217,6 +6775,7 @@ unsafe extern "system" fn menubar_proc(
             let (x, _) = win::point(lparam);
             let entered = with_dock(|d| {
                 d.menubar.point_at(hwnd);
+                let main = d.menubar.main().hwnd;
                 let bar = d.menubar.current_mut();
                 let entered = bar.hovered().is_none();
                 let item = bar.hit(x);
@@ -6226,10 +6785,10 @@ unsafe extern "system" fn menubar_proc(
                         crate::win::start_timer(hwnd, TOOLTIP_TIMER, TOOLTIP_MS);
                     }
                 }
-                entered
-            })
-            .unwrap_or(false);
-            if entered {
+                entered.then_some(main)
+            });
+            if let Some(main) = entered.flatten() {
+                crate::win::stop_timer(main, TRAY_TIMER);
                 track_leave(hwnd);
             }
             LRESULT(0)
@@ -6256,9 +6815,13 @@ unsafe extern "system" fn menubar_proc(
                     bar.set_hovered(None);
                 }
                 d.tooltip.hide();
+                // The main bar's, so that the pointer on any other bar stops it too.
+                (d.menubar.tray_waits()).then(|| d.menubar.main().hwnd)
             });
-            if handled.is_none() {
-                retry_later(hwnd, message);
+            match handled {
+                Some(Some(main)) => crate::win::start_timer(main, TRAY_TIMER, TRAY_MS),
+                Some(None) => {}
+                None => retry_later(hwnd, message),
             }
             crate::win::stop_timer(hwnd, TOOLTIP_TIMER);
             LRESULT(0)
@@ -6274,6 +6837,13 @@ unsafe extern "system" fn menubar_proc(
                 && !dock_busy()
             {
                 crate::win::stop_timer(hwnd, BAR_TIMER);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == TRAY_TIMER => {
+            // Busy isn't gone: it's tried again in as long.
+            if with_dock(|d| d.menubar.close_tray()).is_some() {
+                crate::win::stop_timer(hwnd, TRAY_TIMER);
             }
             LRESULT(0)
         }
@@ -6351,7 +6921,10 @@ unsafe extern "system" fn menubar_proc(
             LRESULT(0)
         }
         WM_TRAY_CHANGED => {
-            refresh_tray();
+            // The clicks go by the icons there are now, so the bar can't stay behind.
+            if with_dock(|d| d.refresh_tray()).is_none() && dock_busy() {
+                retry_later(hwnd, message);
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == CLOCK_TIMER => {
@@ -6368,8 +6941,18 @@ unsafe extern "system" fn menubar_proc(
         WM_NOW_PLAYING => {
             with_dock(|d| {
                 let now = media::now_playing();
+                let paused = d.island.set_song(now.clone());
+                // Starting, the island has it before the bar would show it, and ending the bar
+                // knows before it would have it back.
+                let starts = now.as_ref().is_some_and(|now| now.playing);
+                if starts {
+                    d.island_heard(paused);
+                }
                 for bar in d.menubar.all_mut() {
                     bar.set_now_playing(now.clone());
+                }
+                if !starts {
+                    d.island_heard(paused);
                 }
                 d.equalizer_sync();
             });
@@ -6423,14 +7006,22 @@ unsafe extern "system" fn menubar_proc(
             });
             LRESULT(0)
         }
-        WM_TIMER if wparam.0 == STATUS_TIMER => {
+        WM_STATUS => {
             with_dock(|d| {
-                d.read_extras();
-                let status = d.status.read();
+                let Some((status, bin_full)) = status::found() else {
+                    return;
+                };
                 for bar in d.menubar.all_mut() {
                     bar.set_status(status);
                 }
-                d.check_recycle_bin();
+                d.check_recycle_bin(bin_full);
+            });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == STATUS_TIMER => {
+            with_dock(|d| {
+                d.read_extras();
+                status::ask(false, d.menubar.main().hwnd, WM_STATUS);
                 d.update_language();
                 d.buddy_look_at_power();
             });
@@ -6441,21 +7032,187 @@ unsafe extern "system" fn menubar_proc(
     }
 }
 
-/// Shows the tray icons as they are now.
-fn refresh_tray() {
-    let pictures = tray::with_icons(|icons| {
-        icons
-            .iter()
-            .filter(|icon| icon.visible())
-            .filter_map(|icon| Some((icon.picture.clone()?, icon.tip.clone())))
-            .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
-    with_dock(|d| {
-        for bar in d.menubar.all_mut() {
-            bar.set_tray(pictures.clone());
+/// The left button went down in the menu bar. On an item that can be dragged, the bar holds on
+/// to the mouse until the release. Returns whether it was on one.
+fn press_bar_item(hwnd: HWND, message: u32, lparam: LPARAM) -> bool {
+    use menubar::Item::{Spotlight, TrayArrow};
+    let (x, y) = win::point(lparam);
+    let pressed = with_dock(|d| {
+        d.menubar.point_at(hwnd);
+        let bar = d.menubar.current_mut();
+        // These open and shut, so a quick second click counts too. A tray icon's goes straight
+        // to its app, and the others have none.
+        let again = message == WM_LBUTTONDBLCLK;
+        if again && !matches!(bar.hit(x), Some(Spotlight | TrayArrow)) || !bar.press(x, y) {
+            return false;
         }
+        d.tooltip.hide();
+        true
+    })
+    .unwrap_or(false);
+    if pressed {
+        crate::win::stop_timer(hwnd, TOOLTIP_TIMER);
+        unsafe { SetCapture(hwnd) };
+    }
+    pressed
+}
+
+/// The pointer moved over the menu bar: drags the item pressed there, if one is. When the
+/// button is up by now, its release went elsewhere and counts here. Returns whether there was
+/// a press.
+fn drag_bar_item(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) -> bool {
+    if wparam.0 & MK_LBUTTON == 0 {
+        return release_bar_item(hwnd);
+    }
+    let (x, y) = win::point(lparam);
+    with_dock(|d| d.menubar.at(hwnd).is_some_and(|bar| bar.drag_to(x, y))).unwrap_or(false)
+}
+
+/// The left button came up after a press on one of the menu bar's items: a drag keeps the
+/// items' new order, and anything less is a click. Returns whether there was a press.
+fn release_bar_item(hwnd: HWND) -> bool {
+    let released = with_dock(|d| {
+        let released = d.menubar.at(hwnd)?.release()?;
+        d.menubar.point_at(hwnd);
+        if released == menubar::Release::Moved {
+            d.menubar.keep_order(hwnd);
+        }
+        Some(released)
     });
+    let Some(released) = released.flatten() else {
+        return false;
+    };
+    unsafe {
+        let _ = ReleaseCapture();
+    }
+    // The pointer may have left the bar meanwhile, which Windows says only when asked again.
+    track_leave(hwnd);
+    match released {
+        menubar::Release::Click(menubar::Item::Tray(index)) => {
+            if let Some(at) = with_dock(|d| d.menubar.current().tray_anchor(index)) {
+                tray::press(index, tray::Button::Left, tray::Press::Down, at.x, at.y);
+                tray::press(index, tray::Button::Left, tray::Press::Up, at.x, at.y);
+            }
+        }
+        menubar::Release::Click(item) => menubar_click(hwnd, item),
+        // The press may have closed a menu, which left it to the click to give the front back.
+        _ => give_back(app_in_front(hwnd)),
+    }
+    true
+}
+
+/// The bar's own items that can be there or not, as its menu lists them.
+const BAR_ITEMS: [(Feature, &str); 11] = [
+    (Feature::DynamicIsland, "Dynamic Island"),
+    (Feature::NowPlaying, "Now Playing"),
+    (Feature::MenuBarStats, "CPU, Memory & Network"),
+    (Feature::MenuBarLanguage, "Keyboard Language"),
+    (Feature::MenuBarDeviceBattery, "Phone & Headphone Battery"),
+    (Feature::MenuBarBattery, "Battery"),
+    (Feature::MenuBarNetwork, "Wi-Fi"),
+    (Feature::MenuBarVolume, "Sound"),
+    (Feature::MenuBarSpotlight, "Search"),
+    (Feature::ControlCenter, "Control Center"),
+    (Feature::MenuBarDate, "Date"),
+];
+
+/// Those with a switch over their own, from when there was one for the three.
+const STATUS_ITEMS: [Feature; 3] = [
+    Feature::MenuBarBattery,
+    Feature::MenuBarNetwork,
+    Feature::MenuBarVolume,
+];
+
+/// Whether the bar has the item of `feature`.
+fn in_bar(s: &settings::Settings, feature: Feature) -> bool {
+    s.has(feature) && (s.has(Feature::MenuBarStatus) || !STATUS_ITEMS.contains(&feature))
+}
+
+/// Puts the item of `feature` in the bar, or takes it out, and none of the others.
+fn put_in_bar(s: &mut settings::Settings, feature: Feature, on: bool) {
+    if on && STATUS_ITEMS.contains(&feature) && !s.has(Feature::MenuBarStatus) {
+        for item in STATUS_ITEMS {
+            s.features.set(item, false);
+        }
+        s.features.set(Feature::MenuBarStatus, true);
+    }
+    s.features.set(feature, on);
+}
+
+/// Lets the user say what stays in the menu bar: its own items, and the apps' icons, which go
+/// behind the arrow otherwise. The list stays open while they're checked and unchecked, and the
+/// bar follows each at once. It's `owner`'s, and opens at `anchor`, or else under the pointer.
+fn choose_bar_items(owner: HWND, anchor: Option<menu::Anchor>) {
+    const SETTINGS: usize = 1;
+    let Some((settings, dock, bottom, of_bar)) = with_dock(|d| {
+        let of_bar = d.menubar.at(owner).is_some();
+        let bar = d.menubar.current();
+        let bottom = bar.monitor().top + bar.height();
+        (d.settings, d.hwnd, bottom, of_bar)
+    }) else {
+        return;
+    };
+    let mut menu = menu::Menu::new();
+    menu.heading("Keep in the Top Bar");
+    for (feature, name) in BAR_ITEMS {
+        // Bluetooth isn't on or off alone, see `Shown`; its place is after Wi-Fi.
+        if feature == Feature::MenuBarVolume {
+            let shown = &settings.extras[Extra::Bluetooth as usize];
+            let item = menu.add(0, "Bluetooth").checked(*shown != Shown::Never);
+            item.stays_open(move |on| {
+                let shown = if on { Shown::Always } else { Shown::Never };
+                change_settings(dock, |s| s.extras[Extra::Bluetooth as usize] = shown);
+                settings_ui::show_values(settings_values());
+            });
+        }
+        let item = menu.add(0, name).checked(in_bar(&settings, feature));
+        item.stays_open(move |on| {
+            change_settings(dock, |s| put_in_bar(s, feature, on));
+            // An open Settings window shows it, or its next change would undo this one.
+            settings_ui::show_values(settings_values());
+        });
+    }
+    let apps = if settings.has(Feature::MenuBarTray) {
+        tray::choices()
+    } else {
+        Vec::new()
+    };
+
+    if !apps.is_empty() {
+        menu.separator();
+        menu.heading("Apps (the rest go behind the arrow)");
+    }
+    for app in apps {
+        let stays = with_dock(|d| d.menubar.stays(&app.key)).unwrap_or(true);
+        let item = menu.add(0, menu_text(&app.name));
+        item.checked(stays);
+        // As the bar has it, which is seen on any glass.
+        if let Some(picture) = &app.picture {
+            item.shape(&menubar::one_colour(picture));
+        }
+        item.stays_open(move |on| {
+            with_dock(|d| d.menubar.choose(&app.key, on));
+        });
+    }
+    menu.separator();
+    menu.add(SETTINGS, "Macbar Settings…");
+    // The bar gives the front back to the app that had it; the Settings window keeps it.
+    let front = if of_bar { app_in_front(owner) } else { owner };
+    let anchor = anchor.unwrap_or(menu::Anchor {
+        point: POINT {
+            x: crate::win::cursor().x,
+            y: bottom,
+        },
+        align: menu::Align::Centre,
+        edge: menu::Edge::Top,
+    });
+    win::take_pressed_outside();
+    match menu::show(owner, &menu, anchor) {
+        SETTINGS => open_settings(),
+        // The press that closed it opens what it landed on in the bar; the list is nobody's.
+        _ if pass_press_to_bar(menubar::Item::Tray(usize::MAX)) => {}
+        _ => give_back(front),
+    }
 }
 
 fn menubar_click(hwnd: HWND, item: menubar::Item) {
@@ -6493,15 +7250,11 @@ fn menubar_click(hwnd: HWND, item: menubar::Item) {
         menubar::Item::Tray(_) => {}
         menubar::Item::Extra(extra) => extra_menu(hwnd, extra),
         menubar::Item::TrayArrow => {
-            with_dock(|d| {
-                for bar in d.menubar.all_mut() {
-                    bar.toggle_tray();
-                }
-            });
+            with_dock(|d| d.menubar.toggle_tray());
         }
         menubar::Item::NowPlaying => now_playing_panel(hwnd),
         menubar::Item::Privacy => privacy_menu(hwnd),
-        menubar::Item::Language => language_menu(hwnd),
+        menubar::Item::Language => language_menu(hwnd, item),
         menubar::Item::Stats => stats_menu(hwnd),
         menubar::Item::Charge(_) => bluetooth_menu(hwnd, item),
     }
@@ -6572,6 +7325,13 @@ fn give_back(app: HWND) {
     };
     unsafe {
         let front = GetForegroundWindow();
+        // Opened over the menu, as by the Windows key: without the front it would close again.
+        if matches!(
+            running::class_name(front).as_str(),
+            "MacbarSpotlight" | "MacbarApps"
+        ) {
+            return;
+        }
         if (front.is_invalid() || running::is_own(front))
             && IsWindowVisible(app).as_bool()
             && !IsIconic(app).as_bool()
@@ -6619,10 +7379,19 @@ fn focus_menu(hwnd: HWND) {
     }
 }
 
-/// Bluetooth on or off and the paired devices, as macOS's Bluetooth menu. Windows lets no
-/// other program connect one, so a device leads to its settings.
+/// Bluetooth on or off and the paired devices, as macOS's Bluetooth menu, and what the menu of
+/// Windows' own icon has. Windows lets no other program connect a device, so one leads to its
+/// settings.
 fn bluetooth_menu(hwnd: HWND, item: menubar::Item) {
-    let bluetooth = devices::seen().bluetooth;
+    let mut bluetooth = devices::seen().bluetooth;
+    // Control Center asked for them as it opened, and a quick click can come before the answer.
+    for _ in 0..8 {
+        if bluetooth.on.is_some() || item != menubar::Item::ControlCenter {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        bluetooth = devices::seen().bluetooth;
+    }
     let mut menu = menu::Menu::new();
     if let Some(on) = bluetooth.on {
         menu.switch("Bluetooth", on, control::set_bluetooth);
@@ -6640,10 +7409,20 @@ fn bluetooth_menu(hwnd: HWND, item: menubar::Item) {
             }
         }
     }
+    // Opened from Control Center there may be nothing above.
+    if !menu.is_empty() {
+        menu.separator();
+    }
+    menu.add(MENU_ADD_DEVICE, "Add a Device…");
+    menu.add(MENU_SEND_FILE, "Send a File…");
+    menu.add(MENU_RECEIVE_FILE, "Receive a File…");
     menu.separator();
     menu.add(MENU_EXTRA_SETTINGS, "Bluetooth Settings…");
-    if menubar_menu(hwnd, item, menu, |choice| choice != 0) != 0 {
-        shell::open(w!("ms-settings:bluetooth"));
+    match menubar_menu(hwnd, item, menu, |choice| choice != 0) {
+        0 => {}
+        MENU_SEND_FILE => shell::bluetooth_files("-send"),
+        MENU_RECEIVE_FILE => shell::bluetooth_files("-receive"),
+        _ => shell::open(w!("ms-settings:bluetooth")),
     }
     with_dock(|d| d.read_extras());
 }
@@ -6754,9 +7533,9 @@ fn timer_menu(hwnd: HWND) {
     let item = menubar::Item::Extra(Extra::Timer);
     let choice = menubar_menu(hwnd, item, menu, |_| false);
     let now = Instant::now();
-    match choice {
-        PAUSE => TIMER.set(TIMER.get().toggle(now)),
-        CANCEL => TIMER.set(timer::Timer::Idle),
+    let timer = match choice {
+        PAUSE => TIMER.get().toggle(now),
+        CANCEL => timer::Timer::Idle,
         choice => {
             let Some(&(minutes, _)) = choice
                 .checked_sub(START)
@@ -6765,9 +7544,15 @@ fn timer_menu(hwnd: HWND) {
                 return;
             };
             let length = std::time::Duration::from_secs(60 * minutes);
-            TIMER.set(timer::Timer::start(length, now));
+            timer::Timer::start(length, now)
         }
-    }
+    };
+    set_timer(hwnd, timer);
+}
+
+/// Takes on `timer` and shows it. `hwnd` is the menu bar's window, which counts it down.
+fn set_timer(hwnd: HWND, timer: timer::Timer) {
+    TIMER.set(timer);
     with_dock(|d| d.show_extras());
     crate::win::start_timer(hwnd, COUNTDOWN_TIMER, COUNTDOWN_MS);
 }
@@ -6845,8 +7630,9 @@ thread_local! {
 
 /// The keyboard languages the user has added, the one in use ticked; choosing one switches
 /// the app in front to it, as macOS's input menu does. Under them, the emoji panel and the
-/// on-screen keyboard, macOS's Emoji & Symbols and Keyboard Viewer.
-fn language_menu(hwnd: HWND) {
+/// on-screen keyboard, macOS's Emoji & Symbols and Keyboard Viewer. It hangs below `item`,
+/// which is Control Center's where it was opened from there.
+fn language_menu(hwnd: HWND, item: menubar::Item) {
     // The app that types.
     let front = app_in_front(hwnd);
     let current = language::of(front);
@@ -6862,7 +7648,7 @@ fn language_menu(hwnd: HWND) {
     menu.separator();
     menu.add(MENU_LANGUAGE_SETTINGS, "Language & Region Settings…");
     let opens = |choice| choice == MENU_LANGUAGE_SETTINGS;
-    match menubar_menu(hwnd, menubar::Item::Language, menu, opens) {
+    match menubar_menu(hwnd, item, menu, opens) {
         MENU_LANGUAGE_SETTINGS => shell::open(w!("ms-settings:regionlanguage")),
         MENU_KEYBOARD_VIEWER => shell::open(w!("osk.exe")),
         MENU_EMOJI => once_back(hwnd, HandedBack::Emoji),
@@ -6878,24 +7664,38 @@ fn language_menu(hwnd: HWND) {
 /// Opens Control Center, with the menu bar `item` that was clicked lit.
 fn control_center(item: menubar::Item) {
     win::take_pressed_outside();
+    let Some(bar) = with_dock(|d| d.menubar.current().hwnd) else {
+        return;
+    };
+    let app = app_in_front(bar);
+    // Only where there's another to switch to.
+    let language = (language::installed().len() > 1).then(|| language::code(language::of(app)));
     let Some((anchor, info)) = with_dock(|d| {
         d.menubar.current_mut().set_open(Some(item));
+        d.center_open = true;
+        d.read_extras();
+        let status = match d.menubar.main().last_status() {
+            Some(status) => status,
+            None => d.status.read(),
+        };
         let info = control::Info {
-            network: d.status.read().network,
+            network: status.network,
             wifi_name: d.status.wifi_name(),
+            battery: status.battery,
+            language,
             controls: d.settings.controls,
         };
         (d.menubar.current().menu_point_right(item), info)
     }) else {
         return;
     };
-    let app = with_dock(|d| d.menubar.current().hwnd).map(app_in_front);
     // Runs its own message loop, so nothing may be borrowed meanwhile.
     let (left, controls) = control::show(anchor, info);
     // Edit Controls may have changed what it shows.
     let changed = with_dock(|d| {
         (d.settings.controls != controls).then(|| {
             d.settings.controls = controls;
+            d.refresh_tray();
             d.settings
         })
     })
@@ -6903,8 +7703,10 @@ fn control_center(item: menubar::Item) {
     if let Some(settings) = changed {
         settings.save();
     }
-    let screenshot = left == control::Left::Screenshot;
+    use control::Left;
+    let screenshot = left == Left::Screenshot;
     with_dock(|d| {
+        d.center_open = false;
         for bar in d.menubar.all_mut() {
             bar.set_open(None);
             // No leftover hover highlight in the screenshot.
@@ -6912,27 +7714,36 @@ fn control_center(item: menubar::Item) {
                 bar.set_hovered(None);
             }
         }
-        let status = d.status.read();
-        for bar in d.menubar.all_mut() {
-            bar.set_status(status);
-        }
+        status::ask(true, d.menubar.main().hwnd, WM_STATUS);
         // Do Not Disturb may have been switched in the panel.
         d.show_extras();
         d.keep_bar_stepping();
     });
+    // Spotlight and the menus go by the app in front as they open, and give it the front back
+    // when they close.
     if !pass_press_to_bar(item)
-        && left == control::Left::Closed
-        && let Some(app) = app
+        && matches!(
+            left,
+            Left::Closed | Left::Search | Left::Language | Left::Bluetooth
+        )
     {
         give_back(app);
     }
-    if screenshot {
-        // Waits until the closed panel and the unlit menu bar are what's on screen.
-        unsafe {
-            let _ = DwmFlush();
-            let _ = DwmFlush();
+    match left {
+        Left::Closed | Left::Opened => {}
+        Left::Screenshot => {
+            // Waits until the closed panel and the unlit menu bar are what's on screen.
+            unsafe {
+                let _ = DwmFlush();
+                let _ = DwmFlush();
+            }
+            screenshot::take(screenshot::Kind::Toolbar, false);
         }
-        screenshot::take(screenshot::Kind::Toolbar, false);
+        Left::Search => unsafe {
+            let _ = PostMessageW(Some(bar), WM_SPOTLIGHT, WPARAM(0), LPARAM(0));
+        },
+        Left::Language => language_menu(bar, item),
+        Left::Bluetooth => bluetooth_menu(bar, item),
     }
 }
 
@@ -7033,8 +7844,9 @@ fn privacy_menu(hwnd: HWND) {
     }
 }
 
-/// Opens a menu under menu bar item `item`, highlighting the item meanwhile, and returns the
-/// chosen id. The dock isn't borrowed while the menu is open, so it keeps animating.
+/// Opens a menu under menu bar item `item`, or under Control Center if the bar leaves the item
+/// out, highlighting it meanwhile, and returns the chosen id. The dock isn't borrowed while the
+/// menu is open, so it keeps animating.
 fn menubar_menu(
     hwnd: HWND,
     item: menubar::Item,
@@ -7042,9 +7854,13 @@ fn menubar_menu(
     opens: impl Fn(usize) -> bool,
 ) -> usize {
     win::take_pressed_outside();
-    let Some(at) = with_dock(|d| {
-        d.menubar.current_mut().set_open(Some(item));
-        d.menubar.current().menu_point(item)
+    // An item that isn't in the bar has its menu under another, which is lit, and which a
+    // press closes the menu on, as if it were that one's.
+    let Some((item, at)) = with_dock(|d| {
+        let bar = d.menubar.current_mut();
+        let item = bar.stand_in(item);
+        bar.set_open(Some(item));
+        (item, bar.menu_point(item))
     }) else {
         return 0;
     };
@@ -7128,7 +7944,7 @@ fn wifi_menu(hwnd: HWND) {
                     list(&mut menu, known);
                 }
                 menu.separator();
-                // Folded away until asked for, and then left as it was while Limani runs.
+                // Folded away until asked for, and then left as it was while Macbar runs.
                 static OTHERS_SHOWN: std::sync::atomic::AtomicBool =
                     std::sync::atomic::AtomicBool::new(false);
                 use std::sync::atomic::Ordering::Relaxed;
@@ -7294,10 +8110,7 @@ fn sound_menu(hwnd: HWND) {
     }
     // The volume, and whether it's headphones now.
     with_dock(|d| {
-        let status = d.status.read();
-        for bar in d.menubar.all_mut() {
-            bar.set_status(status);
-        }
+        status::ask(true, d.menubar.main().hwnd, WM_STATUS);
     });
 }
 
@@ -7359,8 +8172,8 @@ fn pass_press_to_bar(from: menubar::Item) -> bool {
             );
         }
     }
-    // The tray arrow opens no menu of the bar's to give the keyboard back.
-    !same && item != menubar::Item::TrayArrow
+    // Neither the arrow nor an app's icon opens a menu of the bar's to give the keyboard back.
+    !same && !matches!(item, menubar::Item::TrayArrow | menubar::Item::Tray(_))
 }
 
 fn system_menu(hwnd: HWND) {
@@ -7368,26 +8181,29 @@ fn system_menu(hwnd: HWND) {
     let mut menu = menu::Menu::new();
     // The app in front as the menu opens is the one Force Quit names.
     let front = with_dock(|d| {
-        let index = d.front?;
         let app = d.front_app()?;
-        // A group's picture isn't the picture of the one app in it, which gets its own.
-        let icon = if d.apps[index].members.is_empty() {
-            d.icons
+        // A group's picture isn't the picture of the one app in it, which gets its own, as
+        // does an app that was taken out of the dock.
+        let icon = match d.front.filter(|&i| d.apps[i].members.is_empty()) {
+            Some(index) => d
+                .icons
                 .get(index)
-                .and_then(|icon| icon.large.clone().or_else(|| icon.small.clone()))
-        } else {
-            let size = (64.0 * d.scale) as u32;
-            member_icon(app, size, d.settings.has(Feature::CustomIcons))
+                .and_then(|icon| icon.large.clone().or_else(|| icon.small.clone())),
+            None => {
+                let size = (64.0 * d.scale) as u32;
+                member_icon(app, size, d.settings.has(Feature::CustomIcons))
+            }
         };
         Some((app.name.clone(), icon, d.front_windows()))
     })
     .flatten();
-    let items: [(usize, &str, Icon); 13] = [
+    let items: [(usize, &str, Icon); 14] = [
         (MENU_ABOUT, "About This PC", Icon::Computer),
         (0, "", Icon::Computer),
         (MENU_SETTINGS, "System Settings…", Icon::Gear),
         (MENU_STORE, "Microsoft Store", Icon::Store),
-        (MENU_LIMANI_SETTINGS, "Limani Settings…", Icon::Limani),
+        (MENU_MACBAR_SETTINGS, "Macbar Settings…", Icon::Macbar),
+        (MENU_BAR_ITEMS, "Choose Top Bar Icons…", Icon::Switches),
         (MENU_TASK_MANAGER, "Task Manager…", Icon::Activity),
         (0, "", Icon::Computer),
         (MENU_SLEEP, "Sleep", Icon::Moon),
@@ -7475,7 +8291,17 @@ fn system_menu(hwnd: HWND) {
         MENU_ABOUT => about::show(),
         MENU_SETTINGS => shell::open(w!("ms-settings:")),
         MENU_STORE => shell::open(w!("ms-windows-store://home")),
-        MENU_LIMANI_SETTINGS => open_settings(),
+        MENU_MACBAR_SETTINGS => open_settings(),
+        MENU_BAR_ITEMS => {
+            // Where this menu was.
+            let at = with_dock(|d| d.menubar.current().menu_point(menubar::Item::System));
+            let anchor = at.map(|point| menu::Anchor {
+                point,
+                align: menu::Align::Left,
+                edge: menu::Edge::Top,
+            });
+            choose_bar_items(hwnd, anchor);
+        }
         MENU_TASK_MANAGER => shell::open(w!("taskmgr.exe")),
         MENU_SLEEP => shell::sleep(),
         MENU_RESTART => {
@@ -7566,7 +8392,7 @@ fn user_name() -> Option<String> {
 }
 
 /// How to open `app` again from Recent Items: its kept target, or else its program or app ID.
-/// Limani itself is left out.
+/// Macbar itself is left out.
 fn recent_entry(app: &apps::App) -> Option<dock_list::Kept> {
     if app.kind != apps::Kind::App {
         return None;

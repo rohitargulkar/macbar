@@ -1,5 +1,5 @@
 //! Starting programs through Explorer, so they are its children, as when Start opens them.
-//! Task Manager lists a program Limani starts itself under Limani, along with the memory of
+//! Task Manager lists a program Macbar starts itself under Macbar, along with the memory of
 //! everything that program starts in turn.
 
 use std::io::Write;
@@ -25,27 +25,27 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BSTR, HSTRING, Interface, PCWSTR, Result, w};
 
-/// The argument that has a copy of Limani run what follows it as administrator.
+/// The argument that has a copy of Macbar run what follows it as administrator.
 const ADMIN_FLAG: &str = "--run-as-admin";
 /// No console window for the helper.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// What this copy of Limani was started to run as administrator, if it was.
+/// What this copy of Macbar was started to run as administrator, if it was.
 pub fn admin_requested() -> Option<String> {
     let mut arguments = std::env::args_os().skip_while(|a| a != ADMIN_FLAG);
     arguments.next()?;
     arguments.next()?.into_string().ok()
 }
 
-/// The argument that has a copy of Limani run the jump list task on its standard input.
+/// The argument that has a copy of Macbar run the jump list task on its standard input.
 const TASK_FLAG: &str = "--run-task";
 
 pub fn task_requested() -> bool {
     std::env::args_os().any(|a| a == TASK_FLAG)
 }
 
-/// Starts a copy of Limani that runs `target` as administrator and ends, so that what it
-/// started isn't left under the Limani that stays. Explorer isn't asked, as it can't run
+/// Starts a copy of Macbar that runs `target` as administrator and ends, so that what it
+/// started isn't left under the Macbar that stays. Explorer isn't asked, as it can't run
 /// everything from the Start menu that way. Returns whether the copy started.
 pub fn admin_helper(target: &str) -> bool {
     helper(|command| {
@@ -139,7 +139,7 @@ pub fn open(
     });
 }
 
-/// Opens `file` from Limani's own process, for when Explorer can't be reached.
+/// Opens `file` from Macbar's own process, for when Explorer can't be reached.
 pub fn here(file: &HSTRING) {
     let folder = program_folder(&file.to_string_lossy());
     let mut info = SHELLEXECUTEINFOW {

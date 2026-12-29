@@ -56,6 +56,27 @@ impl<T: Item, const N: usize> Arrangement<T, N> {
         }
     }
 
+    /// Puts `item`, unless it's shown already, where `order` has it: right after the nearest
+    /// one before it that's shown here, or first. One that isn't in `order` goes at the end.
+    pub fn add_as_in(&mut self, item: T, order: &Self) {
+        if self.shown().contains(&item) {
+            return;
+        }
+        let at = |list: &Self, wanted: T| list.shown().iter().position(|&other| other == wanted);
+        let Some(place) = at(order, item) else {
+            return self.add(item);
+        };
+        let mut before = order.shown()[..place].iter().rev();
+        let to = before
+            .find_map(|&other| at(self, other))
+            .map_or(0, |i| i + 1);
+        let next = self.shown().get(to).copied();
+        self.add(item);
+        if let Some(next) = next {
+            self.move_to(item, next);
+        }
+    }
+
     pub fn remove(&mut self, item: T) {
         if let Some(at) = self.shown().iter().position(|&i| i == item) {
             self.items.copy_within(at + 1..self.len, at);
@@ -106,5 +127,39 @@ impl<T: Item, const N: usize> Arrangement<T, N> {
             .filter_map(|name| T::ALL.iter().copied().find(|i| i.key() == name.trim()))
             .collect();
         Self::of(&items)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::control_layout::{Controls, Kind};
+
+    #[test]
+    fn a_control_goes_where_the_order_has_it() {
+        let order = Controls::parse("wifi, now_playing, bluetooth, display, sound");
+        let added = |to: &str, kind| {
+            let mut controls = Controls::parse(to);
+            controls.add_as_in(kind, &order);
+            controls.to_text()
+        };
+        // After the nearest one before it, wherever the user has that.
+        assert_eq!(
+            added("wifi, now_playing, display, sound", Kind::Bluetooth),
+            "wifi, now_playing, bluetooth, display, sound"
+        );
+        assert_eq!(
+            added("sound, wifi, display", Kind::Bluetooth),
+            "sound, wifi, bluetooth, display"
+        );
+        // Nothing before it is shown, or nothing at all.
+        assert_eq!(added("display, sound", Kind::Wifi), "wifi, display, sound");
+        assert_eq!(added("", Kind::Sound), "sound");
+        // Last in the order, not in it, and there already.
+        assert_eq!(added("wifi, display", Kind::Sound), "wifi, display, sound");
+        assert_eq!(
+            added("wifi, sound", Kind::Focus),
+            "wifi, sound, do_not_disturb"
+        );
+        assert_eq!(added("sound, wifi", Kind::Sound), "sound, wifi");
     }
 }

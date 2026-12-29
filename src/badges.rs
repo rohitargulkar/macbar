@@ -3,9 +3,9 @@
 //! taskbar directly either: it asks the taskbar's window (the first `Shell_TrayWnd`, which is
 //! the dock's own, see `tray`) which window takes care of the buttons, and sends them there.
 //! While either is on, that's a hidden window of the dock's. It keeps a copy and passes them on
-//! to Explorer, whose taskbar shows them once Limani quits.
+//! to Explorer, whose taskbar shows them once Macbar quits.
 //!
-//! An app asks only once, so the badges of one that did before Limani started go to Explorer
+//! An app asks only once, so the badges of one that did before Macbar started go to Explorer
 //! only. Discord's are read off Explorer's taskbar then, as a dot (see `watch_explorer`); other
 //! apps have to be restarted. The messages are ones Windows doesn't document.
 
@@ -125,8 +125,8 @@ pub fn set_on(on: bool, notify: HWND, message: u32) {
         DOTS.take();
     }
     if WINDOW.get().is_none() {
-        win::register(win::bare_class(w!("LimaniTaskband"), taskband_proc));
-        WINDOW.set(win::popup(WS_EX_TOOLWINDOW, w!("LimaniTaskband"), w!("")).ok());
+        win::register(win::bare_class(w!("MacbarTaskband"), taskband_proc));
+        WINDOW.set(win::popup(WS_EX_TOOLWINDOW, w!("MacbarTaskband"), w!("")).ok());
     }
     if changed {
         let turn = TURN.fetch_add(1, Ordering::AcqRel) + 1;

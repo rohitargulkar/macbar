@@ -1,5 +1,5 @@
-//! Reads the wallpaper for Settings' pictures in a short-lived copy of Limani
-//! (`limani.exe --sky <width> <height>`). Asking Windows for a picture's thumbnail brings
+//! Reads the wallpaper for Settings' pictures in a short-lived copy of Macbar
+//! (`macbar.exe --sky <width> <height>`). Asking Windows for a picture's thumbnail brings
 //! some eighteen DLLs and over a megabyte into the process that asks, and Windows never
 //! lets them go; in a copy that ends with the answer they go with it.
 //!
@@ -22,7 +22,7 @@ const LARGEST: u32 = 2560;
 /// How long a helper has to answer: a wallpaper on a share that doesn't come isn't waited for.
 const LIMIT: Duration = Duration::from_secs(3);
 
-/// The size this copy of Limani was started to read the wallpaper at, if it's a helper.
+/// The size this copy of Macbar was started to read the wallpaper at, if it's a helper.
 pub fn requested() -> Option<(u32, u32)> {
     let mut arguments = std::env::args().skip_while(|a| a != FLAG);
     arguments.next()?;

@@ -1,5 +1,5 @@
 //! Clipboard history for Spotlight (Ctrl+4, as Cmd+4 on macOS Tahoe): the text copied lately,
-//! newest first. Kept in memory only, so it's gone when Limani quits, and never anything an
+//! newest first. Kept in memory only, so it's gone when Macbar quits, and never anything an
 //! app marks as private: password managers flag what they copy so clipboard history and
 //! cloud clipboard leave it alone, and so does this.
 

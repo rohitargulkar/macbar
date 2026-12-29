@@ -509,7 +509,7 @@ fn link_icon(link: &IShellLinkW, size: u32) -> Option<Pixmap> {
 pub fn open(opens: &Opens, program: Option<&str>) {
     match opens {
         Opens::Item(item) => open_item(item, program),
-        // From a copy of Limani made for it, so the app it starts isn't left under this one.
+        // From a copy of Macbar made for it, so the app it starts isn't left under this one.
         Opens::Link(link) => {
             if !save(link).is_some_and(crate::launch::task_helper) {
                 invoke_default(link, HWND::default(), 0);
@@ -765,7 +765,7 @@ mod tests {
         assert!(groups.is_empty());
     }
 
-    /// Prints the jump lists of the apps given in LIMANI_JUMP (exe paths or Store app IDs,
+    /// Prints the jump lists of the apps given in MACBAR_JUMP (exe paths or Store app IDs,
     /// separated by `;`), as the Dock would show them.
     #[test]
     #[ignore = "reads this PC's jump lists"]
@@ -776,7 +776,7 @@ mod tests {
                 windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
             );
         }
-        let wanted = std::env::var("LIMANI_JUMP").unwrap_or_default();
+        let wanted = std::env::var("MACBAR_JUMP").unwrap_or_default();
         for target in wanted.split(';').filter(|t| !t.is_empty()) {
             let app = if target.starts_with("shell:") {
                 crate::apps::App::from_start(target, target)

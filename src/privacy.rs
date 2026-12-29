@@ -1,7 +1,9 @@
 //! Which apps are using the microphone or camera right now, for the menu bar's privacy dots
 //! (orange for the microphone, green for the camera, as on macOS). Windows records each
 //! app's use under CapabilityAccessManager\ConsentStore: an app whose last use has started
-//! but not stopped is using it now. A registry watch says when that changes.
+//! but not stopped is using it now. A registry watch says when that changes. Windows build
+//! 26300 no longer writes those times, so there Windows' own microphone icon lights the dot
+//! (see `tray::microphone_user`), and nothing says who uses the camera.
 
 use windows::Win32::Foundation::{HANDLE, WIN32_ERROR};
 use windows::Win32::System::Registry::{

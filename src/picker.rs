@@ -1,5 +1,5 @@
-//! Windows' file and folder pickers, opened in a short-lived copy of Limani
-//! (`limani.exe --pick-icon`, `--pick-folder`, `--pick-settings` or `--save-settings`). The picker pulls some thirty shell DLLs
+//! Windows' file and folder pickers, opened in a short-lived copy of Macbar
+//! (`macbar.exe --pick-icon`, `--pick-folder`, `--pick-settings` or `--save-settings`). The picker pulls some thirty shell DLLs
 //! (Explorer's own interface, the device views, the network providers) into the process that
 //! shows it, and Windows never unloads them: some 4 to 5 MB stayed in the Dock after every
 //! first use. In a copy that ends with the dialog they go with it.
@@ -57,7 +57,7 @@ impl Kind {
     }
 }
 
-/// What this copy of Limani was started to ask for, and the window it belongs to, if it's a
+/// What this copy of Macbar was started to ask for, and the window it belongs to, if it's a
 /// helper.
 pub fn requested() -> Option<(Kind, HWND)> {
     let all = [
@@ -112,13 +112,13 @@ pub fn save_settings(owner: HWND) -> Option<String> {
     }
 }
 
-/// What the two settings dialogs list: Limani's own files first.
+/// What the two settings dialogs list: Macbar's own files first.
 fn settings_filters() -> [windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC; 2] {
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::core::w;
     [
         COMDLG_FILTERSPEC {
-            pszName: w!("Limani settings (*.ini)"),
+            pszName: w!("Macbar settings (*.ini)"),
             pszSpec: w!("*.ini"),
         },
         COMDLG_FILTERSPEC {
@@ -170,7 +170,7 @@ fn save_settings_here(owner: HWND) -> Option<String> {
             .ok()?;
         let _ = dialog.SetFileTypes(&settings_filters());
         let _ = dialog.SetDefaultExtension(w!("ini"));
-        let _ = dialog.SetFileName(w!("Limani settings.ini"));
+        let _ = dialog.SetFileName(w!("Macbar settings.ini"));
         let _ = dialog.SetTitle(w!("Export Settings"));
         dialog.Show(Some(owner)).ok()?;
         let item = dialog.GetResult().ok()?;
@@ -248,7 +248,7 @@ fn ask_helper(kind: Kind, owner: HWND) -> Option<Option<String>> {
         let mut message = MSG::default();
         while unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool() {
             if message.message == WM_QUIT {
-                // Limani is quitting: pass it on, and don't leave the picker behind.
+                // Macbar is quitting: pass it on, and don't leave the picker behind.
                 unsafe { PostQuitMessage(message.wParam.0 as i32) };
                 let _ = child.kill();
                 quitting = true;

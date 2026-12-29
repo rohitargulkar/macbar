@@ -4,11 +4,11 @@
 //!
 //! The preview is Windows' own preview handler for the file, the one File Explorer's preview
 //! pane uses (Office files, audio and video, fonts...), run apart from the Dock (see
-//! `quicklook_host`). For files with none, Limani draws what it can itself (see
+//! `quicklook_host`). For files with none, Macbar draws what it can itself (see
 //! `quicklook_load`): PDFs, pictures (GIFs move), SVGs, text and what's in a zip; anything
 //! else shows its icon with its kind, size and date, as on macOS.
 //!
-//! The window is drawn by Limani edge to edge, with rounded corners and a slim strip on top that
+//! The window is drawn by Macbar edge to edge, with rounded corners and a slim strip on top that
 //! holds the file's name; a close button shows in it only while the pointer is over the window.
 //! It opens at a size that suits what it shows (a picture at its own proportions, a page's
 //! height, a small card for a file with nothing to preview), centred on the screen, until the
@@ -89,7 +89,7 @@ const MIN_SIZE: (f32, f32) = (320.0, 240.0);
 /// part Windows treats as the frame, here the title strip.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_NCMOUSELEAVE: u32 = 0x02A2;
-/// Sent while the user drags the window's edges, and not when Limani sizes it.
+/// Sent while the user drags the window's edges, and not when Macbar sizes it.
 const WM_SIZING: u32 = 0x0214;
 /// Posted by the preview handler's thread once a handler draws the file.
 pub const WM_HANDLED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 3;
@@ -463,7 +463,7 @@ fn pages_drawn(hwnd: HWND) {
     }
 }
 
-/// What Limani draws itself of a file Windows has no preview handler for.
+/// What Macbar draws itself of a file Windows has no preview handler for.
 enum Shown {
     /// Not ready yet, or a preview handler shows the file.
     Nothing,
@@ -667,7 +667,7 @@ pub fn toggle() {
     }
 }
 
-/// Closes Quick Look for good as Limani quits, and waits a moment for its preview handler to end.
+/// Closes Quick Look for good as Macbar quits, and waits a moment for its preview handler to end.
 pub fn shut_down() {
     if LOOK.with_borrow(Option::is_some) {
         close();
@@ -781,7 +781,7 @@ fn create(explorer: HWND) -> Option<HWND> {
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            w!("LimaniQuickLook"),
+            w!("MacbarQuickLook"),
             w!("Quick Look"),
             // No system menu: over glass, Windows draws its buttons behind the title strip.
             WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX | WS_CLIPCHILDREN,
@@ -867,7 +867,7 @@ fn show(item: &IShellItem) {
         let _ = SetWindowTextW(hwnd, &HSTRING::from(title.as_str()));
     }
     with(|l| l.title = title);
-    // A file goes to its preview handler, away from this thread; without one, what Limani
+    // A file goes to its preview handler, away from this thread; without one, what Macbar
     // draws itself comes by `WM_LOADED`. An item that isn't a file (This PC, a library) shows
     // its icon at once.
     match name(item, SIGDN_FILESYSPATH) {
@@ -1469,7 +1469,7 @@ unsafe extern "system" fn quick_look_proc(
             close();
             LRESULT(0)
         }
-        // The whole window is Limani's to draw: no title bar or frame from Windows.
+        // The whole window is Macbar's to draw: no title bar or frame from Windows.
         WM_NCCALCSIZE => {
             unsafe { traffic::fit_maximized(hwnd, wparam, lparam) };
             LRESULT(0)
@@ -1571,7 +1571,7 @@ unsafe extern "system" fn quick_look_proc(
         }
         // A preview handler is drawing the file: a document's size suits it.
         WM_HANDLED => {
-            // 1: the handler failed, and Limani draws the file itself.
+            // 1: the handler failed, and Macbar draws the file itself.
             if wparam.0 == 0 && with(|l| matches!(l.shown, Shown::Nothing)).unwrap_or(false) {
                 fit_window(hwnd, Want::Document);
             }
@@ -1582,8 +1582,8 @@ unsafe extern "system" fn quick_look_proc(
 }
 
 fn register_class() {
-    crate::win::register(crate::win::class(w!("LimaniQuickLook"), quick_look_proc));
-    crate::win::register(crate::win::class(w!("LimaniQuickLookPane"), pane_proc));
+    crate::win::register(crate::win::class(w!("MacbarQuickLook"), quick_look_proc));
+    crate::win::register(crate::win::class(w!("MacbarQuickLookPane"), pane_proc));
 }
 
 /// The content area, as the pane sees it: from its own top left.
@@ -1603,7 +1603,7 @@ fn create_pane(hwnd: HWND) -> Option<HWND> {
     unsafe {
         CreateWindowExW(
             Default::default(),
-            w!("LimaniQuickLookPane"),
+            w!("MacbarQuickLookPane"),
             None,
             windows::Win32::UI::WindowsAndMessaging::WS_CHILD | WS_CLIPCHILDREN,
             area.left,
@@ -1689,7 +1689,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "draws a PDF given in LIMANI_PDF"]
+    #[ignore = "draws a PDF given in MACBAR_PDF"]
     fn probe_pdf() {
         let _ = unsafe {
             windows::Win32::System::Com::CoInitializeEx(
@@ -1697,7 +1697,7 @@ mod tests {
                 windows::Win32::System::Com::COINIT_MULTITHREADED,
             )
         };
-        let path = std::env::var("LIMANI_PDF").unwrap();
+        let path = std::env::var("MACBAR_PDF").unwrap();
         let pdf = open_pdf(&path, 800).unwrap();
         println!("{} pages, first {:?}", pdf.sizes.len(), pdf.sizes[0]);
         let first = pdf.session.page(0).unwrap();

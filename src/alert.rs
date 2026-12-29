@@ -81,8 +81,8 @@ pub fn choose(alert: Alert) -> Answer {
     if STATE.with_borrow(|s| s.is_some()) {
         return Answer::Cancel;
     }
-    crate::win::register(crate::win::class(w!("LimaniAlert"), alert_proc));
-    let Some(d) = Dialog::new(w!("LimaniAlert"), w!("Limani")) else {
+    crate::win::register(crate::win::class(w!("MacbarAlert"), alert_proc));
+    let Some(d) = Dialog::new(w!("MacbarAlert"), w!("Macbar")) else {
         return Answer::Cancel;
     };
     let hwnd = d.hwnd;
@@ -317,7 +317,7 @@ unsafe extern "system" fn alert_proc(
             });
             LRESULT(0)
         }
-        // A hand over what can be clicked, as in the rest of Limani.
+        // A hand over what can be clicked, as in the rest of Macbar.
         WM_SETCURSOR if crate::win::over_inside(lparam) => {
             let (x, y) = crate::win::cursor_in(hwnd);
             let over = with(|s| s.button_at(x, y).is_some()).unwrap_or(false);
@@ -371,9 +371,9 @@ mod tests {
             ("alert.png", None, Some(Answer::Confirm), None),
             (
                 "alert-icon.png",
-                Pixmap::load_png("assets/limani.png").ok(),
+                Pixmap::load_png("assets/macbar.png").ok(),
                 Some(Answer::Cancel),
-                Some("Uninstall Limani"),
+                Some("Uninstall Macbar"),
             ),
         ] {
             let mut state = State {

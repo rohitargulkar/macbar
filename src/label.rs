@@ -109,7 +109,8 @@ impl Label {
                 top: 0.5,
                 width: width as f32 - 1.0,
                 height: height as f32 - 1.0,
-                radius: 7.0 * self.scale,
+                // A capsule, as macOS's labels are.
+                radius: (height as f32 - 1.0) / 2.0,
             };
             let size = (width as u32, height as u32);
             self.glass.sync_panel(self.hwnd, at, size, bar);
@@ -139,7 +140,8 @@ impl Label {
             bold: false,
         };
         let (glyphs, used) = text::render(text, &style, px(320.0).round() as u32)?;
-        let (pad_x, pad_y) = (px(10.0).round(), px(3.0).round());
+        // More room at the sides than above and below, for the round ends.
+        let (pad_x, pad_y) = (px(12.0).round(), px(3.0).round());
         let width = used as f32 + 2.0 * pad_x;
         let height = glyphs.height() as f32 + 2.0 * pad_y;
         let mut pixmap = Pixmap::new(width.ceil() as u32, height.ceil() as u32)?;
@@ -151,7 +153,7 @@ impl Label {
             inset,
             width - 2.0 * inset,
             height - 2.0 * inset,
-            px(7.0),
+            height / 2.0 - inset,
         )?;
         // The same look as the bar, a little more solid so the text reads over anything.
         if !glass {
@@ -168,5 +170,29 @@ impl Label {
 
         let surface = Surface::new(pixmap.width(), pixmap.height())?;
         Some((pixmap, surface))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "writes labels.png"]
+    fn preview_labels() {
+        let mut sheet = Pixmap::new(420, 150).unwrap();
+        sheet.fill(tiny_skia::Color::from_rgba8(96, 132, 160, 255));
+        for (column, dark) in [true, false].into_iter().enumerate() {
+            let mut y = 10.0;
+            for (text, scale) in [("Notes", 1.0), ("File Explorer", 1.0), ("Notes", 2.0)] {
+                let label = Label::new(HWND::default(), scale);
+                let drawn = crate::theme::in_look(dark, || label.draw(text, false));
+                let picture = drawn.unwrap().0;
+                let x = 10.0 + 210.0 * column as f32;
+                crate::render::blit(&mut sheet, &picture, x, y, 1.0);
+                y += picture.height() as f32 + 8.0;
+            }
+        }
+        sheet.save_png("labels.png").unwrap();
     }
 }

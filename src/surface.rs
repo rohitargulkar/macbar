@@ -2,14 +2,19 @@
 //! shown with per-pixel transparency. Screenshots use the same bitmaps to hold the frozen
 //! screens and to blend their marks onto.
 
+use std::cell::Cell;
+
 use tiny_skia::Pixmap;
-use windows::Win32::Foundation::{COLORREF, HWND, POINT, SIZE};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
     CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP,
     HDC, HGDIOBJ, ReleaseDC, SelectObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, ULW_ALPHA, UPDATELAYEREDWINDOWINFO, UpdateLayeredWindow,
+    UpdateLayeredWindowIndirect,
+};
 
 /// A memory DC holding a top-down 32-bit DIB section the size of the window, made once and
 /// reused for every frame so hovering doesn't allocate GDI objects on each mouse move.
@@ -20,6 +25,8 @@ pub struct Surface {
     bits: *mut u8,
     width: i32,
     height: i32,
+    /// The window that shows this picture as it is now, where, and how see-through.
+    shown: Cell<Option<(HWND, POINT, u8)>>,
 }
 
 impl Surface {
@@ -59,6 +66,7 @@ impl Surface {
                 bits: bits.cast(),
                 width,
                 height,
+                shown: Cell::new(None),
             })
         }
     }
@@ -99,25 +107,45 @@ impl Surface {
         }
     }
 
-    /// Copies in `canvas`, the same size, putting its colours in GDI's order.
-    fn copy_from(&self, canvas: &Pixmap) {
-        for (dst, src) in self
-            .bytes_mut()
-            .chunks_exact_mut(4)
-            .zip(canvas.data().chunks_exact(4))
-        {
-            dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+    /// Copies in `canvas`, the same size, putting its colours in GDI's order. Returns the part
+    /// that's different from before, if any is.
+    fn copy_from(&self, canvas: &Pixmap) -> Option<RECT> {
+        let wide = self.width as usize * 4;
+        let mut row = vec![0; wide];
+        let mut changed: Option<RECT> = None;
+        let rows = self.bytes_mut().chunks_exact_mut(wide);
+        for (y, (dst, src)) in rows.zip(canvas.data().chunks_exact(wide)).enumerate() {
+            for (new, src) in row.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
+                new.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+            }
+            if dst == row.as_slice() {
+                continue;
+            }
+            let differs = |(a, b): (&[u8], &[u8])| a != b;
+            let mut pixels = dst.chunks_exact(4).zip(row.chunks_exact(4));
+            let left = pixels.position(differs).unwrap_or(0) as i32;
+            let mut pixels = dst.chunks_exact(4).zip(row.chunks_exact(4));
+            let right = pixels
+                .rposition(differs)
+                .map_or(self.width, |x| x as i32 + 1);
+            dst.copy_from_slice(&row);
+            let y = y as i32;
+            let part = changed.get_or_insert(RECT {
+                left,
+                top: y,
+                right,
+                bottom: y + 1,
+            });
+            part.left = part.left.min(left);
+            part.right = part.right.max(right);
+            part.bottom = y + 1;
         }
+        changed
     }
 
     /// Blends this (premultiplied) picture onto `target` at `(x, y)`, stretched to `w` by `h`.
     pub fn blend_onto(&self, target: HDC, x: i32, y: i32, w: i32, h: i32) {
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: 255,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
+        let blend = blend(255);
         unsafe {
             let _ = AlphaBlend(
                 target,
@@ -139,21 +167,57 @@ impl Surface {
         self.present_faded(hwnd, canvas, position, 255);
     }
 
-    /// Shows `canvas` as a whole `opacity` see-through.
+    /// Shows `canvas` as a whole `opacity` see-through. Where the window shows the last one
+    /// already, only the part that changed is handed to Windows, and nothing if none has.
     pub fn present_faded(&self, hwnd: HWND, canvas: &Pixmap, position: POINT, opacity: u8) {
-        self.copy_from(canvas);
+        let changed = self.copy_from(canvas);
+        if self.shown.get() == Some((hwnd, position, opacity)) && self.lies_at(hwnd, position) {
+            match changed {
+                None => return,
+                Some(part) if self.show_part(hwnd, part, opacity) => return,
+                Some(_) => {}
+            }
+        }
         self.fade(hwnd, position, opacity);
+    }
+
+    /// Whether the window is where it was put, and as big: Windows can move one by itself, as
+    /// when a screen comes or goes.
+    fn lies_at(&self, hwnd: HWND, position: POINT) -> bool {
+        let mut place = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut place) }.is_ok()
+            && (place.left, place.top) == (position.x, position.y)
+            && (place.right - place.left, place.bottom - place.top) == (self.width, self.height)
+    }
+
+    /// Hands Windows `part` of the picture for the window that shows the rest of it already.
+    /// Returns whether that worked.
+    fn show_part(&self, hwnd: HWND, part: RECT, opacity: u8) -> bool {
+        let blend = blend(opacity);
+        let (size, source) = (
+            SIZE {
+                cx: self.width,
+                cy: self.height,
+            },
+            POINT::default(),
+        );
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            psize: &size,
+            hdcSrc: self.memory,
+            pptSrc: &source,
+            pblend: &blend,
+            dwFlags: ULW_ALPHA,
+            prcDirty: &part,
+            ..Default::default()
+        };
+        unsafe { UpdateLayeredWindowIndirect(hwnd, &info) }.as_bool()
     }
 
     /// Shows what was last presented again, as a whole `opacity` see-through: a fade costs
     /// no drawing.
     pub fn fade(&self, hwnd: HWND, position: POINT, opacity: u8) {
-        let blend = BLENDFUNCTION {
-            BlendOp: AC_SRC_OVER as u8,
-            BlendFlags: 0,
-            SourceConstantAlpha: opacity,
-            AlphaFormat: AC_SRC_ALPHA as u8,
-        };
+        let blend = blend(opacity);
         let size = SIZE {
             cx: self.width,
             cy: self.height,
@@ -161,7 +225,7 @@ impl Surface {
         let source = POINT::default();
         unsafe {
             let screen = GetDC(None);
-            let _ = UpdateLayeredWindow(
+            let shown = UpdateLayeredWindow(
                 hwnd,
                 Some(screen),
                 Some(&position),
@@ -173,7 +237,19 @@ impl Surface {
                 ULW_ALPHA,
             );
             ReleaseDC(None, screen);
+            let now = (hwnd, position, opacity);
+            self.shown.set(shown.is_ok().then_some(now));
         }
+    }
+}
+
+/// The picture over what's behind, as a whole `opacity` see-through.
+fn blend(opacity: u8) -> BLENDFUNCTION {
+    BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: opacity,
+        AlphaFormat: AC_SRC_ALPHA as u8,
     }
 }
 
@@ -184,5 +260,43 @@ impl Drop for Surface {
             let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
             let _ = DeleteDC(self.memory);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tiny_skia::{Color, Paint, Rect, Transform};
+
+    fn dot(canvas: &mut Pixmap, x: f32, y: f32) {
+        let mut paint = Paint::default();
+        paint.set_color(Color::from_rgba8(200, 100, 50, 255));
+        paint.anti_alias = false;
+        let area = Rect::from_xywh(x, y, 1.0, 1.0).unwrap();
+        canvas.fill_rect(area, &paint, Transform::identity(), None);
+    }
+
+    #[test]
+    fn copying_a_picture_in_says_what_part_of_it_is_new() {
+        let mut canvas = Pixmap::new(20, 10).unwrap();
+        let surface = Surface::new(20, 10).unwrap();
+        // Both are empty.
+        assert_eq!(surface.copy_from(&canvas), None);
+        dot(&mut canvas, 3.0, 2.0);
+        dot(&mut canvas, 11.0, 6.0);
+        let part = RECT {
+            left: 3,
+            top: 2,
+            right: 12,
+            bottom: 7,
+        };
+        assert_eq!(surface.copy_from(&canvas), Some(part));
+        assert_eq!(surface.copy_from(&canvas), None);
+        // In GDI's order: blue, green, red.
+        let at = (6 * 20 + 11) * 4;
+        assert_eq!(surface.bytes()[at..at + 4], [50, 100, 200, 255]);
+        canvas.fill(Color::TRANSPARENT);
+        assert_eq!(surface.copy_from(&canvas), Some(part));
+        assert!(surface.bytes().iter().all(|&byte| byte == 0));
     }
 }

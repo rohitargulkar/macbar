@@ -1,4 +1,4 @@
-//! Draws a PDF's pages in a short-lived copy of Limani (`limani.exe --pdf <width> <path>`).
+//! Draws a PDF's pages in a short-lived copy of Macbar (`macbar.exe --pdf <width> <path>`).
 //! Windows' PDF renderer keeps some 45 MB for itself in the process that first uses it, and
 //! never gives it back, so Quick Look has it drawn in a copy that ends with the preview.
 //!
@@ -27,7 +27,7 @@ const OPEN_LIMIT: Duration = Duration::from_secs(15);
 /// The most pages a PDF's answer may claim.
 const MOST_PAGES: u32 = 100_000;
 
-/// The width and file this copy of Limani was started to draw, if it's a helper.
+/// The width and file this copy of Macbar was started to draw, if it's a helper.
 pub fn requested() -> Option<(u32, String)> {
     let mut arguments = std::env::args().skip_while(|a| a != FLAG);
     arguments.next()?;

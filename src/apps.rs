@@ -31,7 +31,7 @@ use windows::core::{HSTRING, Interface, PCWSTR, w};
 use crate::dock_list::Kept;
 use crate::running::{Window, file_name};
 
-/// Starts `target` from Limani's own process.
+/// Starts `target` from Macbar's own process.
 fn execute(target: &Target, arguments: Option<&HSTRING>, wait: u32) {
     let folder;
     let mut info = SHELLEXECUTEINFOW {
@@ -72,6 +72,22 @@ fn parsing_name(id_list: &[u8]) -> Option<HSTRING> {
         let text = HSTRING::from_wide(name.as_wide());
         CoTaskMemFree(Some(name.0 as *const _));
         Some(text)
+    }
+}
+
+/// What to open for the shell item called `name`: a path as it is, and a Store app, which some
+/// versions of Windows call by its bare app ID, by its place in the Apps folder. None for the
+/// rest, such as `::{...}` items, which open by their ID list.
+fn openable(name: &str) -> Option<String> {
+    let is_path = name.contains(r":\") || name.starts_with(r"\\") || name.starts_with("shell:");
+    if name.starts_with(':') || name.is_empty() {
+        None
+    } else if is_path {
+        Some(name.to_owned())
+    } else if name.contains('!') && !name.contains('\\') {
+        Some(format!(r"shell:AppsFolder\{name}"))
+    } else {
+        None
     }
 }
 
@@ -212,10 +228,9 @@ impl App {
         let arguments = arguments.map(HSTRING::from);
         let name = match &self.target {
             Target::Parsing(name) => Some(HSTRING::from(name)),
-            // Store apps and the like have no path; they open by their ID list, below.
-            Target::Pin(id_list) => {
-                parsing_name(id_list).filter(|n| !n.starts_with(&[b':' as u16]))
-            }
+            Target::Pin(id_list) => parsing_name(id_list)
+                .and_then(|name| openable(&name.to_string_lossy()))
+                .map(HSTRING::from),
         };
         let target = self.target.clone();
         match name {
@@ -350,6 +365,12 @@ impl App {
             aumid: self.aumid.clone(),
             exe: self.exe.clone(),
         })
+    }
+
+    /// Whether the app was a program that isn't on the disk any more.
+    pub fn is_gone(&self) -> bool {
+        matches!(&self.target, Target::Parsing(name)
+            if name.contains(r":\") && !std::path::Path::new(name).exists())
     }
 
     /// The file to show in File Explorer for "Show in File Explorer", if the app has one.
@@ -942,9 +963,53 @@ mod tests {
         assert_eq!(lists[0], vec![4, 0, 0xAB, 0xCD, 0, 0]);
     }
 
+    #[test]
+    fn store_apps_open_by_their_place_in_the_apps_folder() {
+        let id = "OpenAI.Codex_2p2nqsd0c76g0!App";
+        assert_eq!(openable(id), Some(format!(r"shell:AppsFolder\{id}")));
+        let path = r"C:\Users\me\TaskBar\Google Chrome.lnk";
+        assert_eq!(openable(path).as_deref(), Some(path));
+        assert_eq!(
+            openable(r"\\server\tools\a!b.exe").as_deref(),
+            Some(r"\\server\tools\a!b.exe")
+        );
+        let named = format!(r"shell:AppsFolder\{id}");
+        assert_eq!(openable(&named), Some(named));
+        assert_eq!(openable("::{4234D49B-0245-4DF3-B780-3893943456E1}"), None);
+        assert_eq!(openable(""), None);
+    }
+
     /// Prints what the dock sees on this machine: `cargo test -- --ignored --nocapture`.
     #[test]
     #[ignore]
+    fn show_pins() {
+        unsafe {
+            let _ = windows::Win32::System::Ole::OleInitialize(None);
+        }
+        for app in pinned() {
+            let (kind, name) = match &app.target {
+                Target::Pin(list) => ("pin", parsing_name(list).map(|n| n.to_string_lossy())),
+                Target::Parsing(name) => ("name", Some(name.clone())),
+            };
+            let found = |name: &str| unsafe {
+                SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(name), None).is_ok()
+            };
+            let name = name.unwrap_or_default();
+            let opens = match kind {
+                "pin" => openable(&name),
+                _ => Some(name.clone()),
+            };
+            println!(
+                "{} | {kind} | found as before: {} | now: {opens:?} found: {}",
+                app.name,
+                found(&name),
+                opens.as_deref().is_some_and(found)
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "lists this PC's taskbar"]
     fn show_taskbar_apps() {
         unsafe {
             let _ = windows::Win32::System::Com::CoInitializeEx(

@@ -1,4 +1,4 @@
-//! Window plumbing every Limani window shares: registering a class, creating a popup, raising
+//! Window plumbing every Macbar window shares: registering a class, creating a popup, raising
 //! it above other windows, its timers, and the message loop a panel runs while it's open.
 
 use std::cell::Cell;

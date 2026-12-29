@@ -1,4 +1,4 @@
-//! The report Settings copies for someone who is asking for help: which Limani and Windows,
+//! The report Settings copies for someone who is asking for help: which Macbar and Windows,
 //! how many screens, and the settings. Nothing else of the PC, and the user's name and
 //! profile folder are never in it.
 
@@ -7,7 +7,7 @@ use crate::settings::Settings;
 /// The report for `settings`.
 pub fn report(settings: Settings) -> String {
     let mut text = format!(
-        "Limani {}\n{}\n",
+        "Macbar {}\n{}\n",
         env!("CARGO_PKG_VERSION"),
         crate::about::windows_version()
     );
@@ -86,7 +86,7 @@ mod tests {
     #[test]
     fn the_report_names_the_version_and_the_settings_and_nothing_personal() {
         let report = report(Settings::default());
-        assert!(report.starts_with(&format!("Limani {}", env!("CARGO_PKG_VERSION"))));
+        assert!(report.starts_with(&format!("Macbar {}", env!("CARGO_PKG_VERSION"))));
         assert!(report.contains("icon_size = "));
         assert!(report.contains("Screens: "));
         // Windows' own version text starts with the name already.

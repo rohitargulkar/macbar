@@ -4,6 +4,7 @@
 use std::cell::Cell;
 
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONULL,
     MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, MonitorFromWindow,
@@ -169,7 +170,7 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED_KEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 
-/// Makes Limani start when the user logs in, or stops it doing so, through the same per-user
+/// Makes Macbar start when the user logs in, or stops it doing so, through the same per-user
 /// list Task Manager's Startup apps shows. Choosing it also undoes a switch-off made there.
 pub fn set_start_at_login(on: bool) {
     keep_start_at_login(on);
@@ -178,13 +179,13 @@ pub fn set_start_at_login(on: bool) {
     }
 }
 
-/// Points the login entry at this copy of Limani, in case it moved, as it is or isn't there
+/// Points the login entry at this copy of Macbar, in case it moved, as it is or isn't there
 /// already. Task Manager's switch is left as the user put it.
 pub fn keep_start_at_login(on: bool) {
     write_login_entry(HKEY_CURRENT_USER, RUN_KEY, on);
 }
 
-/// Whether the user switched Limani off in Task Manager's Startup apps.
+/// Whether the user switched Macbar off in Task Manager's Startup apps.
 pub fn start_at_login_switched_off() -> bool {
     switched_off(HKEY_CURRENT_USER, APPROVED_KEY)
 }
@@ -202,10 +203,10 @@ fn write_login_entry(root: HKEY, subkey: &str, on: bool) {
                 let command = format!("\"{}\"", exe.display());
                 let wide: Vec<u16> = command.encode_utf16().chain([0]).collect();
                 let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
-                let _ = RegSetValueExW(key, w!("Limani"), None, REG_SZ, Some(bytes));
+                let _ = RegSetValueExW(key, w!("Macbar"), None, REG_SZ, Some(bytes));
             }
         } else {
-            let _ = RegDeleteValueW(key, w!("Limani"));
+            let _ = RegDeleteValueW(key, w!("Macbar"));
         }
         let _ = RegCloseKey(key);
     }
@@ -220,7 +221,7 @@ fn switched_off(root: HKEY, subkey: &str) -> bool {
         RegGetValueW(
             root,
             &HSTRING::from(subkey),
-            w!("Limani"),
+            w!("Macbar"),
             RRF_RT_REG_BINARY,
             None,
             Some(value.as_mut_ptr().cast()),
@@ -239,7 +240,7 @@ fn allow_start_at_login(root: HKEY, subkey: &str) {
         return;
     }
     unsafe {
-        let _ = RegDeleteValueW(key, w!("Limani"));
+        let _ = RegDeleteValueW(key, w!("Macbar"));
         let _ = RegCloseKey(key);
     }
 }
@@ -374,6 +375,92 @@ pub fn set_work_area(work: RECT) {
         );
     }
     refit_maximized(&before, &work);
+    refit_others(&before, &work);
+}
+
+/// Where a window that isn't maximized goes when the work area changes from `old` to `new`, by
+/// where it's seen now; None if it can stay. One laid along the old area's edges, as snapped
+/// ones are, keeps to the same edges, and one the menu bar would cover moves down from under it.
+fn refitted(seen: &RECT, old: &RECT, new: &RECT) -> Option<RECT> {
+    let near = |a: i32, b: i32| (a - b).abs() <= 3;
+    let middle = |area: &RECT| (area.top + area.bottom) / 2;
+    let (at_top, at_bottom) = (near(seen.top, old.top), near(seen.bottom, old.bottom));
+    let mut to = *seen;
+    if at_top && at_bottom {
+        (to.top, to.bottom) = (new.top, new.bottom);
+    } else if at_top && near(seen.bottom, middle(old)) {
+        (to.top, to.bottom) = (new.top, middle(new));
+    } else if at_bottom && near(seen.top, middle(old)) {
+        (to.top, to.bottom) = (middle(new), new.bottom);
+    } else if seen.top < new.top && seen.top >= old.top - 3 {
+        let down = new.top - seen.top;
+        (to.top, to.bottom) = (new.top, seen.bottom + down);
+    }
+    (to != *seen).then_some(to)
+}
+
+/// Moves the windows that aren't maximized, on the screen whose work area changed, as `refitted`
+/// says. Windows does this for its own taskbar only, so a snapped browser's tabs would end up
+/// under the menu bar.
+fn refit_others(old: &RECT, new: &RECT) {
+    if old == new {
+        return;
+    }
+    let screen = screen_at(centre(new)).monitor;
+    for window in crate::running::taskbar_windows(false) {
+        let hwnd = window.hwnd;
+        let mut place = RECT::default();
+        unsafe {
+            if IsZoomed(hwnd).as_bool()
+                || crate::running::is_minimized(hwnd)
+                || GetWindowRect(hwnd, &mut place).is_err()
+            {
+                continue;
+            }
+        }
+        let seen = seen_place(hwnd).unwrap_or(place);
+        let middle = centre(&seen);
+        let here = middle.x >= screen.left
+            && middle.x < screen.right
+            && middle.y >= screen.top
+            && middle.y < screen.bottom;
+        // A full-screen one fills the screen itself, whatever its work area.
+        if !here || seen == screen {
+            continue;
+        }
+        let Some(to) = refitted(&seen, old, new) else {
+            continue;
+        };
+        // The window reaches past what's seen of it by an unseen border.
+        let top = to.top - (seen.top - place.top);
+        let bottom = to.bottom + (place.bottom - seen.bottom);
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                place.left,
+                top,
+                place.right - place.left,
+                bottom - top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+            );
+        }
+    }
+}
+
+/// Where `hwnd` is seen, without the unseen border it's resized by.
+fn seen_place(hwnd: HWND) -> Option<RECT> {
+    let mut seen = RECT::default();
+    unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&raw mut seen).cast(),
+            size_of::<RECT>() as u32,
+        )
+    }
+    .is_ok()
+    .then_some(seen)
 }
 
 /// Windows doesn't move maximized windows when the work area changes (Explorer does that for
@@ -428,7 +515,7 @@ unsafe extern "system" fn refit_one(hwnd: HWND, change: LPARAM) -> BOOL {
 
 const ADVANCED_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced");
 
-/// Where the user's own "Show my taskbar on all displays" is kept while Limani has it off,
+/// Where the user's own "Show my taskbar on all displays" is kept while Macbar has it off,
 /// so it's put back even after a crash.
 fn other_taskbars_file() -> Option<std::path::PathBuf> {
     Some(crate::settings::path()?.with_file_name("taskbar-on-all-displays.txt"))
@@ -485,8 +572,8 @@ pub fn hide_other_taskbars() {
     let Some(file) = other_taskbars_file() else {
         return;
     };
-    // A note left behind means Limani didn't get to put the setting back last time: that's
-    // the user's own, not the 0 Limani set.
+    // A note left behind means Macbar didn't get to put the setting back last time: that's
+    // the user's own, not the 0 Macbar set.
     if !file.exists() {
         let own = read_other_taskbars().unwrap_or(1);
         if std::fs::write(&file, own.to_string()).is_err() {
@@ -515,7 +602,7 @@ pub fn restore_other_taskbars() {
     let _ = std::fs::remove_file(file);
 }
 
-/// Puts back what a Limani that didn't get to quit had changed: the taskbar, and the space
+/// Puts back what a Macbar that didn't get to quit had changed: the taskbar, and the space
 /// the Dock and menu bar kept on every screen.
 pub fn give_screen_back(took_sides: bool) {
     show_taskbar_now();
@@ -590,6 +677,22 @@ pub fn open(target: PCWSTR) {
     let target = HSTRING::from_wide(unsafe { target.as_wide() });
     let name = target.clone();
     crate::launch::open(name, None, None, move || crate::launch::here(&target));
+}
+
+/// Opens Windows' own window for files over Bluetooth, to "-send" or to "-receive" them.
+pub fn bluetooth_files(way: &'static str) {
+    let run = move || unsafe {
+        let way = HSTRING::from(way);
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("fsquirt.exe"),
+            &way,
+            None,
+            SW_SHOWNORMAL,
+        );
+    };
+    crate::launch::open("fsquirt.exe".into(), Some(way.into()), None, run);
 }
 
 /// Opens file or folder `path` with its default app.
@@ -693,7 +796,7 @@ pub fn log_out() {
 }
 
 /// Asks for a picture, an icon or a program to take a Dock icon from; None if cancelled. The
-/// picker runs in a copy of Limani that ends with it (see `picker`), so what Windows loads for
+/// picker runs in a copy of Macbar that ends with it (see `picker`), so what Windows loads for
 /// it doesn't stay in the Dock.
 pub fn pick_icon(owner: HWND) -> Option<String> {
     match crate::picker::ask(crate::picker::Kind::Icon, owner) {
@@ -783,7 +886,7 @@ mod login_tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
-            let subkey = format!(r"Software\LimaniTest-{}-{name}", std::process::id());
+            let subkey = format!(r"Software\MacbarTest-{}-{name}", std::process::id());
             let mut key = HKEY::default();
             unsafe {
                 RegCreateKeyExW(
@@ -804,7 +907,7 @@ mod login_tests {
             Self(subkey)
         }
 
-        /// Writes the value Task Manager keeps for Limani, starting with `first`.
+        /// Writes the value Task Manager keeps for Macbar, starting with `first`.
         fn put(&self, first: u8) {
             let mut key = HKEY::default();
             let mut value = [0u8; 12];
@@ -819,7 +922,7 @@ mod login_tests {
                 )
                 .ok()
                 .unwrap();
-                let _ = RegSetValueExW(key, w!("Limani"), None, REG_BINARY, Some(&value));
+                let _ = RegSetValueExW(key, w!("Macbar"), None, REG_BINARY, Some(&value));
                 let _ = RegCloseKey(key);
             }
         }
@@ -831,7 +934,7 @@ mod login_tests {
                 RegGetValueW(
                     HKEY_CURRENT_USER,
                     &HSTRING::from(self.0.as_str()),
-                    w!("Limani"),
+                    w!("Macbar"),
                     RRF_RT_REG_SZ,
                     None,
                     Some(buffer.as_mut_ptr().cast()),
@@ -868,6 +971,47 @@ mod login_tests {
         assert!(!approved.switched_off());
         approved.put(0x06);
         assert!(!approved.switched_off());
+    }
+
+    #[test]
+    fn windows_along_the_edges_follow_the_work_area_and_none_stays_under_the_bar() {
+        let area = |top, bottom| RECT {
+            left: 0,
+            top,
+            right: 1920,
+            bottom,
+        };
+        let window = |top, bottom| RECT {
+            left: 0,
+            top,
+            right: 960,
+            bottom,
+        };
+        // From Windows' taskbar at the bottom to the menu bar at the top, and back.
+        let (theirs, ours) = (area(0, 1140), area(35, 1200));
+        let there = |seen| refitted(&seen, &theirs, &ours);
+        let back = |seen| refitted(&seen, &ours, &theirs);
+        assert_eq!(
+            there(window(0, 1140)),
+            Some(window(35, 1200)),
+            "snapped to a side"
+        );
+        assert_eq!(back(window(35, 1200)), Some(window(0, 1140)));
+        assert_eq!(
+            there(window(0, 570)),
+            Some(window(35, 617)),
+            "snapped to a corner"
+        );
+        assert_eq!(there(window(570, 1140)), Some(window(617, 1200)));
+        assert_eq!(
+            there(window(10, 510)),
+            Some(window(35, 535)),
+            "moved down whole"
+        );
+        assert_eq!(there(window(200, 700)), None, "clear of both");
+        assert_eq!(back(window(200, 700)), None);
+        // Above the screen, on another one.
+        assert_eq!(there(window(-900, -100)), None);
     }
 
     #[test]

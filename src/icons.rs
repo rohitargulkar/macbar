@@ -35,10 +35,10 @@ fn is_own(item: &IShellItem) -> bool {
     path.to_lowercase() == exe.to_string_lossy().to_lowercase()
 }
 
-/// Limani's own icon, from the copy built into the program: Windows caches an exe's icon by its
+/// Macbar's own icon, from the copy built into the program: Windows caches an exe's icon by its
 /// path, and can go on showing the old one after an update.
 pub fn own(size: u32) -> Option<Pixmap> {
-    let picture = Pixmap::decode_png(include_bytes!("../assets/limani.png")).ok()?;
+    let picture = Pixmap::decode_png(include_bytes!("../assets/macbar.png")).ok()?;
     if size <= picture.width() {
         shrunk(&picture, size)
     } else {

@@ -446,7 +446,7 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
             paint.set_color(Color::from_rgba8(0, 0, 0, 1));
             canvas.fill_shape(&shape, &paint);
         } else {
-            paint.set_color(crate::theme::rgba([28, 28, 32, 170], [246, 246, 248, 180]));
+            paint.set_color(crate::theme::rgba([28, 28, 32, 236], [246, 246, 248, 238]));
             canvas.fill_shape(&shape, &paint);
             paint.set_color(crate::theme::rgba([255, 255, 255, 40], [0, 0, 0, 30]));
             let stroke = Stroke {
@@ -873,15 +873,15 @@ mod tests {
     #[ignore = "timing, not a check: run with --nocapture"]
     fn time_a_magnified_frame() {
         let count = 13;
-        let layout = Layout::new(count, 1.0, 40.0, 1.75, &[9, 11]);
+        let layout = Layout::new(count, 1.25, 40.0, 1.75, &[9, 11]);
         let filled = |side: u32| {
             let mut p = Pixmap::new(side, side).unwrap();
             p.fill(tiny_skia::Color::from_rgba8(200, 80, 40, 255));
             p
         };
         let icon = Rc::new(Icon {
-            small: Some(filled(40)),
-            large: Some(filled(70)),
+            small: Some(filled(50)),
+            large: Some(filled(88)),
         });
         let icons = vec![icon; count];
         let flags = vec![true; count];

@@ -1,4 +1,4 @@
-//! Limani's settings window, after macOS's System Settings: traffic lights and a sidebar of
+//! Macbar's settings window, after macOS's System Settings: traffic lights and a sidebar of
 //! pages with coloured icons on the left, in groups under a search field that finds any setting,
 //! and on the right the chosen page, its title beside back and forward arrows above rounded
 //! cards of rows. An option that only matters while the switch above it is on folds
@@ -69,7 +69,7 @@ pub struct Values {
 /// The diagnostics were copied: their button says so until the window closes.
 static COPIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Restart was asked for: its button says so while Limani closes.
+/// Restart was asked for: its button says so while Macbar closes.
 static RESTARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// How the window reaches the dock.
@@ -78,12 +78,15 @@ pub struct Host {
     /// Applies the values; `done` is false while a slider is still being dragged, so the
     /// dock can follow along without saving each step.
     pub apply: fn(&Values, done: bool),
-    /// Looks for a newer Limani.
+    /// Looks for a newer Macbar.
     pub update: fn(),
     /// Closes the Dock and starts it again.
     pub restart: fn(),
     /// Takes on a newly chosen menu bar picture.
     pub mark: fn(),
+    /// Opens the list of what stays in the menu bar, a menu of this window's, its top right
+    /// corner at the point.
+    pub choose_icons: fn(HWND, POINT),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +141,8 @@ enum Control {
     BarExtra(Extra),
     /// The button that opens the clock's own page.
     ClockOptions,
+    /// The button that opens the list of what stays in the menu bar.
+    ChooseIcons,
     /// Clear or Tinted glass, chosen from a menu.
     LiquidGlass,
     /// The Buddy on the Dock, picked from pictures: off, or one of its characters.
@@ -146,13 +151,13 @@ enum Control {
     Season,
     /// What the season effect shows over while the PC is in use, chosen from segments.
     SeasonOver,
-    /// The button that uninstalls Limani.
+    /// The button that uninstalls Macbar.
     Uninstall,
-    /// The button that looks for a newer Limani.
+    /// The button that looks for a newer Macbar.
     Update,
-    /// The button that closes Limani and starts it again.
+    /// The button that closes Macbar and starts it again.
     Restart,
-    /// The button that puts every setting back as it was when Limani was new.
+    /// The button that puts every setting back as it was when Macbar was new.
     RestoreDefaults,
     /// The buttons that save the settings to a file of the user's choosing, take them from
     /// one, and copy a report of them for someone helping.
@@ -252,6 +257,7 @@ impl Control {
                 | Control::ImportSettings
                 | Control::CopyDiagnostics
                 | Control::ClockOptions
+                | Control::ChooseIcons
                 | Control::DeleteHistory
                 | Control::SpotlightShortcut
                 | Control::OpenShortcuts
@@ -281,6 +287,7 @@ enum Sign {
     Charge,
     Language,
     Playing,
+    Island,
     Stats,
     Tray,
     Focus,
@@ -481,18 +488,18 @@ const PAGES: [Page; 9] = [
         tile: ((161, 161, 166), (110, 110, 115)),
         cards: &[
             card(
-                "Limani",
+                "Macbar",
                 &[
                     Row::new(
                         Control::Update,
-                        concat!("Limani ", env!("CARGO_PKG_VERSION")),
+                        concat!("Macbar ", env!("CARGO_PKG_VERSION")),
                     ),
-                    Row::new(Control::Restart, "Restart Limani"),
+                    Row::new(Control::Restart, "Restart Macbar"),
                     Row::new(Control::RestoreDefaults, "Restore Defaults"),
-                    Row::new(Control::Uninstall, "Uninstall Limani"),
+                    Row::new(Control::Uninstall, "Uninstall Macbar"),
                 ],
             ),
-            card("Startup", &[Row::new(Control::Login, "Open Limani at login").keys("startup boot start")]),
+            card("Startup", &[Row::new(Control::Login, "Open Macbar at login").keys("startup boot start")]),
             card(
                 "Backup & Support",
                 &[
@@ -664,6 +671,8 @@ const PAGES: [Page; 9] = [
                     .keys("blur blurred see-through transparent"),
                 Row::new(Control::RecentCount, "Recent documents and applications"),
                 Row::new(Control::MenuBarIcon, "Menu bar icon"),
+                Row::new(Control::ChooseIcons, "Icons that stay in the menu bar")
+                    .keys("choose hide show tray apps"),
             ]),
             card(
                 "Menu Bar Controls",
@@ -671,20 +680,9 @@ const PAGES: [Page; 9] = [
                     Row::new(Control::ClockOptions, "Clock").item(Sign::Clock),
                     switch(Feature::ControlCenter, "Control Center")
                         .item(Sign::ControlCenter),
-                    switch(Feature::MenuBarSpotlight, "Spotlight")
-                        .item(Sign::Spotlight),
-                    switch(Feature::MenuBarVolume, "Sound").item(Sign::Sound),
                     switch(Feature::MenuBarNetwork, "Network").item(Sign::Network),
                     switch(Feature::WifiMenu, "Wi-Fi")
                         .item(Sign::Wifi),
-                    Row::new(Control::BarExtra(Extra::Focus), "Focus")
-                        .item(Sign::Focus),
-                    Row::new(Control::BarExtra(Extra::Bluetooth), "Bluetooth")
-                        .item(Sign::Bluetooth),
-                    Row::new(Control::BarExtra(Extra::Display), "Display")
-                        .item(Sign::Display),
-                    Row::new(Control::BarExtra(Extra::Mirroring), "Screen Mirroring")
-                        .item(Sign::Mirroring),
                     Row::new(Control::BarExtra(Extra::Timer), "Timer")
                         .item(Sign::Timer),
                     switch(Feature::MenuBarBattery, "Battery")
@@ -693,14 +691,38 @@ const PAGES: [Page; 9] = [
                         .sub(),
                     switch(Feature::MenuBarDeviceBattery, "Bluetooth device battery")
                         .item(Sign::Charge),
-                    switch(Feature::MenuBarLanguage, "Text Input")
-                        .item(Sign::Language),
                     switch(Feature::NowPlaying, "Now Playing")
                         .item(Sign::Playing),
                     switch(Feature::MusicVisualizer, "Music visualizer")
                         .sub(),
+                    switch(Feature::DynamicIsland, "Dynamic Island")
+                        .keys("pill notch iphone")
+                        .item(Sign::Island),
                     switch(Feature::MenuBarStats, "CPU, memory and network")
                         .item(Sign::Stats),
+                ],
+            ),
+            described(
+                "Also in Control Center",
+                "Control Center has these. Tick the ones to keep in the menu bar as well.",
+                &[
+                    switch(Feature::MenuBarVolume, "Sound")
+                        .keys("volume speaker headphones control center")
+                        .item(Sign::Sound),
+                    switch(Feature::MenuBarSpotlight, "Spotlight")
+                        .keys("search magnifying glass control center")
+                        .item(Sign::Spotlight),
+                    switch(Feature::MenuBarLanguage, "Text Input")
+                        .keys("keyboard language control center")
+                        .item(Sign::Language),
+                    Row::new(Control::BarExtra(Extra::Focus), "Focus")
+                        .item(Sign::Focus),
+                    Row::new(Control::BarExtra(Extra::Bluetooth), "Bluetooth")
+                        .item(Sign::Bluetooth),
+                    Row::new(Control::BarExtra(Extra::Display), "Display")
+                        .item(Sign::Display),
+                    Row::new(Control::BarExtra(Extra::Mirroring), "Screen Mirroring")
+                        .item(Sign::Mirroring),
                 ],
             ),
             described(
@@ -739,7 +761,7 @@ const PAGES: [Page; 9] = [
             untitled(&[
                 switch(Feature::SpotlightHistory, "Remember what I open"),
                 Row::new(Control::DeleteHistory, "Spotlight Search History")
-                    .note("Limani keeps on this PC what you open from Spotlight and Apps, to rank it higher. Never what you type."),
+                    .note("Macbar keeps on this PC what you open from Spotlight and Apps, to rank it higher. Never what you type."),
                 switch(Feature::SpotlightRunAsAdmin, "Run as administrator")
                     .note("Ctrl+Shift+Enter or Ctrl+Shift+click, or right-click a result."),
             ]),
@@ -1737,14 +1759,14 @@ pub fn open(host: Host) {
     let x = screen.left + (screen.right - screen.left - width) / 2;
     let y = screen.top + (screen.bottom - screen.top - height) / 3;
     // A captioned window, so it has Windows' shadow, a taskbar button and minimizes; its
-    // whole inside is drawn by Limani, the caption included (`WM_NCCALCSIZE`).
+    // whole inside is drawn by Macbar, the caption included (`WM_NCCALCSIZE`).
     let style =
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_THICKFRAME;
     let Ok(hwnd) = (unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("LimaniSettings"),
-            w!("Limani Settings"),
+            w!("MacbarSettings"),
+            w!("Macbar Settings"),
             style,
             x,
             y,
@@ -1854,6 +1876,7 @@ impl Window {
                 | Feature::ClockSeconds
                 | Feature::Clock24Hour
                 | Feature::NowPlaying
+                | Feature::DynamicIsland
                 | Feature::MenuBarStats
                 | Feature::MenuBarDeviceBattery
                 | Feature::MenuBarLanguage
@@ -1867,7 +1890,7 @@ impl Window {
             Control::Feature(Feature::MenuBarTrayArrow) => {
                 bar && features.has(Feature::MenuBarTray)
             }
-            Control::ClockOptions => bar,
+            Control::ClockOptions | Control::ChooseIcons => bar,
             Control::Feature(feature) if STATUS_ITEMS.contains(&feature) => bar,
             Control::Feature(Feature::MenuBarBatteryPercent) => {
                 bar && features.has(Feature::MenuBarStatus) && features.has(Feature::MenuBarBattery)
@@ -2074,7 +2097,7 @@ impl Window {
                     let most = (CHOICE.0 - CHOICE_EXTRA) * s;
                     let used = render(value, &style, most as u32).map_or(0, |(_, w)| w);
                     target((used as f32 / s + CHOICE_EXTRA, CHOICE.1))
-                } else if row.control == Control::ClockOptions {
+                } else if matches!(row.control, Control::ClockOptions | Control::ChooseIcons) {
                     target(OPTIONS_BUTTON)
                 } else if row.control.is_button() {
                     target(BUTTON)
@@ -3206,11 +3229,11 @@ impl Window {
             },
         );
         self.draw_search(canvas);
-        // Limani and its version at the foot of the sidebar.
+        // Macbar and its version at the foot of the sidebar.
         let foot = self.height - 18.0 * s;
         write(
             canvas,
-            "Limani",
+            "Macbar",
             11.0 * s,
             false,
             (NAV_PAD + 8.0) * s,
@@ -3482,7 +3505,7 @@ impl Window {
                 None => p.row.left() + indent,
             };
             let mid = top + p.row.top() + ROW / 2.0 * s;
-            // Its words say what Limani keeps, so they stay readable with nothing to delete.
+            // Its words say what Macbar keeps, so they stay readable with nothing to delete.
             let words = if p.control == Control::DeleteHistory {
                 1.0
             } else {
@@ -3673,10 +3696,14 @@ impl Window {
                     false,
                     dim,
                 ),
-                Control::ClockOptions => self.draw_button(
+                Control::ClockOptions | Control::ChooseIcons => self.draw_button(
                     canvas,
                     target,
-                    "Clock Options…",
+                    if p.control == Control::ClockOptions {
+                        "Clock Options…"
+                    } else {
+                        "Choose Icons…"
+                    },
                     ink(if hot { 0.2 } else { 0.11 }),
                     false,
                     dim,
@@ -4932,6 +4959,7 @@ fn draw_sign(canvas: &mut Pixmap, sign: Sign, x: f32, y: f32, side: f32, opacity
         Sign::Network | Sign::Wifi => ((74, 163, 255), (10, 108, 240)),
         Sign::Battery | Sign::Charge => ((99, 214, 112), (36, 168, 62)),
         Sign::Playing => ((255, 105, 97), (222, 49, 49)),
+        Sign::Island => ((99, 99, 102), (58, 58, 60)),
         Sign::Stats => GREY,
         Sign::Tray => ((125, 122, 255), (75, 71, 214)),
         Sign::Focus => ((125, 122, 255), (75, 71, 214)),
@@ -5030,6 +5058,9 @@ fn draw_sign(canvas: &mut Pixmap, sign: Sign, x: f32, y: f32, side: f32, opacity
                 let px = 5.0 + 3.0 * i as f32;
                 fill(canvas, px, 12.0 - height / 2.0, 2.0, height, 1.0, white);
             }
+        }
+        Sign::Island => {
+            fill(canvas, 3.5, 8.5, 17.0, 7.0, 3.5, white);
         }
         Sign::Focus => crate::control::draw_moon(canvas, cx, cy, k * 1.05, white),
         Sign::Bluetooth => crate::control::draw_bluetooth(canvas, cx, cy, k * 0.95, white),
@@ -5448,7 +5479,7 @@ unsafe extern "system" fn settings_proc(
         _ => {}
     };
     match message {
-        // The whole window is Limani's to draw: no title bar or frame from Windows. Not
+        // The whole window is Macbar's to draw: no title bar or frame from Windows. Not
         // while minimized: it would have an inside of 160 by 28 pixels, and its picture,
         // as the genie and previews show it, would be that corner alone, blown up.
         WM_NCCALCSIZE if !unsafe { IsIconic(hwnd) }.as_bool() => {
@@ -5610,6 +5641,13 @@ unsafe extern "system" fn settings_proc(
                     choose_mark(hwnd, below);
                     None
                 }
+                Some((Control::ChooseIcons, below)) => {
+                    let open = WINDOW.with_borrow(|w| w.as_ref().map(|w| w.host.choose_icons));
+                    if let Some(open) = open {
+                        open(hwnd, below);
+                    }
+                    None
+                }
                 Some((Control::Uninstall, _)) => {
                     crate::setup::start_uninstall();
                     None
@@ -5650,7 +5688,7 @@ unsafe extern "system" fn settings_proc(
                     let yes = crate::alert::ask(crate::alert::Alert {
                         title: "Restore the default settings?".to_owned(),
                         message: Box::new(|_| {
-                            "Limani goes back to how it was when you first opened it. The apps in your Dock stay.".to_owned()
+                            "Macbar goes back to how it was when you first opened it. The apps in your Dock stay.".to_owned()
                         }),
                         confirm: "Restore",
                         cancel: Some("Cancel"),
@@ -5884,7 +5922,7 @@ unsafe extern "system" fn settings_proc(
             crate::win::trim_working_set();
             LRESULT(0)
         }
-        // The dock shows this window under Limani's icon, and a click there minimizes it
+        // The dock shows this window under Macbar's icon, and a click there minimizes it
         // while it's in front, so the dock needs to hear when it comes and goes.
         WM_ACTIVATE | WM_SIZE | WM_SHOWWINDOW => {
             // Resized, by an edge, snapped, maximized or full screen: lay the page out again.
@@ -5952,8 +5990,8 @@ fn slider(settings: &mut Settings, control: Control) -> (&mut f32, (f32, f32), f
     }
 }
 
-/// Limani's own icon, the size alerts draw their picture at.
-fn limani_icon() -> Option<Pixmap> {
+/// Macbar's own icon, the size alerts draw their picture at.
+fn macbar_icon() -> Option<Pixmap> {
     let side = (64.0 * unsafe { GetDpiForSystem() } as f32 / 96.0).round();
     crate::icons::own(side as u32)
 }
@@ -5968,7 +6006,7 @@ fn tell(title: &str, message: &'static str) {
         cancel: None,
         other: None,
         countdown: None,
-        icon: limani_icon(),
+        icon: macbar_icon(),
     });
 }
 
@@ -5994,7 +6032,7 @@ fn export_settings(hwnd: HWND) {
 /// Asks for a settings file and, once the person has agreed, gives the settings in it.
 fn import_settings(hwnd: HWND) -> Option<Settings> {
     let path = std::path::PathBuf::from(crate::picker::open_settings(hwnd)?);
-    // A file too big to be a settings file isn't read at all: a video would freeze Limani.
+    // A file too big to be a settings file isn't read at all: a video would freeze Macbar.
     let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MOST_SETTINGS_BYTES);
     let found = match small.then(|| crate::files::read(&path)) {
         Some(crate::files::Read::Text(text)) => Settings::from_file(&text),
@@ -6003,7 +6041,7 @@ fn import_settings(hwnd: HWND) -> Option<Settings> {
     let Some(settings) = found else {
         tell(
             "That isn't a settings file",
-            "It holds none of Limani's settings, or couldn't be read.",
+            "It holds none of Macbar's settings, or couldn't be read.",
         );
         return None;
     };
@@ -6017,7 +6055,7 @@ fn import_settings(hwnd: HWND) -> Option<Settings> {
         cancel: Some("Cancel"),
         other: None,
         countdown: None,
-        icon: limani_icon(),
+        icon: macbar_icon(),
     });
     yes.then_some(settings)
 }
@@ -6074,7 +6112,7 @@ fn choose<T: Copy + PartialEq>(
     })
 }
 
-/// The menu for the picture at the menu bar's far left: Limani's own, or one from a file.
+/// The menu for the picture at the menu bar's far left: Macbar's own, or one from a file.
 fn choose_mark(hwnd: HWND, below: POINT) {
     let key = crate::custom_icons::MENU_BAR_MARK;
     let custom = crate::custom_icons::has(key);
@@ -6105,7 +6143,7 @@ fn choose_mark(hwnd: HWND, below: POINT) {
     }
 }
 
-/// Limani's own icon, built into the exe, at the size of system metric `size`. Shared: Windows
+/// Macbar's own icon, built into the exe, at the size of system metric `size`. Shared: Windows
 /// keeps one copy, however often Settings opens.
 fn app_icon(
     size: windows::Win32::UI::WindowsAndMessaging::SYSTEM_METRICS_INDEX,
@@ -6114,7 +6152,7 @@ fn app_icon(
         GetSystemMetrics, HICON, IMAGE_ICON, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW,
     };
     let side = unsafe { GetSystemMetrics(size) };
-    // Id 1 in limani.rc.
+    // Id 1 in macbar.rc.
     let id = windows::core::PCWSTR(1 as *const u16);
     let Ok(instance) = (unsafe { GetModuleHandleW(None) }) else {
         return HICON::default();
@@ -6137,7 +6175,7 @@ fn register_class() {
     crate::win::register(WNDCLASSEXW {
         hIcon: app_icon(SM_CXICON),
         hIconSm: app_icon(SM_CXSMICON),
-        ..crate::win::class(w!("LimaniSettings"), settings_proc)
+        ..crate::win::class(w!("MacbarSettings"), settings_proc)
     });
 }
 
@@ -6157,6 +6195,7 @@ mod tests {
                 update: || {},
                 restart: || {},
                 mark: || {},
+                choose_icons: |_, _| {},
             },
             values: Values {
                 settings: Settings::default(),
@@ -6782,6 +6821,34 @@ mod tests {
     }
 
     #[test]
+    fn what_control_center_has_too_is_together_and_unticked() {
+        let w = window();
+        let cards = PAGES[MENU_BAR].cards;
+        let card = |title| cards.iter().find(|c| c.title == Some(title)).unwrap();
+        let has = |card: &Card, feature| {
+            let wanted = Control::Feature(feature);
+            card.rows.iter().any(|row| row.control == wanted)
+        };
+        let (bar, both) = (card("Menu Bar Controls"), card("Also in Control Center"));
+        assert!(both.note.is_some());
+        for feature in [
+            Feature::MenuBarVolume,
+            Feature::MenuBarSpotlight,
+            Feature::MenuBarLanguage,
+        ] {
+            assert!(has(both, feature) && !has(bar, feature));
+            assert!(!w.switched_on(Control::Feature(feature)));
+        }
+        for feature in [
+            Feature::MenuBarBattery,
+            Feature::WifiMenu,
+            Feature::ControlCenter,
+        ] {
+            assert!(has(bar, feature) && w.switched_on(Control::Feature(feature)));
+        }
+    }
+
+    #[test]
     fn clock_options_is_a_page_under_menu_bar() {
         let mut w = window();
         w.show_page(MENU_BAR);
@@ -6813,6 +6880,30 @@ mod tests {
         w.enter();
         assert_eq!(w.page, CLOCK);
         assert_eq!(w.found, Some(Control::Feature(Feature::ClockSeconds)));
+    }
+
+    #[test]
+    fn the_list_of_what_stays_in_the_bar_opens_under_its_button() {
+        let mut w = window();
+        w.show_page(MENU_BAR);
+        let rows = w.layout().rows.into_iter();
+        let target = (rows.filter(|p| p.control == Control::ChooseIcons))
+            .map(|p| p.target)
+            .next()
+            .unwrap();
+        w.scroll = target.top() - 60.0;
+        w.clamp_scroll();
+        let y = HEADER + (target.top() + target.bottom()) / 2.0 - w.scroll;
+        w.press(target.left() + 2.0, y);
+        let asked = w.choice_menu.take().unwrap();
+        assert_eq!(asked.0, Control::ChooseIcons);
+        assert_eq!(asked.1.x, target.right().round() as i32);
+        // Without a menu bar there's nothing to choose for.
+        w.values.settings.features.set(Feature::ShowMenuBar, false);
+        assert!(!w.enabled(Control::ChooseIcons));
+        // A search finds it.
+        let found = matches("tray").into_iter().map(|m| m.1).collect::<Vec<_>>();
+        assert!(found.contains(&"Icons that stay in the menu bar"));
     }
 
     #[test]

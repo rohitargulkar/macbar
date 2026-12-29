@@ -1,4 +1,4 @@
-//! Reading and writing Limani's own files in `%APPDATA%\Limani` without losing what they hold.
+//! Reading and writing Macbar's own files in `%APPDATA%\Macbar` without losing what they hold.
 //! A save goes to a copy beside the file and takes its place in one step, so a crash half way
 //! leaves the old file whole. A file that can't be read is not the same as a missing one: only
 //! a missing file may be started afresh.
@@ -102,7 +102,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("limani-files-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("macbar-files-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

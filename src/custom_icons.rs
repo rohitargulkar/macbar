@@ -1,5 +1,5 @@
 //! Icons the user picked for Dock apps in place of their own, as macOS lets you paste one over
-//! an app's icon. Each picture is copied into `%APPDATA%\Limani\icons`, so moving or deleting
+//! an app's icon. Each picture is copied into `%APPDATA%\Macbar\icons`, so moving or deleting
 //! the original changes nothing, and `icons.txt` there names the copy for each app key.
 
 use std::path::{Path, PathBuf};
@@ -13,11 +13,11 @@ use windows::core::HSTRING;
 pub const PICKABLE: &str = "*.png;*.ico;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.exe;*.dll";
 
 /// What the menu bar's own picture is kept under, beside the apps'.
-pub const MENU_BAR_MARK: &str = "limani:menu-bar-mark";
+pub const MENU_BAR_MARK: &str = "macbar:menu-bar-mark";
 
 fn dir() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Limani").join("icons"))
+    Some(PathBuf::from(appdata).join("Macbar").join("icons"))
 }
 
 fn list_path() -> Option<PathBuf> {
@@ -184,7 +184,7 @@ mod tests {
     fn only_a_file_with_a_picture_in_it_is_taken() {
         use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let folder = std::env::temp_dir().join(format!("limani-picture-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("macbar-picture-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let write = |name: &str, bytes: &[u8]| {
             let path = folder.join(name);
@@ -198,7 +198,7 @@ mod tests {
             ("good.png", png.as_slice()),
             (
                 "good.ico",
-                include_bytes!("../assets/limani.ico").as_slice(),
+                include_bytes!("../assets/macbar.ico").as_slice(),
             ),
         ] {
             assert!(has_picture(&write(name, bytes)), "{name}");

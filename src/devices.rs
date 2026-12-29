@@ -2,6 +2,7 @@
 //! devices, which are connected and how charged they are, and whether the screens show the
 //! same picture.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -166,6 +167,8 @@ const RELIST: Duration = Duration::from_secs(10);
 
 static SEEN: Mutex<Option<Seen>> = Mutex::new(None);
 static WORKER: OnceLock<Sender<Request>> = OnceLock::new();
+/// How many switches of Do Not Disturb the worker still has to carry out.
+static SWITCHING: AtomicU32 = AtomicU32::new(0);
 
 enum Request {
     /// What to read, and where to post which message if it changed; 0 to post none.
@@ -184,6 +187,7 @@ pub fn set_focus(on: bool) {
     let mut kept = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     let state = if on { State::On } else { State::Off };
     kept.get_or_insert_default().focus = Some(state);
+    SWITCHING.fetch_add(1, Ordering::Relaxed);
     drop(kept);
     let _ = worker().send(Request::Focus(on));
 }
@@ -212,6 +216,7 @@ fn worker() -> &'static Sender<Request> {
                     match request {
                         Request::Focus(on) => {
                             crate::focus::set(on);
+                            SWITCHING.fetch_sub(1, Ordering::Relaxed);
                         }
                         Request::Read(more, to, what) => {
                             wanted.bluetooth |= more.bluetooth;
@@ -246,6 +251,10 @@ fn worker() -> &'static Sender<Request> {
                 }
                 if wanted.focus {
                     found.focus = crate::focus::state();
+                }
+                // What was read before a switch that's still to be carried out says how it was.
+                if SWITCHING.load(Ordering::Relaxed) > 0 {
+                    found.focus = seen().focus;
                 }
                 if found != seen() {
                     *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);

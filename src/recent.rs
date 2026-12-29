@@ -1,6 +1,6 @@
 //! The system menu's Recent Items, as on macOS: the apps opened lately, newest first, and the
-//! documents Windows lists in its Recent folder. The apps are noted by Limani itself and kept
-//! in `%APPDATA%\Limani\recent-items.txt`; "Clear Menu" only hides what came before it, so
+//! documents Windows lists in its Recent folder. The apps are noted by Macbar itself and kept
+//! in `%APPDATA%\Macbar\recent-items.txt`; "Clear Menu" only hides what came before it, so
 //! File Explorer's own recent files stay as they are.
 
 use std::path::{Path, PathBuf};
@@ -68,7 +68,7 @@ impl Recent {
     }
 
     fn to_text(&self) -> String {
-        let mut text = String::from("# Limani's Recent Items: apps opened lately, newest first.\n");
+        let mut text = String::from("# Macbar's Recent Items: apps opened lately, newest first.\n");
         text += &format!("cleared {}\n", self.cleared);
         for app in &self.apps {
             text += &format!("app {}\n", app.to_line());
@@ -156,7 +156,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("limani-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("macbar-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

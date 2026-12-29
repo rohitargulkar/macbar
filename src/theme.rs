@@ -1,5 +1,5 @@
-//! Light or dark: how Limani's own Dock, menu bar and windows look. Followed from Windows'
-//! mode for the taskbar and Start (which Limani stands in for), or chosen in Settings.
+//! Light or dark: how Macbar's own Dock, menu bar and windows look. Followed from Windows'
+//! mode for the taskbar and Start (which Macbar stands in for), or chosen in Settings.
 //!
 //! Everything was first drawn dark, so most of it is white at some alpha over a dark glass:
 //! `ink` gives that white in dark and a near-black in light, and `pick` the rest.
@@ -17,7 +17,7 @@ use crate::settings::{Accent, Appearance};
 
 static DARK: AtomicBool = AtomicBool::new(true);
 
-/// Limani's own accent, macOS's blue: the default.
+/// Macbar's own accent, macOS's blue: the default.
 pub const BLUE: (u8, u8, u8) = (10, 132, 255);
 
 /// The accent chosen, as 0xRRGGBB.
@@ -31,16 +31,16 @@ const NONE: u32 = u32::MAX;
 /// How much of the wallpaper's hue a tinted background takes.
 const TINT_STRENGTH: f32 = 0.14;
 
-/// Whether Limani looks dark now.
+/// Whether Macbar looks dark now.
 pub fn dark() -> bool {
     LOOK.get().unwrap_or_else(own_dark)
 }
 
-/// The look Limani is set to.
+/// The look Macbar is set to.
 fn own_dark() -> bool {
     // Previews drawn by tests can be asked for in light.
     #[cfg(test)]
-    if std::env::var_os("LIMANI_LIGHT").is_some() {
+    if std::env::var_os("MACBAR_LIGHT").is_some() {
         return false;
     }
     DARK.load(Ordering::Relaxed)
@@ -51,7 +51,7 @@ thread_local! {
     static LOOK: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Draws with `draw` in the dark look or the light one, whatever Limani's is.
+/// Draws with `draw` in the dark look or the light one, whatever Macbar's is.
 pub fn in_look<R>(dark: bool, draw: impl FnOnce() -> R) -> R {
     let before = LOOK.replace(Some(dark));
     let drawn = draw();
@@ -120,7 +120,7 @@ fn unpack(colour: u32) -> (u8, u8, u8) {
     ((colour >> 16) as u8, (colour >> 8) as u8, colour as u8)
 }
 
-/// Windows' own accent colour, or Limani's blue if it can't be read.
+/// Windows' own accent colour, or Macbar's blue if it can't be read.
 fn windows_accent() -> (u8, u8, u8) {
     let mut abgr = 0u32;
     let mut size = size_of::<u32>() as u32;
@@ -156,7 +156,7 @@ struct Shades {
 }
 
 fn shades(colour: (u8, u8, u8)) -> Shades {
-    // Blue as macOS has it, the shades Limani was drawn with.
+    // Blue as macOS has it, the shades Macbar was drawn with.
     if colour == BLUE {
         return Shades {
             bright: BLUE,
@@ -219,7 +219,7 @@ fn readable_on_dark(mut colour: (u8, u8, u8)) -> (u8, u8, u8) {
 fn current() -> Shades {
     // Previews drawn by tests can be asked for in another accent.
     #[cfg(test)]
-    if let Some(colour) = std::env::var("LIMANI_ACCENT")
+    if let Some(colour) = std::env::var("MACBAR_ACCENT")
         .ok()
         .and_then(|key| Accent::from_key(&key))
         .and_then(Accent::colour)
@@ -295,7 +295,7 @@ pub fn windows_dark() -> bool {
     read.is_err() || light == 0
 }
 
-/// `dark` while Limani looks dark, otherwise `light`.
+/// `dark` while Macbar looks dark, otherwise `light`.
 pub fn pick<T>(dark: T, light: T) -> T {
     if self::dark() { dark } else { light }
 }
@@ -311,7 +311,7 @@ pub fn ink_rgb() -> (u8, u8, u8) {
     pick((255, 255, 255), (28, 28, 30))
 }
 
-/// `dark` while Limani looks dark, otherwise `light`, each red, green, blue and alpha.
+/// `dark` while Macbar looks dark, otherwise `light`, each red, green, blue and alpha.
 pub fn rgba(dark: [u8; 4], light: [u8; 4]) -> Color {
     let [r, g, b, a] = pick(dark, light);
     Color::from_rgba8(r, g, b, a)

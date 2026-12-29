@@ -1,4 +1,4 @@
-//! The desktop compositor, shared by everything Limani has it draw: the genie and the Dock's
+//! The desktop compositor, shared by everything Macbar has it draw: the genie and the Dock's
 //! glass. A thread can have only one dispatcher queue, so both use this one.
 
 use std::cell::OnceCell;

@@ -1,4 +1,4 @@
-//! Loads many apps' icons in a short-lived copy of Limani (`limani.exe --icons <size>`), so
+//! Loads many apps' icons in a short-lived copy of Macbar (`macbar.exe --icons <size>`), so
 //! the memory Windows' shell keeps for them is given back when it ends. Asked for an icon
 //! bigger than 48 pixels, the shell keeps a 256-pixel copy of each in a cache of the process
 //! that asked, for as long as that process lives: for every app in Apps, some 30 MB.
@@ -22,14 +22,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The most pixels across an answer can claim, so a broken one can't ask for gigabytes.
 const LARGEST: u32 = 1024;
 
-/// The icon size this copy of Limani was started to load, if it's a helper.
+/// The icon size this copy of Macbar was started to load, if it's a helper.
 pub fn requested() -> Option<u32> {
     let mut arguments = std::env::args().skip_while(|a| a != FLAG);
     arguments.next()?;
     arguments.next()?.parse().ok()
 }
 
-/// The helper's work: every shell name on standard input, its icon `size` pixels big.
+/// The helper's work: every shell name on standard input, its icon `size` pixels big, on a
+/// tile as the Dock has it.
 pub fn run(size: u32) {
     // Some icons come from shell extensions that only work in a single-threaded apartment.
     let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -41,7 +42,7 @@ pub fn run(size: u32) {
     for (i, name) in input.lines().enumerate() {
         let item: Option<IShellItem> =
             unsafe { SHCreateItemFromParsingName(&HSTRING::from(name), None).ok() };
-        let icon = item.and_then(|item| crate::icons::load(&item, size));
+        let icon = item.and_then(|item| crate::app_tile::or_plain(&item, size));
         let (w, h) = icon.as_ref().map_or((0, 0), |p| (p.width(), p.height()));
         let mut answer = Vec::with_capacity(12);
         for n in [i as u32, w, h] {

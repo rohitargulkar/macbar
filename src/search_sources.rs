@@ -2,7 +2,8 @@
 //! Start menu does, Store apps included, and the user's own folders.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::UI::Shell::{
@@ -232,8 +233,54 @@ fn resolve(reference: &str) -> Option<String> {
     Some(String::from_utf16_lossy(&buffer[..end])).filter(|t| !t.is_empty())
 }
 
-/// The folders searched for files: Desktop, Documents, Downloads, Pictures, Videos, Music.
+/// Folders Windows keeps in the user's folder that hold nothing to look for, and Rohit's backups,
+/// whose copies would show up beside the files in use.
+const NOT_SEARCHED: [&str; 7] = [
+    "AppData",
+    "Backups",
+    "Contacts",
+    "Favorites",
+    "Links",
+    "Saved Games",
+    "Searches",
+];
+
+/// The folders searched for files: Desktop, Documents, Downloads, Pictures, Videos, Music, then
+/// the user's own folders beside them.
 pub fn user_folders() -> Vec<PathBuf> {
+    let mut folders = known_folders();
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        folders.extend(own_folders(Path::new(&home), &folders));
+    }
+    folders
+}
+
+/// The folders right in `home` that the user made or a program put there in plain sight, less
+/// `known` ones and links to others.
+fn own_folders(home: &Path, known: &[PathBuf]) -> Vec<PathBuf> {
+    const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
+    let Ok(read) = std::fs::read_dir(home) else {
+        return Vec::new();
+    };
+    let mut own: Vec<PathBuf> = read
+        .flatten()
+        .filter(|item| {
+            let name = item.file_name().to_string_lossy().into_owned();
+            !name.starts_with('.')
+                && !NOT_SEARCHED.iter().any(|n| name.eq_ignore_ascii_case(n))
+                && item.file_type().is_ok_and(|kind| kind.is_dir())
+                && item
+                    .metadata()
+                    .is_ok_and(|about| about.file_attributes() & HIDDEN_OR_SYSTEM == 0)
+        })
+        .map(|item| item.path())
+        .filter(|path| !known.contains(path))
+        .collect();
+    own.sort();
+    own
+}
+
+fn known_folders() -> Vec<PathBuf> {
     let ids: [&GUID; 6] = [
         &FOLDERID_Desktop,
         &FOLDERID_Documents,
@@ -255,6 +302,26 @@ pub fn user_folders() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_folders_are_searched_but_not_hidden_or_known_ones() {
+        let home = std::env::temp_dir().join(format!("macbar-home-{}", std::process::id()));
+        for name in [
+            "From Mac",
+            "Projects",
+            "Documents",
+            "AppData",
+            "Backups",
+            "Links",
+            ".git",
+        ] {
+            std::fs::create_dir_all(home.join(name)).unwrap();
+        }
+        std::fs::write(home.join("a file.txt"), "").unwrap();
+        let found = own_folders(&home, &[home.join("Documents")]);
+        let _ = std::fs::remove_dir_all(&home);
+        assert_eq!(found, [home.join("From Mac"), home.join("Projects")]);
+    }
 
     #[test]
     fn uninstallers_and_readmes_are_not_apps() {

@@ -1,6 +1,6 @@
-//! Updates, from Limani Settings: the button asks GitHub for the latest release and, if it's
+//! Updates, from Macbar Settings: the button asks GitHub for the latest release and, if it's
 //! newer and the user agrees, downloads its setup file, checks it's the file GitHub lists and
-//! has it install itself. This is all Limani ever does online, and only when the button is
+//! has it install itself. This is all Macbar ever does online, and only when the button is
 //! clicked.
 
 use std::ffi::c_void;
@@ -28,8 +28,11 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const LATEST: &str = "https://api.github.com/repos/ckagias/limani/releases/latest";
 /// What a download is called, in a new folder of the user's temporary files. The setup file
 /// deletes a folder whose name starts this way once it's done.
-pub const FOLDER: &str = "limani-update-";
-/// Nothing Limani downloads comes close to this.
+pub const FOLDER: &str = "macbar-update-";
+/// This copy is Rohit's own build: Macbar's releases would put the original in its place, so
+/// the button only says so and nothing here goes online.
+const OWN_BUILD: bool = true;
+/// Nothing Macbar downloads comes close to this.
 const MOST_BYTES: usize = 64 << 20;
 
 /// A version, in an order where 0.9.10 comes after 0.9.9.
@@ -66,7 +69,7 @@ struct Release {
 
 impl Release {
     fn setup_name(&self) -> String {
-        format!("limani-{}-setup.exe", self.version)
+        format!("macbar-{}-setup.exe", self.version)
     }
 
     fn page(&self) -> String {
@@ -96,9 +99,11 @@ pub fn busy() -> bool {
 /// What Settings says under the button once a check found nothing newer, in place of an alert
 /// to click away.
 pub fn note() -> Option<&'static str> {
-    UP_TO_DATE
-        .load(Ordering::Relaxed)
-        .then_some("You have the latest version.")
+    UP_TO_DATE.load(Ordering::Relaxed).then_some(if OWN_BUILD {
+        "Your own version of Limani by ckagias. It doesn't update itself."
+    } else {
+        "You have the latest version."
+    })
 }
 
 /// Lets go of what a check found, when Settings closes, so a reopened window doesn't say it
@@ -126,10 +131,13 @@ pub fn check(notify: HWND, message: u32) {
     }
     UP_TO_DATE.store(false, Ordering::Relaxed);
     in_background(&CHECKING, notify, message, || {
+        if OWN_BUILD {
+            return Some(Outcome::Latest);
+        }
         Some(match latest() {
             Ok(release) if release.version > Version::own() => Outcome::Newer(release),
             Ok(_) => Outcome::Latest,
-            Err(error) => Outcome::Failed("Limani couldn't check for updates.", error),
+            Err(error) => Outcome::Failed("Macbar couldn't check for updates.", error),
         })
     });
 }
@@ -204,7 +212,7 @@ pub fn show_result(notify: HWND, message: u32) {
         }
         Some(Outcome::Latest) => tell(
             "You have the latest version.",
-            &format!("Limani {}", Version::own()),
+            &format!("Macbar {}", Version::own()),
         ),
         Some(Outcome::Failed(title, error)) => tell(title, &error),
         Some(Outcome::Newer(release)) => match offer(&release) {
@@ -212,7 +220,7 @@ pub fn show_result(notify: HWND, message: u32) {
             Answer::Confirm if crate::setup::runs_installed() => {
                 in_background(&DOWNLOADING, notify, message, move || {
                     let error = download(&release).and_then(start).err()?;
-                    Some(Outcome::Failed("Limani couldn't be updated.", error))
+                    Some(Outcome::Failed("Macbar couldn't be updated.", error))
                 });
             }
             Answer::Confirm | Answer::Other => crate::shell::open_path(release.page()),
@@ -224,12 +232,12 @@ fn offer(release: &Release) -> Answer {
     let installed = crate::setup::runs_installed();
     let own = Version::own();
     let message = if installed {
-        format!("You have {own}. Limani closes for a moment to update.")
+        format!("You have {own}. Macbar closes for a moment to update.")
     } else {
         format!("You have {own}. This copy wasn't installed, so it can't update itself.")
     };
     crate::alert::choose(Alert {
-        title: format!("Limani {} is available.", release.version),
+        title: format!("Macbar {} is available.", release.version),
         message: Box::new(move |_| message.clone()),
         confirm: if installed { "Update" } else { "Download" },
         cancel: Some("Not Now"),
@@ -303,7 +311,7 @@ fn download(release: &Release) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-/// Runs the downloaded setup file, which closes this Limani.
+/// Runs the downloaded setup file, which closes this Macbar.
 fn start(setup: PathBuf) -> Result<(), String> {
     Command::new(&setup)
         .arg("--update")
@@ -371,7 +379,7 @@ fn request(url: &str) -> windows::core::Result<(u32, Vec<u8>)> {
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     unsafe {
         let session = Handle::new(WinHttpOpen(
-            w!("Limani"),
+            w!("Macbar"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
@@ -457,11 +465,11 @@ mod tests {
         let json = |name: &str| {
             format!(
                 r#"{{"tag_name":"v0.9.6","assets":[
-                    {{"name":"limani-0.9.6.zip","digest":"sha256:00"}},
+                    {{"name":"macbar-0.9.6.zip","digest":"sha256:00"}},
                     {{"name":"{name}","digest":"sha256:AB12"}}]}}"#
             )
         };
-        let release = read_release(&json("limani-0.9.6-setup.exe")).unwrap();
+        let release = read_release(&json("macbar-0.9.6-setup.exe")).unwrap();
         assert_eq!(release.version, Version([0, 9, 6]));
         assert_eq!(release.sha256, "ab12");
         assert_eq!(read_release(&json("other.exe")), None);

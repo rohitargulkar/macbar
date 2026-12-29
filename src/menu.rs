@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-use tiny_skia::{Color, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{Color, IntRect, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -25,6 +25,23 @@ use crate::render::Canvas;
 use crate::render::rounded_rect;
 use crate::surface::Surface;
 use crate::text;
+
+/// Sizes at 100% scaling, as macOS's menus have them. The panel's corners:
+const RADIUS: f32 = 13.0;
+/// The room between the panel's edge and its rows.
+const PAD: f32 = 5.0;
+/// The marked row's corners, which turn round the same points as the panel's.
+const MARK_RADIUS: f32 = RADIUS - PAD;
+const ROW: f32 = 24.0;
+/// A device's or network's row, with room for its disc.
+const BADGE_ROW: f32 = 30.0;
+const SEPARATOR: f32 = 11.0;
+/// From a row's edge to the words of titles and headings, and to the ends of separators.
+const INDENT: f32 = 8.0;
+/// The arrow at an end of a menu that's taller than its room, in place of the rows past it.
+const ARROW: f32 = 18.0;
+/// How far the wheel turns to scroll such a menu by a row: a notch, 120, is three.
+const WHEEL_ROW: i32 = 40;
 
 #[derive(Default)]
 pub struct Menu {
@@ -65,10 +82,14 @@ pub struct Item {
     id: usize,
     text: String,
     enabled: bool,
-    checked: bool,
+    checked: Cell<bool>,
+    /// Told the new state as the check mark flips; the menu then stays open.
+    change: Option<Box<dyn Fn(bool)>>,
     icon: Option<Icon>,
     /// A picture in the icon's place, such as a file's own icon, [`icon_size`] pixels square.
     picture: Option<Pixmap>,
+    /// The picture is a white shape, drawn in the colour of the words.
+    shape: bool,
     submenu: Option<Menu>,
     /// The icon sits in a disc, in the accent when checked, in place of a check mark.
     badge: bool,
@@ -88,8 +109,8 @@ pub enum Icon {
     Gear,
     /// A shopping bag, for Microsoft Store.
     Store,
-    /// Limani's mark, an anchor.
-    Limani,
+    /// Macbar's mark, an anchor.
+    Macbar,
     /// A pulse line, for Task Manager.
     Activity,
     Moon,
@@ -113,6 +134,8 @@ pub enum Icon {
     Trophy,
     /// The Wi-Fi mark with this many of its three bars lit.
     Wifi(usize),
+    /// Two switches, for choosing the menu bar's items.
+    Switches,
 }
 
 impl Item {
@@ -156,14 +179,43 @@ impl Item {
         self
     }
 
+    /// Draws `picture` as `picture` does, all of it in the colour of the words beside it.
+    pub fn shape(&mut self, picture: &Pixmap) -> &mut Self {
+        self.shape = true;
+        self.picture(crate::render::tinted(picture, (255, 255, 255)))
+    }
+
     pub fn checked(&mut self, checked: bool) -> &mut Self {
-        self.checked = checked;
+        self.checked.set(checked);
+        self
+    }
+
+    /// Clicking the item flips its check mark where it is and tells `change`, and the menu
+    /// stays open for the next one.
+    pub fn stays_open(&mut self, change: impl Fn(bool) + 'static) -> &mut Self {
+        self.change = Some(Box::new(change));
         self
     }
 
     pub fn enabled(&mut self, enabled: bool) -> &mut Self {
         self.enabled = enabled;
         self
+    }
+
+    /// Where its picture starts, from the row's left: past the check mark, if it can have both.
+    fn picture_at(&self) -> f32 {
+        if self.change.is_some() { 24.0 } else { 4.0 }
+    }
+
+    /// Where its words start.
+    fn words_at(&self) -> f32 {
+        if self.badge {
+            36.0
+        } else if self.change.is_some() && self.picture.is_some() {
+            46.0
+        } else {
+            24.0
+        }
     }
 }
 
@@ -239,9 +291,11 @@ impl Menu {
             id,
             text: text.into(),
             enabled: true,
-            checked: false,
+            checked: Cell::new(false),
+            change: None,
             icon: None,
             picture: None,
+            shape: false,
             submenu: None,
             badge: false,
             info: false,
@@ -263,9 +317,11 @@ impl Menu {
             id: 0,
             text: text.into(),
             enabled: !menu.is_empty(),
-            checked: false,
+            checked: Cell::new(false),
+            change: None,
             icon: None,
             picture: None,
+            shape: false,
             submenu: Some(menu),
             badge: false,
             info: false,
@@ -297,6 +353,20 @@ impl Menu {
             _ => false,
         };
         lands && !self.hidden(row)
+    }
+
+    /// Flips the check mark of `row` if it's one that leaves the menu open. It's drawn, with
+    /// `draw`, before the change is told, which may take a moment.
+    fn flip(&self, row: usize, draw: impl FnOnce()) -> bool {
+        let item = self.item(row).filter(|item| item.enabled);
+        let Some((item, change)) = item.and_then(|i| Some((i, i.change.as_ref()?))) else {
+            return false;
+        };
+        let checked = !item.checked.get();
+        item.checked.set(checked);
+        draw();
+        change(checked);
+        true
     }
 
     /// The next row the keys move to from `from`, going `down` or up, wrapping around.
@@ -362,6 +432,7 @@ pub fn show(owner: HWND, menu: &Menu, anchor: Anchor) -> usize {
         levels: vec![first],
         scale,
         dragging: None,
+        turned: 0,
     };
     menus.levels[0].place_at(&anchor);
 
@@ -389,6 +460,8 @@ struct Menus<'a> {
     scale: f32,
     /// The menu and row of the slider being dragged.
     dragging: Option<(usize, usize)>,
+    /// How far the wheel has turned past the last row it scrolled.
+    turned: i32,
 }
 
 impl Menus<'_> {
@@ -434,7 +507,13 @@ impl Menus<'_> {
                         return id;
                     }
                 }
-                WM_MOUSEWHEEL | WM_MOUSEHWHEEL | WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR => {}
+                WM_MOUSEWHEEL => {
+                    self.turned += i32::from((msg.wParam.0 >> 16) as i16);
+                    let rows = self.turned / WHEEL_ROW;
+                    self.turned -= rows * WHEEL_ROW;
+                    self.scroll(pt, -rows);
+                }
+                WM_MOUSEHWHEEL | WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR => {}
                 WM_KEYDOWN | WM_SYSKEYDOWN => match self.key(msg.wParam.0 as u16) {
                     Key::Stay => {}
                     Key::Close => return 0,
@@ -444,6 +523,10 @@ impl Menus<'_> {
                     let lost = unsafe { GetCapture() != watcher || GetForegroundWindow() != front };
                     if lost {
                         return 0;
+                    }
+                    // Resting on the arrow of a menu taller than its room scrolls it.
+                    if let Some((level, None)) = self.hit(pt) {
+                        self.scroll(pt, self.levels[level].arrow_at(pt));
                     }
                 }
                 _ => unsafe {
@@ -498,7 +581,24 @@ impl Menus<'_> {
         }
     }
 
-    /// Picks `row` of menu `level`: returns its id, or opens its submenu and returns None.
+    /// Scrolls the menu under `pt` by `rows`, up when below 0, if it's taller than its room.
+    fn scroll(&mut self, pt: POINT, rows: i32) {
+        let Some((level, _)) = self.hit(pt).filter(|_| self.dragging.is_none()) else {
+            return;
+        };
+        if self.levels[level].scroll(rows) {
+            // A submenu would be left beside another row.
+            self.close_after(level);
+            let menu = &mut self.levels[level];
+            // Another row is under the pointer now.
+            let row = menu.hit(pt).flatten();
+            menu.hovered = row.filter(|&row| menu.menu.selectable(row));
+            menu.draw();
+        }
+    }
+
+    /// Picks `row` of menu `level`: returns its id, or opens its submenu or flips its check
+    /// mark, and returns None.
     fn choose(&mut self, level: usize, row: usize) -> Option<usize> {
         let item = self.levels[level].menu.item(row)?;
         if !item.enabled {
@@ -512,6 +612,13 @@ impl Menus<'_> {
             }
             return None;
         }
+        let open = &self.levels[level];
+        if open.menu.flip(row, || open.draw()) {
+            // The Dock comes to the front when a setting changes.
+            crate::win::raise(open.hwnd, SWP_NOACTIVATE);
+            open.glass.borrow().restack(open.hwnd);
+            return None;
+        }
         Some(item.id)
     }
 
@@ -522,7 +629,7 @@ impl Menus<'_> {
         match key {
             k if k == VK_DOWN.0 || k == VK_UP.0 => {
                 let next = menu.next_selectable(hovered, k == VK_DOWN.0);
-                self.levels[deepest].set_hovered(next);
+                self.levels[deepest].go_to(next);
             }
             k if k == VK_RIGHT.0 => {
                 if let Some(row) = hovered {
@@ -583,7 +690,7 @@ impl Menus<'_> {
         };
         // Beside the parent, its first item level with the one it opened from; on the other
         // side if there's no room.
-        let row_top = parent.panel.top + parent.rows[row].0;
+        let row_top = parent.panel.top + parent.place_of(row).map_or(0, |(top, _)| top);
         let screen = crate::shell::screen_at(POINT {
             x: parent.panel.right,
             y: row_top,
@@ -596,6 +703,7 @@ impl Menus<'_> {
             left = parent.panel.left - gap - width;
         }
         let top = row_top - sub.pad();
+        sub.fit(screen.bottom - screen.top - 2 * sub.px(8.0));
         sub.place(left, top, &screen);
         self.levels.push(sub);
     }
@@ -612,8 +720,13 @@ struct Level<'a> {
     menu: &'a Menu,
     hwnd: HWND,
     scale: f32,
-    /// Each row's top and height within the panel; no height while folded away.
+    /// Each row's top and height within the panel, before any scrolling; no height while
+    /// folded away.
     rows: Vec<(i32, i32)>,
+    /// The first row in view, in a menu taller than its room.
+    first: usize,
+    /// How tall the panel may be.
+    most: i32,
     /// Each row's height when it shows.
     heights: Vec<i32>,
     /// Each item's text, rendered.
@@ -646,7 +759,7 @@ impl<'a> Level<'a> {
         let mut texts = Vec::new();
         let mut shortcuts = std::collections::HashMap::new();
         let mut widest = 0;
-        let mut y = px(5.0);
+        let mut y = px(PAD);
         for entry in &menu.entries {
             match entry {
                 Entry::Item(item) => {
@@ -655,9 +768,9 @@ impl<'a> Level<'a> {
                     let rendered = text::render(&item.text, &style, px(room) as u32);
                     // A disc takes more room than a check mark, across and down.
                     let (indent, h) = if item.badge {
-                        (px(10.0), px(30.0))
+                        (px(10.0), px(BADGE_ROW))
                     } else {
-                        (0, px(22.0))
+                        (px(item.words_at() - 24.0), px(ROW))
                     };
                     let mut indent = indent + if item.lock { px(20.0) } else { 0 };
                     if let Some(keys) = &item.shortcut
@@ -668,7 +781,7 @@ impl<'a> Level<'a> {
                     }
                     widest =
                         widest.max(indent + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
-                    texts.push(rendered.map(|(pixmap, _)| pixmap));
+                    texts.push(rendered.and_then(words));
                     heights.push(h);
                     y += h;
                 }
@@ -684,7 +797,7 @@ impl<'a> Level<'a> {
                         .map_or(0, |(_, used)| px(24.0) + used as i32);
                     widest =
                         widest.max(aside + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
-                    texts.push(rendered.map(|(pixmap, _)| pixmap));
+                    texts.push(rendered.and_then(words));
                     heights.push(px(24.0));
                     y += px(24.0);
                 }
@@ -696,7 +809,7 @@ impl<'a> Level<'a> {
                     let rendered = text::render(title, &bold, px(420.0) as u32);
                     widest = widest
                         .max(px(60.0) + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
-                    texts.push(rendered.map(|(pixmap, _)| pixmap));
+                    texts.push(rendered.and_then(words));
                     heights.push(px(28.0));
                     y += px(28.0);
                 }
@@ -707,15 +820,15 @@ impl<'a> Level<'a> {
                 }
                 Entry::Separator => {
                     texts.push(None);
-                    heights.push(px(9.0));
-                    y += px(9.0);
+                    heights.push(px(SEPARATOR));
+                    y += px(SEPARATOR);
                 }
                 Entry::Heading(title) => {
                     let rendered = text::render(title, &heading_style(scale), px(420.0) as u32);
                     widest = widest.max(rendered.as_ref().map_or(0, |(_, used)| *used as i32));
-                    texts.push(rendered.map(|(pixmap, _)| pixmap));
+                    texts.push(rendered.and_then(words));
                     // A little air above it, as it starts a new part of the menu.
-                    let h = if y > px(5.0) { px(24.0) } else { px(20.0) };
+                    let h = if y > px(PAD) { px(24.0) } else { px(20.0) };
                     heights.push(h);
                     y += h;
                 }
@@ -723,9 +836,9 @@ impl<'a> Level<'a> {
                     let rendered = text::render(title, &heading_style(scale), px(420.0) as u32);
                     widest = widest
                         .max(px(14.0) + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
-                    texts.push(rendered.map(|(pixmap, _)| pixmap));
-                    heights.push(px(22.0));
-                    y += px(22.0);
+                    texts.push(rendered.and_then(words));
+                    heights.push(px(ROW));
+                    y += px(ROW);
                 }
             }
         }
@@ -734,7 +847,7 @@ impl<'a> Level<'a> {
             .iter()
             .any(|e| matches!(e, Entry::Item(i) if i.submenu.is_some()));
         let width =
-            (px(5.0) * 2 + px(24.0) + widest + px(16.0) + if has_submenu { px(14.0) } else { 0 })
+            (px(PAD) * 2 + px(24.0) + widest + px(16.0) + if has_submenu { px(14.0) } else { 0 })
                 .max(px(150.0));
         let slides = menu.entries.iter().any(|e| matches!(e, Entry::Slider(_)));
         let width = if slides { width.max(px(260.0)) } else { width };
@@ -745,20 +858,20 @@ impl<'a> Level<'a> {
         } else {
             width
         };
-        let (rows, height) = lay_out(menu, &heights, px(5.0));
+        let (rows, height) = lay_out(menu, &heights, px(PAD));
         let hwnd = crate::win::popup(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            w!("LimaniMenu"),
-            w!("Limani"),
+            w!("MacbarMenu"),
+            w!("Macbar"),
         )
         .ok()?;
-        let margin = px(16.0);
-        let surface = Surface::new((width + 2 * margin) as u32, (height + 2 * margin) as u32);
         Some(Self {
             menu,
             hwnd,
             scale,
             rows,
+            first: 0,
+            most: height,
             heights,
             texts,
             shortcuts,
@@ -767,7 +880,7 @@ impl<'a> Level<'a> {
             home: 0,
             hovered: None,
             from,
-            surface,
+            surface: None,
             glass: std::cell::RefCell::new(crate::glass::Glass::new(crate::glass::PANEL)),
             behind: None,
         })
@@ -778,7 +891,7 @@ impl<'a> Level<'a> {
     }
 
     fn pad(&self) -> i32 {
-        self.px(5.0)
+        self.px(PAD)
     }
 
     fn margin(&self) -> i32 {
@@ -789,7 +902,69 @@ impl<'a> Level<'a> {
         self.size.0
     }
 
+    /// Keeps the panel to `most` pixels tall, the rows past that to be scrolled to, and makes
+    /// the bitmap it's shown with.
+    fn fit(&mut self, most: i32) {
+        self.most = most;
+        self.size.1 = self.size.1.min(most);
+        let margin = 2 * self.margin();
+        self.surface = Surface::new((self.size.0 + margin) as u32, (self.size.1 + margin) as u32);
+    }
+
+    /// What shows of the rows.
+    fn view(&self) -> View {
+        view(
+            &self.rows,
+            self.first,
+            self.size.1,
+            self.pad(),
+            self.px(ARROW),
+        )
+    }
+
+    /// Where `row` is in the panel, its top and height; None while it's folded or scrolled away.
+    fn place_of(&self, row: usize) -> Option<(i32, i32)> {
+        self.view().place(self.rows[row])
+    }
+
+    /// Which way the arrow at screen point `pt` scrolls: -1 for up, 1 for down, 0 for none.
+    fn arrow_at(&self, pt: POINT) -> i32 {
+        let (y, view) = (pt.y - self.panel.top, self.view());
+        i32::from(y >= view.bottom) - i32::from(y < view.top)
+    }
+
+    /// Scrolls by `rows`, up when below 0, without drawing. Returns whether there was more
+    /// that way.
+    fn scroll(&mut self, rows: i32) -> bool {
+        let last = last_first(&self.rows, self.size.1, self.pad(), self.px(ARROW));
+        let before = self.first.min(last);
+        self.first = before.saturating_add_signed(rows as isize).min(last);
+        self.first != before
+    }
+
+    /// Marks `row`, which the keys moved to, scrolling to where it's in view.
+    fn go_to(&mut self, row: Option<usize>) {
+        let before = self.view();
+        if let Some(row) = row
+            && self.place_of(row).is_none()
+        {
+            if self.rows[row].0 - before.offset < before.top {
+                // With the heading over it when it's the first there is.
+                let first = self.menu.next_selectable(None, true) == Some(row);
+                self.first = if first { 0 } else { row };
+            } else {
+                while self.place_of(row).is_none() && self.scroll(1) {}
+            }
+        }
+        if self.hovered != row || self.view() != before {
+            self.hovered = row;
+            self.draw();
+        }
+    }
+
     fn place_at(&mut self, anchor: &Anchor) {
+        let screen = crate::shell::screen_at(anchor.point).monitor;
+        self.fit(room(anchor, &screen, self.px(8.0)));
         let (width, height) = self.size;
         let left = match anchor.align {
             Align::Left => anchor.point.x,
@@ -800,7 +975,6 @@ impl<'a> Level<'a> {
             Edge::Top => anchor.point.y,
             Edge::Bottom => anchor.point.y - height,
         };
-        let screen = crate::shell::screen_at(anchor.point).monitor;
         self.place(left, top, &screen);
     }
 
@@ -824,7 +998,7 @@ impl<'a> Level<'a> {
             self.glass.borrow_mut().set_flat(flat);
             // With room for whatever unfolds, as it can't be looked behind once the menu is
             // there.
-            let full = self.heights.iter().sum::<i32>() + 2 * self.pad();
+            let full = (self.heights.iter().sum::<i32>() + 2 * self.pad()).min(self.most);
             let highest = risen(top, full, screen);
             let area = crate::lens::widened(RECT {
                 top: highest,
@@ -861,6 +1035,7 @@ impl<'a> Level<'a> {
         };
         fold.on.set(!fold.on.get());
         let (rows, height) = lay_out(self.menu, &self.heights, self.pad());
+        let height = height.min(self.most);
         let margin = 2 * self.margin();
         let Some(surface) = Surface::new((self.size.0 + margin) as u32, (height + margin) as u32)
         else {
@@ -942,11 +1117,11 @@ impl<'a> Level<'a> {
             return None;
         }
         let y = pt.y - p.top;
-        Some(
-            self.rows
-                .iter()
-                .position(|&(top, h)| y >= top && y < top + h),
-        )
+        let view = self.view();
+        Some(self.rows.iter().position(|&row| {
+            view.place(row)
+                .is_some_and(|(top, h)| y >= top && y < top + h)
+        }))
     }
 
     fn set_hovered(&mut self, row: Option<usize>) {
@@ -973,7 +1148,7 @@ impl<'a> Level<'a> {
             top: margin as f32,
             width: self.size.0 as f32,
             height: self.size.1 as f32,
-            radius: 10.0 * s,
+            radius: RADIUS * s,
         };
         if let Some(behind) = &self.behind {
             let style = crate::lens::MENU;
@@ -1007,7 +1182,7 @@ impl<'a> Level<'a> {
                 m,
                 width,
                 height,
-                10.0 * s,
+                RADIUS * s,
                 crate::render::Shadow {
                     steps: 8,
                     spread: 1.5 * s,
@@ -1016,7 +1191,7 @@ impl<'a> Level<'a> {
                 },
             );
         }
-        let panel = rounded_rect(m + 0.5, m + 0.5, width - 1.0, height - 1.0, 10.0 * s)?;
+        let panel = rounded_rect(m + 0.5, m + 0.5, width - 1.0, height - 1.0, RADIUS * s)?;
         if glass {
             paint.set_color(Color::from_rgba8(0, 0, 0, 1));
             canvas.fill_shape(&panel, &paint);
@@ -1044,20 +1219,36 @@ impl<'a> Level<'a> {
             };
             canvas.stroke_shape(&path, &paint, &stroke);
         };
+        // Headings are small: on light glass, half as dark as the rest would be hard to read.
+        let grey = crate::theme::pick(0.5, 0.7);
+        let view = self.view();
+        // The arrows, where there are more rows than there's room for.
+        let more = [
+            (view.top > 0, view.top as f32 / 2.0, 1.0),
+            (
+                view.bottom < self.size.1,
+                height - (height - view.bottom as f32) / 2.0,
+                -1.0,
+            ),
+        ];
+        for (_, y, up) in more.into_iter().filter(|(shows, ..)| *shows) {
+            let (x, y, up) = (m + width / 2.0, m + y, up * 2.0 * s);
+            let chevron = [(x - 5.0 * s, y + up), (x, y - up), (x + 5.0 * s, y + up)];
+            line(&mut canvas, &chevron, 1.6 * s, crate::theme::ink(150));
+        }
         for (row, entry) in self.menu.entries.iter().enumerate() {
-            let (top, h) = self.rows[row];
+            let Some((top, h)) = view.place(self.rows[row]) else {
+                continue;
+            };
             let top = m + top as f32;
             let h = h as f32;
             let mid = top + h / 2.0;
-            if self.menu.hidden(row) {
-                continue;
-            }
             match entry {
                 Entry::Separator => {
                     if let Some(rule) = tiny_skia::Rect::from_xywh(
-                        m + pad + 5.0 * s,
+                        m + pad + INDENT * s,
                         (mid - 0.5).round(),
-                        width - 2.0 * pad - 10.0 * s,
+                        width - 2.0 * (pad + INDENT * s),
                         1.0,
                     ) {
                         paint.set_color(crate::theme::ink(40));
@@ -1070,9 +1261,9 @@ impl<'a> Level<'a> {
                         crate::render::blit_text(
                             &mut canvas,
                             glyphs,
-                            m + pad + 8.0 * s,
+                            m + pad + INDENT * s,
                             top + h - 4.0 * s - glyphs.height() as f32,
-                            0.5,
+                            grey,
                         );
                     }
                 }
@@ -1080,7 +1271,7 @@ impl<'a> Level<'a> {
                     let lit = self.hovered == Some(row);
                     if lit
                         && let Some(shape) =
-                            rounded_rect(m + pad, top, width - 2.0 * pad, h, 5.0 * s)
+                            rounded_rect(m + pad, top, width - 2.0 * pad, h, MARK_RADIUS * s)
                     {
                         paint.set_color(crate::theme::accent_row(255));
                         canvas.fill_shape(&shape, &paint);
@@ -1089,9 +1280,9 @@ impl<'a> Level<'a> {
                         crate::render::blit_text_on(
                             &mut canvas,
                             glyphs,
-                            (m + pad + 8.0 * s).floor(),
+                            (m + pad + INDENT * s).floor(),
                             (mid - glyphs.height() as f32 / 2.0).round(),
-                            if lit { 1.0 } else { 0.5 },
+                            if lit { 1.0 } else { grey },
                             lit,
                         );
                     }
@@ -1125,7 +1316,7 @@ impl<'a> Level<'a> {
                         crate::render::blit_text(
                             &mut canvas,
                             &glyphs,
-                            (m + width - pad - 8.0 * s - used as f32).floor(),
+                            (m + width - pad - INDENT * s - used as f32).floor(),
                             (mid - glyphs.height() as f32 / 2.0).round(),
                             0.5,
                         );
@@ -1134,7 +1325,7 @@ impl<'a> Level<'a> {
                         crate::render::blit_text(
                             &mut canvas,
                             glyphs,
-                            m + pad + 8.0 * s,
+                            m + pad + INDENT * s,
                             (mid - glyphs.height() as f32 / 2.0).round(),
                             1.0,
                         );
@@ -1145,7 +1336,7 @@ impl<'a> Level<'a> {
                         crate::render::blit_text(
                             &mut canvas,
                             glyphs,
-                            m + pad + 8.0 * s,
+                            m + pad + INDENT * s,
                             (mid - glyphs.height() as f32 / 2.0).round(),
                             1.0,
                         );
@@ -1209,7 +1400,7 @@ impl<'a> Level<'a> {
                     let lit = self.hovered == Some(row) && item.enabled;
                     if lit {
                         if let Some(shape) =
-                            rounded_rect(m + pad, top, width - 2.0 * pad, h, 5.0 * s)
+                            rounded_rect(m + pad, top, width - 2.0 * pad, h, MARK_RADIUS * s)
                         {
                             paint.set_color(crate::theme::accent_row(255));
                             canvas.fill_shape(&shape, &paint);
@@ -1224,7 +1415,7 @@ impl<'a> Level<'a> {
                         crate::theme::ink(255)
                     };
                     if item.badge {
-                        let disc = if item.checked {
+                        let disc = if item.checked.get() {
                             crate::theme::accent_row(255)
                         } else {
                             crate::theme::ink(if lit { 70 } else { 36 })
@@ -1241,10 +1432,10 @@ impl<'a> Level<'a> {
                                 x + 18.0 * s - half,
                                 mid - half,
                                 opacity,
-                                lit || item.checked,
+                                lit || item.checked.get(),
                             );
                         }
-                    } else if item.checked {
+                    } else if item.checked.get() {
                         line(
                             &mut canvas,
                             &[
@@ -1258,13 +1449,13 @@ impl<'a> Level<'a> {
                     }
                     if let Some(picture) = &item.picture {
                         let half = picture.width() as f32 / 2.0;
-                        crate::render::blit(
-                            &mut canvas,
-                            picture,
-                            (x + 12.0 * s - half).round(),
-                            (mid - half).round(),
-                            opacity,
-                        );
+                        let px = (x + (item.picture_at() + 8.0) * s - half).round();
+                        let py = (mid - half).round();
+                        if item.shape {
+                            crate::render::blit_text_on(&mut canvas, picture, px, py, opacity, lit);
+                        } else {
+                            crate::render::blit(&mut canvas, picture, px, py, opacity);
+                        }
                     } else if let Some(icon) = item.icon
                         && !item.badge
                         && let Some(picture) = icon_picture(icon, s)
@@ -1281,9 +1472,10 @@ impl<'a> Level<'a> {
                         );
                     }
                     if let Some(glyphs) = &self.texts[row] {
-                        let indent = if item.badge { 36.0 } else { 24.0 };
-                        let (tx, ty) =
-                            (x + indent * s, (mid - glyphs.height() as f32 / 2.0).round());
+                        let (tx, ty) = (
+                            x + item.words_at() * s,
+                            (mid - glyphs.height() as f32 / 2.0).round(),
+                        );
                         crate::render::blit_text_on(
                             &mut canvas,
                             glyphs,
@@ -1348,6 +1540,73 @@ impl Drop for Level<'_> {
     }
 }
 
+/// How tall a menu at `anchor` may be, keeping `gap` from the ends of `screen`. One that hangs
+/// from near the top, as those of the menu bar do, leaves the bar in view; any other can move
+/// to where it has the whole screen.
+fn room(anchor: &Anchor, screen: &RECT, gap: i32) -> i32 {
+    let whole = screen.bottom - screen.top;
+    let below = screen.bottom - anchor.point.y;
+    match anchor.edge {
+        Edge::Top if below * 4 >= whole * 3 => below - gap,
+        _ => whole - 2 * gap,
+    }
+}
+
+/// What shows of a menu's rows, which may be more than its panel has room for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct View {
+    /// How far the rows are scrolled up.
+    offset: i32,
+    /// Rows show between these, from the panel's top; an end with more rows past it has an
+    /// arrow there.
+    top: i32,
+    bottom: i32,
+}
+
+impl View {
+    /// Where a row's `(top, height)` is in the panel; None for one that's folded away or not
+    /// all in view.
+    fn place(&self, (top, h): (i32, i32)) -> Option<(i32, i32)> {
+        let top = top - self.offset;
+        (h > 0 && top >= self.top && top + h <= self.bottom).then_some((top, h))
+    }
+}
+
+/// How far `rows` can scroll in a panel `height` tall: 0 if they all fit.
+fn most_offset(rows: &[(i32, i32)], height: i32, pad: i32) -> i32 {
+    let end = rows.last().map_or(0, |&(top, h)| top + h);
+    (end + pad - height).max(0)
+}
+
+/// What shows of `rows` in a panel `height` tall once they're scrolled to row `first`, with
+/// arrows `arrow` tall.
+fn view(rows: &[(i32, i32)], first: usize, height: i32, pad: i32, arrow: i32) -> View {
+    let most = most_offset(rows, height, pad);
+    let offset = match rows.get(first) {
+        Some(&(top, _)) if first > 0 => (top - arrow).clamp(0, most),
+        _ => 0,
+    };
+    View {
+        offset,
+        top: if offset > 0 { arrow } else { 0 },
+        bottom: if offset < most {
+            height - arrow
+        } else {
+            height
+        },
+    }
+}
+
+/// The furthest row `view` can be scrolled to: the last one is in view from there.
+fn last_first(rows: &[(i32, i32)], height: i32, pad: i32, arrow: i32) -> usize {
+    match most_offset(rows, height, pad) {
+        0 => 0,
+        most => (rows.iter())
+            .position(|&(top, _)| top - arrow >= most)
+            .unwrap_or(rows.len().saturating_sub(1)),
+    }
+}
+
 /// The top for a panel `height` tall that belongs at `top`: higher if it wouldn't fit.
 fn risen(top: i32, height: i32, screen: &RECT) -> i32 {
     top.min(screen.bottom - height).max(screen.top)
@@ -1367,6 +1626,11 @@ fn lay_out(menu: &Menu, heights: &[i32], pad: i32) -> (Vec<(i32, i32)>, i32) {
         })
         .collect();
     (rows, y + pad)
+}
+
+/// Rendered text cut to its words, so drawing a row copies no empty room after them.
+fn words((picture, used): (Pixmap, u32)) -> Option<Pixmap> {
+    picture.clone_rect(IntRect::from_xywh(0, 0, used.max(1), picture.height())?)
 }
 
 /// A small title over part of a menu.
@@ -1444,9 +1708,10 @@ fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
             }
             crate::render::arc(&mut stroke, cx, cy - 2.5 * s, 3.0 * s, 0.0, 180.0, 16);
         }
-        Icon::Limani => {
+        Icon::Macbar => {
             crate::glyphs::anchor(&mut canvas, cx, cy, 14.0 * s, Color::WHITE);
         }
+        Icon::Switches => crate::glyphs::switches(&mut canvas, cx, cy, s, Color::WHITE),
         Icon::Activity => {
             let points = [
                 (-6.5, 0.0),
@@ -1642,7 +1907,7 @@ unsafe extern "system" fn menu_proc(
 }
 
 fn register_class() {
-    crate::win::register(crate::win::class(w!("LimaniMenu"), menu_proc));
+    crate::win::register(crate::win::class(w!("MacbarMenu"), menu_proc));
 }
 
 #[cfg(test)]
@@ -1684,7 +1949,7 @@ mod tests {
         let icons = [
             Icon::Computer,
             Icon::Gear,
-            Icon::Limani,
+            Icon::Macbar,
             Icon::Activity,
             Icon::Moon,
             Icon::Restart,
@@ -1731,7 +1996,7 @@ mod tests {
             .info();
         menu.separator();
         menu.add(4, "Network Settings…");
-        save(&menu, "limani-ethernet-menu.png");
+        save(&menu, "macbar-ethernet-menu.png");
 
         // Invented networks: a look never shows real ones.
         let mut menu = Menu::new();
@@ -1749,7 +2014,7 @@ mod tests {
         menu.add(4, "Other…");
         menu.separator();
         menu.add(5, "Wi-Fi Settings…");
-        save(&menu, "limani-wifi-menu.png");
+        save(&menu, "macbar-wifi-menu.png");
 
         let mut menu = Menu::new();
         menu.switch("Wi-Fi", true, |_| {});
@@ -1765,7 +2030,7 @@ mod tests {
         menu.add(3, "Other…");
         menu.separator();
         menu.add(4, "Wi-Fi Settings…");
-        save(&menu, "limani-wifi-folded.png");
+        save(&menu, "macbar-wifi-folded.png");
 
         let mut menu = Menu::new();
         menu.switch("Wi-Fi", true, |_| {});
@@ -1778,7 +2043,7 @@ mod tests {
         menu.add(2, "Location Settings…");
         menu.separator();
         menu.add(3, "Wi-Fi Settings…");
-        save(&menu, "limani-wifi-hidden.png");
+        save(&menu, "macbar-wifi-hidden.png");
 
         let mut menu = Menu::new();
         menu.title("Sound");
@@ -1791,13 +2056,31 @@ mod tests {
         menu.add(3, "1 - F27G3xTF").badge(Icon::Computer);
         menu.separator();
         menu.add(4, "Sound Settings…");
-        save(&menu, "limani-sound-menu.png");
+        save(&menu, "macbar-sound-menu.png");
+
+        let mut menu = Menu::new();
+        menu.add(1, "About This PC").icon(Icon::Computer);
+        menu.separator();
+        menu.add(2, "Settings…").icon(Icon::Gear).shortcut("Ctrl+,");
+        menu.add(3, "Keep in Dock").checked(true);
+        let mut recent = Menu::new();
+        recent.add(4, "Notes");
+        menu.submenu("Recent Items", recent).icon(Icon::Clock);
+        menu.add(5, "Force Quit…")
+            .icon(Icon::ForceQuit)
+            .enabled(false);
+        menu.separator();
+        menu.add(6, "Lock Screen")
+            .icon(Icon::Lock)
+            .shortcut("Win+L");
+        save(&menu, "macbar-plain-menu.png");
     }
 
-    /// Draws `menu` into the temp folder, for a look.
+    /// Draws `menu` into the temp folder with its last row marked, for a look.
     fn save(menu: &Menu, name: &str) {
         register_class();
-        let level = Level::open(menu, 1.5, None).unwrap();
+        let mut level = Level::open(menu, 1.5, None).unwrap();
+        level.hovered = menu.next_selectable(None, false);
         let (w, h) = (level.size.0 as u32 + 48, level.size.1 as u32 + 48);
         let path = std::env::temp_dir().join(name);
         level.paint(w, h).unwrap().save_png(path).unwrap();
@@ -1827,6 +2110,263 @@ mod tests {
         fold.on.set(true);
         assert_eq!(menu.next_selectable(Some(2), true), Some(3));
         assert_eq!(lay_out(&menu, &[10; 7], 5).1, 80);
+    }
+
+    #[test]
+    fn a_check_mark_flips_where_it_is_and_tells_its_change() {
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let mut menu = Menu::new();
+        menu.add(1, "Plain").checked(true);
+        for (i, on) in [(2, true), (3, false)] {
+            let told = told.clone();
+            let change = move |on| told.borrow_mut().push((i, on));
+            menu.add(0, "Stays").checked(on).stays_open(change);
+        }
+        menu.add(0, "Greyed")
+            .stays_open(|_| panic!("it can't be clicked"));
+        let greyed = menu.entries.len() - 1;
+        if let Some(Entry::Item(item)) = menu.entries.last_mut() {
+            item.enabled(false);
+        }
+
+        let drawn = Cell::new(0);
+        let flip = |row| menu.flip(row, || drawn.set(drawn.get() + 1));
+        assert!(flip(1) && flip(2) && flip(1));
+        assert_eq!(*told.borrow(), [(2, false), (3, true), (2, true)]);
+        assert_eq!(drawn.get(), 3);
+        let checked = |row| menu.item(row).unwrap().checked.get();
+        assert!(checked(1) && checked(2));
+        // A plain item is chosen instead, and closes the menu.
+        assert!(!flip(0) && !flip(greyed) && checked(0) && !checked(greyed));
+        assert_eq!(drawn.get(), 3);
+    }
+
+    #[test]
+    fn a_picture_beside_a_check_mark_has_room_of_its_own() {
+        let mut menu = Menu::new();
+        let picture = || Pixmap::new(16, 16).unwrap();
+        let instead = menu.add(1, "A file").picture(picture());
+        assert_eq!((instead.picture_at(), instead.words_at()), (4.0, 24.0));
+        let beside = menu.add(2, "An app").picture(picture()).stays_open(|_| {});
+        assert_eq!((beside.picture_at(), beside.words_at()), (24.0, 46.0));
+        let without = menu.add(3, "The bar's own").stays_open(|_| {});
+        assert_eq!(without.words_at(), 24.0);
+    }
+
+    #[test]
+    fn a_menu_is_never_taller_than_its_room() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1200,
+        };
+        let at = |y, edge| Anchor {
+            point: POINT { x: 900, y },
+            align: Align::Left,
+            edge,
+        };
+        // From the menu bar it stays under the bar; from elsewhere it can move up.
+        assert_eq!(room(&at(35, Edge::Top), &screen, 12), 1153);
+        assert_eq!(room(&at(700, Edge::Top), &screen, 12), 1176);
+        assert_eq!(room(&at(1100, Edge::Bottom), &screen, 12), 1176);
+    }
+
+    /// `menu` in a panel `height` tall, never shown.
+    fn short(menu: &Menu, height: i32) -> Level<'_> {
+        register_class();
+        let mut level = Level::open(menu, 1.0, None).unwrap();
+        level.most = height;
+        level.size.1 = height;
+        level.panel = RECT {
+            left: 0,
+            top: 0,
+            right: level.size.0,
+            bottom: height,
+        };
+        level
+    }
+
+    #[test]
+    fn a_menu_that_fits_has_no_arrows() {
+        let menu = sample();
+        let rows = [(5, 24), (29, 11), (40, 24), (64, 24)];
+        let all = View {
+            offset: 0,
+            top: 0,
+            bottom: 93,
+        };
+        assert_eq!(view(&rows, 0, 93, 5, 18), all);
+        assert_eq!(view(&rows, 3, 93, 5, 18), all, "there's nowhere to scroll");
+        let mut level = short(&menu, 93);
+        assert!(!level.scroll(1) && !level.scroll(-1));
+        assert_eq!(level.arrow_at(POINT { x: 9, y: 92 }), 0);
+        assert_eq!(level.hit(POINT { x: 9, y: 70 }), Some(Some(3)));
+    }
+
+    #[test]
+    fn every_row_of_a_long_menu_can_be_reached() {
+        let mut menu = Menu::new();
+        menu.heading("Keep");
+        for i in 0..40 {
+            menu.add(i, "Item");
+        }
+        menu.separator();
+        menu.add(41, "Settings…");
+        let mut level = short(&menu, 300);
+        let last = menu.entries.len() - 1;
+        // The end that isn't in view has an arrow, which isn't a row.
+        let (up, down) = (POINT { x: 50, y: 4 }, POINT { x: 50, y: 295 });
+        assert_eq!((level.arrow_at(up), level.arrow_at(down)), (0, 1));
+        assert_eq!(level.hit(down), Some(None));
+        assert_eq!(level.place_of(last), None);
+
+        // With the keys, down through all of it and round to the top again.
+        let mut row = None;
+        for _ in 0..41 {
+            row = menu.next_selectable(row, true);
+            level.go_to(row);
+            let (top, h) = level.place_of(row.unwrap()).unwrap();
+            assert!(top >= 0 && top + h <= 300);
+            assert_eq!(level.hovered, row);
+        }
+        assert_eq!(row, Some(last));
+        assert_eq!((level.arrow_at(up), level.arrow_at(down)), (-1, 0));
+        assert_eq!(level.place_of(last), Some((271, 24)), "at the panel's end");
+        level.go_to(menu.next_selectable(row, true));
+        assert_eq!(level.view().offset, 0, "with its heading");
+        // And up from the top to the end.
+        level.go_to(menu.next_selectable(Some(1), false));
+        assert!(level.place_of(last).is_some());
+
+        // With the wheel, until there's no more.
+        assert!(!level.scroll(3));
+        while level.scroll(-3) {}
+        assert_eq!((level.first, level.view().offset), (0, 0));
+        assert!(level.scroll(3) && level.scroll(1000) && !level.scroll(1));
+        assert!(level.place_of(last).is_some());
+    }
+
+    /// Draws the list of what stays in the top bar on light glass and on dark, over invented
+    /// wallpaper, whole and in a room too small for it.
+    #[test]
+    #[ignore = "writes top-bar-list.png to the temp folder"]
+    fn preview_top_bar_list() {
+        let scale = 1.5;
+        let side = (16.0 * scale) as u32;
+        // Tray icons as apps draw them: some white, which light glass would hide.
+        let drawn = |draw: &dyn Fn(&mut Pixmap, f32, f32)| {
+            let mut picture = Pixmap::new(side, side).unwrap();
+            draw(&mut picture, side as f32 / 2.0, scale);
+            picture
+        };
+        let round = |canvas: &mut Pixmap, x, y, r, colour| {
+            crate::render::fill_rounded(canvas, x - r, y - r, 2.0 * r, 2.0 * r, r, colour);
+        };
+        let blue = Color::from_rgba8(20, 110, 220, 255);
+        let grey = Color::from_rgba8(255, 255, 255, 90);
+        let apps = [
+            (
+                "ChatGPT",
+                drawn(&|p, c, s| round(p, c, c, 7.0 * s, Color::WHITE)),
+            ),
+            (
+                "OneDrive",
+                drawn(&|p, c, s| {
+                    round(p, c - 3.0 * s, c + 1.0 * s, 4.0 * s, blue);
+                    round(p, c + 2.0 * s, c - 0.5 * s, 5.0 * s, blue);
+                }),
+            ),
+            (
+                "Tailscale",
+                drawn(&|p, c, s| {
+                    for i in 0..9 {
+                        let (x, y) = ((i % 3) as f32 - 1.0, (i / 3) as f32 - 1.0);
+                        let ink = if i / 3 == 1 || i == 7 {
+                            Color::WHITE
+                        } else {
+                            grey
+                        };
+                        round(p, c + x * 5.0 * s, c + y * 5.0 * s, 1.8 * s, ink);
+                    }
+                }),
+            ),
+            (
+                "Windows' Own Speaker",
+                drawn(&|p, c, s| crate::glyphs::speaker(p, 2.0 * s, c, s, Color::WHITE, 3, false)),
+            ),
+        ];
+        let list = || {
+            let mut menu = Menu::new();
+            menu.heading("Keep in the Top Bar");
+            for (i, (_, name)) in crate::BAR_ITEMS.into_iter().enumerate() {
+                menu.add(0, name).checked(i % 4 != 3).stays_open(|_| {});
+            }
+            menu.separator();
+            menu.heading("Apps (the rest go behind the arrow)");
+            for (i, (name, picture)) in apps.iter().enumerate() {
+                let shape = crate::menubar::one_colour(picture);
+                let item = menu.add(0, *name).checked(i != 1).shape(&shape);
+                item.stays_open(|_| {});
+            }
+            menu.separator();
+            menu.add(1, "Macbar Settings…");
+            menu
+        };
+        register_class();
+        crate::glass::set_on(true);
+        let mut looks = Vec::new();
+        for (dark, height, marked) in [(false, None, 14), (false, Some(420), 8), (true, None, 14)] {
+            let picture = crate::theme::in_look(dark, || {
+                let menu = list();
+                let mut level = Level::open(&menu, scale, None).unwrap();
+                if let Some(height) = height {
+                    level.most = height;
+                    level.size.1 = height;
+                    level.scroll(4);
+                }
+                level.hovered = Some(marked);
+                let (w, h) = (level.size.0 as u32 + 48, level.size.1 as u32 + 48);
+                let own = level.paint(w, h).unwrap();
+                // The wallpaper, and over it the tint of a menu's glass, as `lens` lays it.
+                let mut canvas = Pixmap::new(w, h).unwrap();
+                let panel = 24..w - 24;
+                let tint = crate::theme::pick([40.0, 40.0, 44.0], [255.0; 3]);
+                for (i, pixel) in canvas.pixels_mut().iter_mut().enumerate() {
+                    let (x, y) = (i as u32 % w, i as u32 / w);
+                    let (across, down) = (x as f32 / w as f32, y as f32 / h as f32);
+                    let mut rgb = [
+                        60.0 + 150.0 * across,
+                        110.0 + 60.0 * down,
+                        190.0 - 60.0 * across,
+                    ];
+                    if panel.contains(&x) && (24..h - 24).contains(&y) {
+                        let grey = 0.213 * rgb[0] + 0.715 * rgb[1] + 0.072 * rgb[2];
+                        let glare = if dark { grey - 120.0 } else { 135.0 - grey };
+                        let share = if dark { 0.2 } else { 0.31 } + glare.max(0.0) / 270.0;
+                        for (c, t) in rgb.iter_mut().zip(tint) {
+                            *c += (t - *c) * share;
+                        }
+                    }
+                    let [r, g, b] = rgb.map(|c| c as u8);
+                    *pixel = tiny_skia::ColorU8::from_rgba(r, g, b, 255).premultiply();
+                }
+                crate::render::blit(&mut canvas, &own, 0.0, 0.0, 1.0);
+                canvas
+            });
+            looks.push(picture);
+        }
+        crate::glass::set_on(false);
+        let width = looks.iter().map(|p| p.width()).sum();
+        let height = looks.iter().map(|p| p.height()).max().unwrap();
+        let mut sheet = Pixmap::new(width, height).unwrap();
+        let mut left = 0.0;
+        for look in &looks {
+            crate::render::blit(&mut sheet, look, left, 0.0, 1.0);
+            left += look.width() as f32;
+        }
+        let path = std::env::temp_dir().join("top-bar-list.png");
+        sheet.save_png(path).unwrap();
     }
 
     #[test]

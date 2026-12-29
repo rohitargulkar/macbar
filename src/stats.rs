@@ -2,10 +2,12 @@
 //! memory is in use and how fast the network moves. Nothing is read unless the bar asks.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FILETIME, NO_ERROR};
-use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+use windows::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetIfEntry2, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
@@ -39,17 +41,23 @@ struct Counters {
     adapters: HashMap<u64, (u64, u64)>,
 }
 
+/// How long the list of real network adapters stands. Windows lists some fifty, with its own
+/// layers, and takes long over that; one by one the few real ones are read in no time.
+const RELIST: Duration = Duration::from_secs(60);
+
 /// Looks at the computer, telling what happened since the look before.
 #[derive(Default)]
 pub struct Sampler {
     last: Option<Counters>,
+    /// The real network adapters, and when they were listed.
+    known: Option<(Vec<u64>, Instant)>,
 }
 
 impl Sampler {
     /// Takes a look. The first one has nothing to compare with, so it says the processor and
     /// network are still.
     pub fn read(&mut self) -> Usage {
-        let now = counters();
+        let now = counters(self.adapters());
         let (used, total) = memory();
         let mut usage = Usage {
             used,
@@ -66,6 +74,21 @@ impl Sampler {
         }
         self.last = Some(now);
         usage
+    }
+
+    /// The bytes each real network adapter has received and sent.
+    fn adapters(&mut self) -> HashMap<u64, (u64, u64)> {
+        let fresh = (self.known.as_ref()).filter(|(_, listed)| listed.elapsed() < RELIST);
+        let read = fresh.and_then(|(known, _)| {
+            let read = |&adapter: &u64| Some((adapter, adapter_bytes(adapter)?));
+            // One that's gone: they're listed anew.
+            known.iter().map(read).collect::<Option<HashMap<_, _>>>()
+        });
+        read.unwrap_or_else(|| {
+            let found = adapters();
+            self.known = Some((found.keys().copied().collect(), Instant::now()));
+            found
+        })
     }
 
     /// Forgets the last look, so that the next one starts afresh.
@@ -113,7 +136,7 @@ fn ticks(time: FILETIME) -> u64 {
     (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
 }
 
-fn counters() -> Counters {
+fn counters(adapters: HashMap<u64, (u64, u64)>) -> Counters {
     let (mut idle, mut kernel, mut user) = (
         FILETIME::default(),
         FILETIME::default(),
@@ -124,7 +147,7 @@ fn counters() -> Counters {
         at: Instant::now(),
         idle: ticks(idle),
         spent: ticks(kernel) + ticks(user),
-        adapters: adapters(),
+        adapters,
     }
 }
 
@@ -143,7 +166,14 @@ fn memory() -> (u64, u64) {
     )
 }
 
-/// The bytes each real network adapter has received and sent. Virtual adapters and Windows'
+/// The bytes the network adapter with this id has received and sent; None if it's gone.
+fn adapter_bytes(id: u64) -> Option<(u64, u64)> {
+    let mut row = MIB_IF_ROW2::default();
+    row.InterfaceLuid.Value = id;
+    (unsafe { GetIfEntry2(&mut row) } == NO_ERROR).then_some((row.InOctets, row.OutOctets))
+}
+
+/// The bytes each real network adapter has received and sent, of all there are. Virtual adapters and Windows'
 /// filter layers are left out, as they count the same traffic again.
 fn adapters() -> HashMap<u64, (u64, u64)> {
     const HARDWARE: u8 = 1;
@@ -193,6 +223,41 @@ pub fn size_text(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn adapters_read_one_by_one_are_those_in_the_list() {
+        let mut sampler = Sampler::default();
+        let listed = sampler.adapters();
+        // The second look goes by what's known.
+        let known = sampler.known.clone();
+        let read = sampler.adapters();
+        assert_eq!(sampler.known, known);
+        let ids = |of: &HashMap<u64, (u64, u64)>| of.keys().copied().collect::<HashSet<_>>();
+        assert_eq!(ids(&read), ids(&listed));
+        for (id, (received, sent)) in &listed {
+            assert!(read[id].0 >= *received && read[id].1 >= *sent);
+        }
+        // One that's gone has them listed anew.
+        sampler.known = Some((vec![u64::MAX], Instant::now()));
+        assert_eq!(ids(&sampler.adapters()), ids(&listed));
+    }
+
+    #[test]
+    #[ignore = "times the looks at this PC"]
+    fn what_a_look_costs() {
+        let time = |name: &str, what: &mut dyn FnMut()| {
+            what();
+            let at = Instant::now();
+            (0..50).for_each(|_| what());
+            println!("{name}: {:.2} ms", at.elapsed().as_secs_f64() * 20.0);
+        };
+        time("every adapter listed", &mut || drop(adapters()));
+        let mut sampler = Sampler::default();
+        time("the known ones read", &mut || drop(sampler.adapters()));
+        time("a whole look", &mut || _ = sampler.read());
+        time("memory", &mut || _ = memory());
+    }
 
     #[test]
     fn busy_is_the_time_not_idle() {

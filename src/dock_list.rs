@@ -1,5 +1,5 @@
 //! The dock's own changes to the taskbar's pins: its order, the apps kept in it that aren't
-//! pinned, and the pins taken out of it; and the apps used recently. Kept in `%APPDATA%\Limani\dock.txt`, one entry per
+//! pinned, and the pins taken out of it; and the apps used recently. Kept in `%APPDATA%\Macbar\dock.txt`, one entry per
 //! line, so the taskbar itself is never changed.
 
 use std::path::PathBuf;
@@ -128,7 +128,7 @@ impl DockList {
     }
 
     fn to_text(&self) -> String {
-        let mut text = String::from("# Limani's dock: its order, kept apps and removed pins.\n");
+        let mut text = String::from("# Macbar's dock: its order, kept apps and removed pins.\n");
         for key in &self.order {
             text += &format!("order {key}\n");
         }
@@ -197,7 +197,7 @@ impl Kept {
         })
     }
 
-    /// Whether it names a Store app by its program's path, as Limani up to 0.9.2 could: the
+    /// Whether it names a Store app by its program's path, as Macbar up to 0.9.2 could: the
     /// name is the file's, and the path stops working when the app updates.
     pub fn is_store_path(&self) -> bool {
         self.aumid.is_none() && self.target.to_lowercase().contains(r"\windowsapps\")
@@ -276,7 +276,7 @@ pub fn docked<T>(
 
 fn path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Limani").join("dock.txt"))
+    Some(PathBuf::from(appdata).join("Macbar").join("dock.txt"))
 }
 
 #[cfg(test)]
@@ -284,7 +284,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("limani-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("macbar-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

@@ -2,7 +2,7 @@
 //! it into its Dock icon. Restoring a window from the Dock plays it backwards.
 //!
 //! Windows can't bend another app's window, so a picture of it is cut into thin strips, and
-//! the compositor moves them, on its own thread and at the screen's refresh rate: Limani only
+//! the compositor moves them, on its own thread and at the screen's refresh rate: Macbar only
 //! starts them. The picture is copied from the screen, which takes a few frames; meanwhile the
 //! window's live thumbnail stands where the window was. The picture is kept, packed small,
 //! while the window is minimized, as a minimized window can't be copied, to pour it out again.
@@ -436,8 +436,8 @@ impl Stage {
                 .CreateGraphicsDevice(&device)?;
             let hwnd = crate::win::popup(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
-                w!("LimaniGenie"),
-                w!("Limani"),
+                w!("MacbarGenie"),
+                w!("Macbar"),
             )?;
             let target = compositor
                 .cast::<ICompositorDesktopInterop>()?
@@ -1015,14 +1015,14 @@ mod tests {
                 windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
             );
         }
-        crate::win::register(crate::win::bare_class(w!("LimaniGenie"), proc));
-        crate::win::register(crate::win::bare_class(w!("LimaniGenieTest"), proc));
+        crate::win::register(crate::win::bare_class(w!("MacbarGenie"), proc));
+        crate::win::register(crate::win::bare_class(w!("MacbarGenieTest"), proc));
         let style = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
         let ghost = style | WS_EX_NOREDIRECTIONBITMAP;
-        let window = crate::win::popup(style, w!("LimaniGenieTest"), w!("Test")).unwrap();
-        let stand = crate::win::popup(ghost, w!("LimaniGenie"), w!("Limani")).unwrap();
+        let window = crate::win::popup(style, w!("MacbarGenieTest"), w!("Test")).unwrap();
+        let stand = crate::win::popup(ghost, w!("MacbarGenie"), w!("Macbar")).unwrap();
         // Stands in for the Dock, over the bottom of the window.
-        let dock = crate::win::popup(style | WS_EX_LAYERED, w!("LimaniGenieTest"), w!("Dock"));
+        let dock = crate::win::popup(style | WS_EX_LAYERED, w!("MacbarGenieTest"), w!("Dock"));
         let dock = dock.unwrap();
         let place = rect(60, 60, 560, 460);
         let icon = rect(300, 600, 348, 648);

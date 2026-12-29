@@ -1,4 +1,4 @@
-//! Glass for Limani's panels (the Dock, the menu bar and the rest): what's under a panel shows
+//! Glass for Macbar's panels (the Dock, the menu bar and the rest): what's under a panel shows
 //! through blurred, as on macOS. The panels are layered windows, which the compositor can't
 //! blur behind, so a window with no surface of its own lies right under each, over the same
 //! area, and the compositor draws the glass there: the blurred backdrop under a thin tint, lit
@@ -81,7 +81,7 @@ pub const DOCK: Look = Look {
 
 /// The menu bar: clear glass with no edge, which would run along the screen's own.
 pub const MENU_BAR: Look = Look {
-    tint: ([20, 20, 24, 56], [255, 255, 255, 90]),
+    tint: ([20, 20, 24, 130], [255, 255, 255, 150]),
     rim: false,
     bevel: false,
     shadow: None,
@@ -115,7 +115,7 @@ pub const LABEL: Look = Look {
 const FLAT_TINT: ([u8; 4], [u8; 4]) = ([46, 46, 46, 205], [246, 246, 248, 215]);
 const FLAT_RIM: ([u8; 4], [u8; 4]) = ([95, 60, 60, 75], [170, 120, 120, 150]);
 
-/// The Glass setting is on. Off until Limani reads its settings, and so in tests' pictures.
+/// The Glass setting is on. Off until Macbar reads its settings, and so in tests' pictures.
 static ON: AtomicBool = AtomicBool::new(false);
 /// Liquid Glass is set to Tinted.
 static TINTED: AtomicBool = AtomicBool::new(false);
@@ -420,7 +420,7 @@ impl Drop for Glass {
 fn make_window() -> windows::core::Result<HWND> {
     static REGISTERED: std::sync::Once = std::sync::Once::new();
     REGISTERED.call_once(|| {
-        crate::win::register(crate::win::bare_class(w!("LimaniGlass"), plain_proc));
+        crate::win::register(crate::win::bare_class(w!("MacbarGlass"), plain_proc));
     });
     crate::win::popup(
         WS_EX_LAYERED
@@ -429,8 +429,8 @@ fn make_window() -> windows::core::Result<HWND> {
             | WS_EX_TOPMOST
             | WS_EX_TOOLWINDOW
             | WS_EX_NOACTIVATE,
-        w!("LimaniGlass"),
-        w!("Limani"),
+        w!("MacbarGlass"),
+        w!("Macbar"),
     )
 }
 
@@ -723,7 +723,7 @@ impl IGraphicsEffectD2D1Interop_Impl for ColourMatrix_Impl {
 }
 
 /// Gives an ordinary window, such as Settings, Windows 11's own acrylic behind everything it
-/// draws see-through, in Limani's light or dark; with `on` false, puts it back as it was:
+/// draws see-through, in Macbar's light or dark; with `on` false, puts it back as it was:
 /// solid, with dark edges.
 pub fn backdrop(window: HWND, on: bool) {
     use windows::Win32::Graphics::Dwm::{

@@ -575,11 +575,11 @@ fn window() -> Option<HWND> {
     if let Some(hwnd) = WINDOW.with_borrow(|w| *w) {
         return Some(hwnd);
     }
-    crate::win::register(crate::win::class(w!("LimaniSwitcher"), switcher_proc));
+    crate::win::register(crate::win::class(w!("MacbarSwitcher"), switcher_proc));
     let hwnd = crate::win::popup(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-        w!("LimaniSwitcher"),
-        w!("Limani"),
+        w!("MacbarSwitcher"),
+        w!("Macbar"),
     )
     .ok()?;
     WINDOW.with_borrow_mut(|w| *w = Some(hwnd));

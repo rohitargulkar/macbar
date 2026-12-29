@@ -157,9 +157,46 @@ pub fn after_move(at: usize, from: usize, to: usize) -> usize {
     }
 }
 
+/// Whether the pointer, `x` along the dock, is over the icon that starts at `left` and takes
+/// up `width`. How high it is doesn't count: a throw to the screen's edge lands past the icon,
+/// and well above it a drop takes the icon out of the dock anyway.
+pub fn over(left: f32, width: f32, x: f32) -> bool {
+    x >= left && x < left + width
+}
+
+/// Whether an icon let go here leaves the dock: any does well clear of the bar (`out`), and
+/// one that isn't `kept` in the dock does over the Recycle Bin too. One that `stays` never does.
+pub fn takes_out(kept: bool, out: bool, over_bin: bool, stays: bool) -> bool {
+    !stays && (out || over_bin && !kept)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drop_is_over_the_bin_from_its_left_edge_up_to_the_next_icon() {
+        // Icons 48 across, the bin the last of them, from 200.
+        assert!(!over(200.0, 48.0, 199.0));
+        assert!(over(200.0, 48.0, 200.0));
+        assert!(over(200.0, 48.0, 247.0));
+        assert!(!over(200.0, 48.0, 248.0));
+    }
+
+    #[test]
+    fn only_apps_that_are_not_kept_go_in_the_bin() {
+        // Kept: well clear of the bar only, as before.
+        assert!(!takes_out(true, false, false, false));
+        assert!(!takes_out(true, false, true, false));
+        assert!(takes_out(true, true, false, false));
+        // Only running, or used recently: either place.
+        assert!(!takes_out(false, false, false, false));
+        assert!(takes_out(false, false, true, false));
+        assert!(takes_out(false, true, false, false));
+        // A permission prompt: neither.
+        assert!(!takes_out(false, false, true, true));
+        assert!(!takes_out(false, true, false, true));
+    }
 
     #[test]
     fn things_kept_by_place_follow_a_move() {

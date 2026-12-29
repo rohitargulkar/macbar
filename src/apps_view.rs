@@ -358,7 +358,7 @@ impl Category {
                 "scan",
                 "vpn",
                 "bluetooth",
-                "limani",
+                "macbar",
                 "keyboard",
                 "mouse",
                 "monitor",
@@ -574,7 +574,7 @@ fn gather(icon_size: u32) {
         for i in missing {
             let item: Option<IShellItem> =
                 unsafe { SHCreateItemFromParsingName(&HSTRING::from(&apps[i].target), None).ok() };
-            if let Some(icon) = item.and_then(|item| crate::icons::load(&item, icon_size)) {
+            if let Some(icon) = item.and_then(|item| crate::app_tile::or_plain(&item, icon_size)) {
                 store(i, icon, &mut apps);
             }
         }
@@ -896,7 +896,7 @@ fn open() {
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-            w!("LimaniApps"),
+            w!("MacbarApps"),
             w!("Apps"),
             WS_POPUP,
             origin.x,
@@ -1595,7 +1595,7 @@ impl Pad {
                     let icon = self.px(GRID_ICON);
                     let ix = (cell.x + (cell.w - icon) / 2.0).round();
                     let iy = (y + 12.0 * s).round();
-                    draw_icon(&mut view, app.icon.as_deref(), ix, iy, icon, pressed, s);
+                    draw_icon(&mut view, app.icon.as_deref(), ix, iy, icon, pressed);
                     let max = (cell.w - 14.0 * s).max(10.0) as u32;
                     if let Some((glyphs, used)) = self.text(&app.name, 12.0 * s, max) {
                         let used = used.max(1);
@@ -1619,7 +1619,7 @@ impl Pad {
                     let icon = self.px(LIST_ICON);
                     let ix = cell.x + self.px(10.0);
                     let iy = (y + (cell.h - icon) / 2.0).round();
-                    draw_icon(&mut view, app.icon.as_deref(), ix, iy, icon, pressed, s);
+                    draw_icon(&mut view, app.icon.as_deref(), ix, iy, icon, pressed);
                     let nx = ix + icon + self.px(12.0);
                     let max = (cell.w - (nx - cell.x) - self.px(12.0)).max(10.0) as u32;
                     if let Some((glyphs, used)) = self.text(&app.name, 14.0 * s, max) {
@@ -1703,40 +1703,21 @@ impl Pad {
 }
 
 /// An app's icon `side` big at (x, y), or a faint tile while it's still loading.
-fn draw_icon(
-    canvas: &mut Pixmap,
-    icon: Option<&Pixmap>,
-    x: f32,
-    y: f32,
-    side: f32,
-    pressed: bool,
-    s: f32,
-) {
+fn draw_icon(canvas: &mut Pixmap, icon: Option<&Pixmap>, x: f32, y: f32, side: f32, pressed: bool) {
     match icon {
         Some(icon) => {
             let opacity = if pressed { 0.55 } else { 1.0 };
             crate::render::draw_scaled(canvas, icon, x, y, side, opacity);
         }
-        None => {
-            if let Some(tile) = rounded_rect(
-                x + 3.0 * s,
-                y + 3.0 * s,
-                side - 6.0 * s,
-                side - 6.0 * s,
-                side * 0.22,
-            ) {
-                let mut paint = Paint::default();
-                paint.set_color(crate::theme::ink(24));
-                canvas.fill_shape(&tile, &paint);
-            }
-        }
+        None => crate::app_tile::waiting(canvas, x, y, side, crate::theme::ink(24)),
     }
 }
 
 /// The Start button's icon for the Dock: Apps' tile holding four blue squares, the sign of
 /// Start on Windows.
 pub fn start_icon(size: u32) -> Option<Pixmap> {
-    let (mut canvas, inset, side) = icon_tile(size)?;
+    let mut tile = icon_tile(size)?;
+    let (inset, side) = (tile.at, tile.side);
     let gap = side * 0.035;
     let margin = side * 0.23;
     let square = (side - 2.0 * margin - gap) / 2.0;
@@ -1746,47 +1727,24 @@ pub fn start_icon(size: u32) -> Option<Pixmap> {
         let x = inset + margin + (i % 2) as f32 * (square + gap);
         let y = inset + margin + (i / 2) as f32 * (square + gap);
         if let Some(shape) = rounded_rect(x, y, square, square, square * 0.08) {
-            canvas.fill_shape(&shape, &paint);
+            tile.canvas.fill_shape(&shape, &paint);
         }
     }
-    Some(canvas)
+    crate::app_tile::finish(tile)
 }
 
-/// The blank tile of the Dock's own icons, `size` pixels square, and where it sits in it.
-fn icon_tile(size: u32) -> Option<(Pixmap, f32, f32)> {
-    let mut canvas = Pixmap::new(size, size)?;
-    let n = size as f32;
-    let inset = n * 0.07;
-    let side = n - 2.0 * inset;
-    let id = Transform::identity();
-    let tile = rounded_rect(inset, inset, side, side, side * 0.225)?;
-    let shader = LinearGradient::new(
-        Point::from_xy(0.0, inset),
-        Point::from_xy(0.0, inset + side),
-        vec![
-            GradientStop::new(0.0, Color::from_rgba8(70, 72, 84, 255)),
-            GradientStop::new(
-                1.0,
-                crate::theme::rgba([30, 31, 38, 255], [242, 242, 244, 255]),
-            ),
-        ],
-        SpreadMode::Pad,
-        id,
-    )?;
-    canvas.fill_shape(
-        &tile,
-        &Paint {
-            shader,
-            ..Paint::default()
-        },
-    );
-    Some((canvas, inset, side))
+/// The blank tile of the Dock's own icons, for a place `size` pixels square: the same as the
+/// apps' beside them, light or dark as the Dock is.
+fn icon_tile(size: u32) -> Option<crate::app_tile::Blank> {
+    let (upper, lower) = crate::theme::pick(crate::app_tile::dark(), crate::app_tile::light());
+    crate::app_tile::blank(size, upper, lower)
 }
 
-/// Apps' own icon for the Dock, `size` pixels square: a dark tile holding a grid of coloured
-/// squares, for the apps.
+/// Apps' own icon for the Dock, `size` pixels square: a tile holding a grid of coloured squares,
+/// for the apps.
 pub fn dock_icon(size: u32) -> Option<Pixmap> {
-    let (mut canvas, inset, side) = icon_tile(size)?;
+    let mut tile = icon_tile(size)?;
+    let (inset, side) = (tile.at, tile.side);
     const COLOURS: [(u8, u8, u8); 9] = [
         (255, 95, 87),
         (255, 159, 10),
@@ -1808,10 +1766,10 @@ pub fn dock_icon(size: u32) -> Option<Pixmap> {
         let y = inset + margin + row * (square + gap);
         if let Some(shape) = rounded_rect(x, y, square, square, square * 0.28) {
             paint.set_color(Color::from_rgba8(r, g, b, 255));
-            canvas.fill_shape(&shape, &paint);
+            tile.canvas.fill_shape(&shape, &paint);
         }
     }
-    Some(canvas)
+    crate::app_tile::finish(tile)
 }
 
 use crate::win::{WM_MOUSELEAVE, point};
@@ -2180,7 +2138,7 @@ unsafe extern "system" fn apps_proc(
 }
 
 fn register_class() {
-    crate::win::register(crate::win::class(w!("LimaniApps"), apps_proc));
+    crate::win::register(crate::win::class(w!("MacbarApps"), apps_proc));
 }
 
 #[cfg(test)]

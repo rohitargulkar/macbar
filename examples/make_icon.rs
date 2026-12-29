@@ -1,5 +1,5 @@
-//! Draws Limani's icon, a glass anchor standing in water after the icons of macOS Tahoe, and
-//! writes it to `assets/limani.ico` at every size Windows asks for. Run with
+//! Draws Macbar's icon, a glass anchor standing in water after the icons of macOS Tahoe, and
+//! writes it to `assets/macbar.ico` at every size Windows asks for. Run with
 //! `cargo run --release --example make_icon` after changing the drawing.
 
 use tiny_skia::{
@@ -36,9 +36,9 @@ fn main() {
     for png in &pngs {
         ico.extend_from_slice(png);
     }
-    std::fs::write("assets/limani.ico", ico).expect("write icon");
-    std::fs::write("assets/limani.png", &pngs[SIZES.len() - 1]).expect("write preview");
-    println!("wrote assets/limani.ico");
+    std::fs::write("assets/macbar.ico", ico).expect("write icon");
+    std::fs::write("assets/macbar.png", &pngs[SIZES.len() - 1]).expect("write preview");
+    println!("wrote assets/macbar.ico");
 }
 
 fn draw(size: u32) -> Pixmap {

@@ -86,10 +86,10 @@ pub fn show(anchor: POINT) {
     let Some(now) = media::now_playing() else {
         return;
     };
-    crate::win::register(crate::win::class(w!("LimaniPlayer"), player_proc));
+    crate::win::register(crate::win::class(w!("MacbarPlayer"), player_proc));
     let Ok(hwnd) = crate::win::popup(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-        w!("LimaniPlayer"),
+        w!("MacbarPlayer"),
         w!("Now Playing"),
     ) else {
         return;

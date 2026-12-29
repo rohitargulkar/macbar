@@ -52,7 +52,7 @@ impl Peek {
         self.waiting.replace(window) != Some(window)
     }
 
-    /// Shows `window` as it stands, leaving `previews` and Limani's other windows on top.
+    /// Shows `window` as it stands, leaving `previews` and Macbar's other windows on top.
     pub fn show(&mut self, window: HWND, previews: HWND) {
         self.waiting = None;
         if self.shown == Some(window) {
@@ -99,7 +99,7 @@ pub fn end() {
     }
 }
 
-/// Keeps the Dock, the menu bar and Limani's panels as they are during a peek: all its
+/// Keeps the Dock, the menu bar and Macbar's panels as they are during a peek: all its
 /// windows that are always on top.
 fn keep_own_windows() {
     let mut next = unsafe { GetTopWindow(None) }.ok();
@@ -107,7 +107,7 @@ fn keep_own_windows() {
         let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
         if style & WS_EX_TOPMOST.0 != 0
             && crate::running::is_own(window)
-            && crate::running::class_name(window).starts_with("Limani")
+            && crate::running::class_name(window).starts_with("Macbar")
         {
             let keep = BOOL::from(true);
             unsafe {

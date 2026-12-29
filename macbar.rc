@@ -1,7 +1,7 @@
-// Limani's resources, built into the exe.
+// Macbar's resources, built into the exe.
 
 // The icon Windows shows for the file, its windows and its dock icon.
-1 ICON "assets/limani.ico"
+1 ICON "assets/macbar.ico"
 
 // The name Windows (and the dock) show for the program.
 1 VERSIONINFO
@@ -12,11 +12,11 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "FileDescription", "Limani"
-      VALUE "ProductName", "Limani"
+      VALUE "FileDescription", "Macbar"
+      VALUE "ProductName", "Macbar"
       VALUE "FileVersion", "0.9.20"
       VALUE "ProductVersion", "0.9.20"
-      VALUE "OriginalFilename", "limani.exe"
+      VALUE "OriginalFilename", "macbar.exe"
     END
   END
   BLOCK "VarFileInfo"

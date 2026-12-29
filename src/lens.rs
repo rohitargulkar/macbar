@@ -62,7 +62,7 @@ pub const DOCK: Style = Style {
 /// The menu bar, whose only edge is its lower one: no light along it, and a little darker so
 /// its text reads.
 pub const MENU_BAR: Style = Style {
-    tint: ([20, 20, 24, 56], [255, 255, 255, 90]),
+    tint: ([20, 20, 24, 130], [255, 255, 255, 150]),
     blur: 4,
     reach: 12.0,
     push: 16.0,
@@ -107,8 +107,9 @@ pub const CARD: Style = Style {
 /// How much of the picture is kept round what's drawn, so the edge has something to look out
 /// to.
 pub const MARGIN: i32 = 40;
-/// How long between looks at a wallpaper that holds still.
-const STILL: Duration = Duration::from_secs(5);
+/// How long between looks at a wallpaper that holds still. Each look reads the whole desktop,
+/// so they're rare: Windows says when the wallpaper changes (see `recheck`).
+const STILL: Duration = Duration::from_secs(60);
 /// How soon a wallpaper that changed is looked at again, and the longest that wait grows to
 /// while it keeps changing.
 const CONFIRM: Duration = Duration::from_millis(300);
@@ -307,7 +308,7 @@ pub struct Lens {
     last: Option<Picture>,
     still: bool,
     /// A window is over the glass, where the wallpaper isn't what's behind: an app's, or one of
-    /// Limani's moving under the Dock.
+    /// Macbar's moving under the Dock.
     covered: bool,
     /// An app's window lies over the glass.
     window_over: bool,
@@ -337,7 +338,7 @@ impl Lens {
         }
     }
 
-    /// Called a few times a second while the glass shows: notices windows over `bar` on the
+    /// Called a few times a second while windows move, and now and then: notices windows over `bar` on the
     /// screen, and whether it's time to have the wallpaper behind the window at `window` read,
     /// which `ask` then does. Returns whether it needs drawing again, and that.
     pub fn watch(&mut self, window: RECT, bar: RECT, busy: bool) -> (bool, Tick) {
@@ -359,7 +360,13 @@ impl Lens {
         (redraw, Tick { area, dark, due })
     }
 
-    /// Notices whether a window lies over `bar` on the screen, or `busy` says one of Limani's
+    /// When the wallpaper is to be read next. None while it needn't be, or already is.
+    pub fn due_at(&self) -> Option<Instant> {
+        let free = !self.covered && self.answers.is_none();
+        free.then(|| self.next.unwrap_or_else(Instant::now))
+    }
+
+    /// Notices whether a window lies over `bar` on the screen, or `busy` says one of Macbar's
     /// is moving under it, and how near the others come. Returns whether any of that changed.
     pub fn look(&mut self, bar: RECT, busy: bool) -> bool {
         let around = around(bar);
@@ -404,7 +411,7 @@ impl Lens {
             && matches!((&self.last, &picture),
                 (Some(a), Some(b)) if a.area != b.area && a.dark == b.dark);
         self.wait = match (&picture, same) {
-            (None, _) => STILL * 2,
+            (None, _) => STILL,
             (Some(_), true) if std::mem::take(&mut self.check_again) => AFTER_FOCUS,
             (Some(_), true) => STILL,
             (Some(_), false) if was || self.last.is_none() => CONFIRM,
@@ -418,6 +425,13 @@ impl Lens {
         self.next = Some(now + self.wait);
         // A wallpaper that holds still looks the same as it did, so there's nothing to draw.
         was != self.still || moved
+    }
+
+    /// The wallpaper changed: it's looked at again at the next `watch`.
+    pub fn recheck(&mut self) {
+        self.next = None;
+        // And once more soon after, in case Windows hasn't drawn the new one yet.
+        self.check_again = true;
     }
 
     /// Lets go of the wallpaper.
@@ -434,7 +448,7 @@ impl Lens {
             && !self.covered
         {
             let room = self.room.map(|gap| gap as f32);
-            paint_within(canvas, picture, origin, bar, self.style, scale, room);
+            paint_within(canvas, picture, origin, bar, self.style, scale, room, true);
         }
     }
 }
@@ -479,31 +493,31 @@ fn read(wanted: &[(RECT, Style, bool)]) -> Vec<Option<Picture>> {
     pictures.unwrap_or_else(|| wanted.iter().map(|_| None).collect())
 }
 
-/// Limani's panels that give way to one another: opening one puts the others away, so one that's
+/// Macbar's panels that give way to one another: opening one puts the others away, so one that's
 /// still on the screen doesn't belong in the next one's picture.
 const PASSING: [&str; 9] = [
-    "LimaniApps",
-    "LimaniSpotlight",
-    "LimaniControlCenter",
-    "LimaniPlayer",
-    "LimaniNotifications",
-    "LimaniStack",
-    "LimaniSwitcher",
-    "LimaniPreview",
-    "LimaniLabel",
+    "MacbarApps",
+    "MacbarSpotlight",
+    "MacbarControlCenter",
+    "MacbarPlayer",
+    "MacbarNotifications",
+    "MacbarStack",
+    "MacbarSwitcher",
+    "MacbarPreview",
+    "MacbarLabel",
 ];
 
 /// Takes `area` of the screen as it looks now, windows and all: what a panel about to open
 /// there will have behind it.
 pub fn behind(area: RECT, style: Style) -> Option<Picture> {
-    without(passing(None, &["LimaniMenu"]), || screen(area, style))
+    without(passing(None, &["MacbarMenu"]), || screen(area, style))
 }
 
 /// As `behind`, for a panel opening over a Dock icon, without the Dock: the icon is magnified
 /// as the picture is taken, and would stay in the panel's edge once it has shrunk.
 pub fn behind_over_dock(area: RECT) -> Option<Picture> {
     // The tiles of minimized windows are magnified with it, on a window of their own.
-    let hidden = passing(None, &["LimaniMenu", "LimaniDock", "LimaniTiles"]);
+    let hidden = passing(None, &["MacbarMenu", "MacbarDock", "MacbarTiles"]);
     without(hidden, || screen(area, PANEL))
 }
 
@@ -550,7 +564,7 @@ fn without<T>(hidden: Vec<HWND>, picture: impl FnOnce() -> T) -> T {
     picture
 }
 
-/// Limani's passing windows on the screen, and those of the classes `also`, each with the glass
+/// Macbar's passing windows on the screen, and those of the classes `also`, each with the glass
 /// under it, leaving out one that `from` is within.
 fn passing(from: Option<POINT>, also: &'static [&'static str]) -> Vec<HWND> {
     struct Search {
@@ -576,7 +590,7 @@ fn passing(from: Option<POINT>, also: &'static [&'static str]) -> Vec<HWND> {
             search.found.push(hwnd);
             let mut next = unsafe { GetWindow(hwnd, GW_HWNDNEXT) };
             while let Ok(glass) = next
-                && crate::running::class_name(glass) == "LimaniGlass"
+                && crate::running::class_name(glass) == "MacbarGlass"
             {
                 search.found.push(glass);
                 next = unsafe { GetWindow(glass, GW_HWNDNEXT) };
@@ -837,11 +851,13 @@ pub fn paint(
     scale: f32,
 ) {
     let room = [f32::INFINITY; 4];
-    paint_within(canvas, picture, origin, bar, style, scale, room);
+    paint_within(canvas, picture, origin, bar, style, scale, room, true);
 }
 
 /// As `paint`, with the edge looking no further out than `room` on the left, top, right and
-/// bottom.
+/// bottom. With `quick`, whole rows along the straight edges are worked out at once; without,
+/// every pixel on its own, which only a test does, to see that both look alike.
+#[allow(clippy::too_many_arguments)]
 fn paint_within(
     canvas: &mut Pixmap,
     picture: &Picture,
@@ -850,6 +866,7 @@ fn paint_within(
     style: Style,
     scale: f32,
     room: [f32; 4],
+    quick: bool,
 ) {
     if picture.outdated() || !picture.holds(origin, bar) {
         return;
@@ -865,15 +882,17 @@ fn paint_within(
     let (cx, cy) = (bar.left + hw, bar.top + hh);
     let radius = bar.radius.min(hw).min(hh);
     let sheen_depth = (bar.height * 0.22).min(32.0);
-    // The flat middle, where there's nothing to work out: most of a large panel.
-    let inset = reach.max(8.0).max(radius);
+    // The flat middle, where there's nothing to work out: most of a large panel. Only the rows
+    // level with the round corners keep as clear of the sides as those reach.
+    let side = reach.max(8.0);
+    let inset = side.max(radius);
     let above = if style.lit {
-        inset.max(sheen_depth)
+        side.max(sheen_depth)
     } else {
-        inset
+        side
     };
-    let flat_x = bar.left + inset..bar.left + bar.width - inset;
-    let flat_y = bar.top + above..bar.top + bar.height - inset;
+    let flat_y = bar.top + above..bar.top + bar.height - side;
+    let straight_y = bar.top + radius..bar.top + bar.height - radius;
     let columns = canvas.width() as usize;
     let xs = (bar.left.floor().max(0.0) as usize)..((bar.left + bar.width).ceil() as usize);
     let ys = (bar.top.floor().max(0.0) as usize)..((bar.top + bar.height).ceil() as usize);
@@ -884,10 +903,85 @@ fn paint_within(
     let pixels = canvas.pixels_mut();
     // A picture's shrink is a power of two.
     let shift = picture.shrink.trailing_zeros();
+    // How bright the lit edge is `across` the panel from its top left to its bottom right:
+    // bright at both, faint between.
+    let lit_at = |across: f32| {
+        if across < 0.35 {
+            rim[0] + (rim[1] - rim[0]) * across / 0.35
+        } else if across < 0.65 {
+            rim[1] + (rim[2] - rim[1]) * (across - 0.35) / 0.3
+        } else {
+            rim[2] + (rim[3] - rim[2]) * (across - 0.65) / 0.35
+        }
+    };
+    // Between these, the nearest edge is the top or the bottom one, so all that changes along
+    // a row is the picture and the lit edge.
+    let straight = {
+        let from = (bar.left + hh.max(inset)).ceil().max(xs.start as f32) as usize;
+        let to = (bar.left + bar.width - hh.max(inset)).floor().max(0.0) as usize;
+        if quick && picture.shrink == 1 {
+            from..to.clamp(from, xs.end.max(from))
+        } else {
+            0..0
+        }
+    };
     for y in ys {
         let py = y as f32 + 0.5;
         let row = picture.row(origin.y + y as i32);
+        let clear = if straight_y.contains(&py) {
+            side
+        } else {
+            inset
+        };
+        let flat_x = bar.left + clear..bar.left + bar.width - clear;
+        if !straight.is_empty() && !flat_y.contains(&py) {
+            let depth_in = hh - (py - cy).abs();
+            let cover = (0.5 + depth_in).clamp(0.0, 1.0);
+            let depth = depth_in.max(0.0);
+            let bend = (1.0 - depth / reach).max(0.0).powi(3);
+            let down = if py < cy { -top } else { bottom };
+            let height = picture.height();
+            let at = (origin.y as f32 + py + bend * down - picture.area.top as f32 - 0.5)
+                .clamp(0.0, height as f32 - 1.001);
+            let (upper, part) = (at as usize, at.fract());
+            let width = picture.width();
+            let first = (origin.x + straight.start as i32 - picture.area.left).max(0) as usize;
+            let count = straight.len().min(width.saturating_sub(first));
+            let (above, below) = (
+                &picture.pixels[upper * width + first..][..count],
+                &picture.pixels[(upper + 1) * width + first..][..count],
+            );
+            let sheen_here = if style.lit {
+                (1.0 - (py - bar.top) / sheen_depth).max(0.0) * sheen
+            } else {
+                0.0
+            };
+            let share = (style.lit && depth < 8.0).then(|| edge_share(depth));
+            let line = &mut pixels[y * columns + straight.start..][..count];
+            for (i, pixel) in line.iter_mut().enumerate() {
+                let under = *pixel;
+                if cover <= 0.0 || under.alpha() == 255 {
+                    continue;
+                }
+                let mut light = sheen_here;
+                if let Some(share) = share {
+                    let px = (straight.start + i) as f32 + 0.5;
+                    let across = ((px - bar.left) / bar.width + (py - bar.top) / bar.height) / 2.0;
+                    light = light.max(lit_at(across) * share);
+                }
+                let light = light / 255.0;
+                let colour: [f32; 3] = std::array::from_fn(|c| {
+                    let (a, b) = (f32::from(above[i][c]), f32::from(below[i][c]));
+                    let seen = a + (b - a) * part;
+                    seen + (255.0 - seen) * light
+                });
+                *pixel = behind_pixel(under, colour, cover);
+            }
+        }
         for x in xs.clone() {
+            if straight.contains(&x) && !flat_y.contains(&py) {
+                continue;
+            }
             let px = x as f32 + 0.5;
             if flat_x.contains(&px) && flat_y.contains(&py) {
                 let under = pixels[y * columns + x];
@@ -942,42 +1036,41 @@ fn paint_within(
                 light = (1.0 - (py - bar.top) / sheen_depth).max(0.0) * sheen;
             }
             if style.lit && depth < 8.0 {
-                // Bright at the top left and bottom right, faint between.
                 let across = ((px - bar.left) / bar.width + (py - bar.top) / bar.height) / 2.0;
-                let lit = if across < 0.35 {
-                    rim[0] + (rim[1] - rim[0]) * across / 0.35
-                } else if across < 0.65 {
-                    rim[1] + (rim[2] - rim[1]) * (across - 0.35) / 0.3
-                } else {
-                    rim[2] + (rim[3] - rim[2]) * (across - 0.65) / 0.35
-                };
-                let share = match depth {
-                    d if d < 1.3 => 1.0,
-                    d if d < 3.0 => 0.34,
-                    d if d < 5.0 => 0.16,
-                    _ => 0.07,
-                };
-                light = f32::max(light, lit * share);
+                light = f32::max(light, lit_at(across) * edge_share(depth));
             }
             for c in &mut colour {
                 *c += (255.0 - *c) * light / 255.0;
             }
-            // Behind what's there already: the icons, words and lines stay on top.
-            let room = 1.0 - f32::from(under.alpha()) / 255.0;
-            let alpha = (f32::from(under.alpha()) + 255.0 * cover * room).round() as u8;
-            let add = |was: u8, new: f32| {
-                ((f32::from(was) + new * cover * room).round() as u8).min(alpha)
-            };
-            if let Some(pixel) = PremultipliedColorU8::from_rgba(
-                add(under.red(), colour[0]),
-                add(under.green(), colour[1]),
-                add(under.blue(), colour[2]),
-                alpha,
-            ) {
-                pixels[y * columns + x] = pixel;
-            }
+            pixels[y * columns + x] = behind_pixel(under, colour, cover);
         }
     }
+}
+
+/// How much of the lit edge's light is left `depth` pixels inside the edge.
+fn edge_share(depth: f32) -> f32 {
+    match depth {
+        d if d < 1.3 => 1.0,
+        d if d < 3.0 => 0.34,
+        d if d < 5.0 => 0.16,
+        _ => 0.07,
+    }
+}
+
+/// `colour` behind what's in `under` already, over `cover` of the pixel: the icons, words and
+/// lines stay on top.
+fn behind_pixel(under: PremultipliedColorU8, colour: [f32; 3], cover: f32) -> PremultipliedColorU8 {
+    let room = 1.0 - f32::from(under.alpha()) / 255.0;
+    // Half up, as rounding does, without a call for each.
+    let alpha = (f32::from(under.alpha()) + 255.0 * cover * room + 0.5) as u8;
+    let add = |was: u8, new: f32| ((f32::from(was) + new * cover * room + 0.5) as u8).min(alpha);
+    PremultipliedColorU8::from_rgba(
+        add(under.red(), colour[0]),
+        add(under.green(), colour[1]),
+        add(under.blue(), colour[2]),
+        alpha,
+    )
+    .unwrap_or(under)
 }
 
 /// Further than any edge looks out.
@@ -1022,10 +1115,10 @@ fn around(bar: RECT) -> Around {
             || !crate::running::is_taskbar_window(hwnd)
             || crate::running::is_minimized(hwnd)
             || (crate::running::is_own(hwnd)
-                // Limani's own windows that are used as apps are.
+                // Macbar's own windows that are used as apps are.
                 && !matches!(
                     crate::running::class_name(hwnd).as_str(),
-                    "LimaniSettings" | "LimaniQuickLook"
+                    "MacbarSettings" | "MacbarQuickLook"
                 ))
         {
             return true.into();
@@ -1067,6 +1160,17 @@ mod tests {
     use windows::Win32::Foundation::LRESULT;
 
     #[test]
+    fn a_covered_glass_waits_for_nothing() {
+        let mut lens = Lens::new(DOCK);
+        assert!(lens.due_at().is_some_and(|at| at <= Instant::now()));
+        let later = Instant::now() + STILL;
+        lens.next = Some(later);
+        assert_eq!(lens.due_at(), Some(later));
+        lens.note(true, false);
+        assert_eq!(lens.due_at(), None);
+    }
+
+    #[test]
     fn only_a_window_over_the_bar_makes_it_solid() {
         let mut lens = Lens::new(DOCK);
         lens.note(false, true);
@@ -1106,11 +1210,98 @@ mod tests {
         let draw = |room| {
             let mut canvas = Pixmap::new(240, 100).unwrap();
             let origin = POINT::default();
-            paint_within(&mut canvas, &picture, origin, &BAR, DOCK, 1.0, room);
+            paint_within(&mut canvas, &picture, origin, &BAR, DOCK, 1.0, room, true);
             canvas.pixel(48, 68).unwrap().red()
         };
         assert!(draw([f32::INFINITY; 4]) < 44);
         assert!(draw([0.0; 4]).abs_diff(48) <= 1);
+    }
+
+    #[test]
+    fn whole_rows_at_once_look_like_every_pixel_on_its_own() {
+        let mut picture = gradient(rect(-40, -40, 460, 160));
+        for (i, pixel) in picture.pixels.iter_mut().enumerate() {
+            pixel[2] = (i * 7 % 251) as u8;
+        }
+        let bars = [
+            (DOCK, 30.4, 21.7, 341.3, 84.0, 26.0),
+            (DOCK, 10.0, 5.0, 400.0, 101.0, 30.0),
+            (MENU_BAR, -40.0, -40.0, 500.0, 75.0, 0.0),
+            (TILE, 20.0, 20.0, 60.0, 70.0, 20.0),
+        ];
+        for (style, left, top, width, height, radius) in bars {
+            let bar = Bar {
+                left,
+                top,
+                width,
+                height,
+                radius,
+            };
+            let draw = |quick| {
+                let mut canvas = Pixmap::new(420, 120).unwrap();
+                // Something half see-through is there already.
+                for pixel in &mut canvas.pixels_mut()[4000..9000] {
+                    *pixel = PremultipliedColorU8::from_rgba(60, 20, 90, 120).unwrap();
+                }
+                let room = [f32::INFINITY, 12.0, f32::INFINITY, f32::INFINITY];
+                let origin = POINT { x: 3, y: 5 };
+                paint_within(
+                    &mut canvas,
+                    &picture,
+                    origin,
+                    &bar,
+                    style,
+                    1.25,
+                    room,
+                    quick,
+                );
+                canvas
+            };
+            let (quick, slow) = (draw(true), draw(false));
+            for (i, (a, b)) in quick.data().iter().zip(slow.data()).enumerate() {
+                assert!(a.abs_diff(*b) <= 1, "byte {i}: {a} and {b}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "timing, not a check: run with --nocapture"]
+    fn time_the_glass() {
+        let time = |name: &str, width: u32, height: u32, bar: Bar, style: Style| {
+            let picture = gradient(rect(-40, -40, width as i32 + 40, height as i32 + 40));
+            let mut canvas = Pixmap::new(width, height).unwrap();
+            let start = Instant::now();
+            for _ in 0..200 {
+                canvas.fill(tiny_skia::Color::TRANSPARENT);
+                paint(&mut canvas, &picture, POINT::default(), &bar, style, 1.25);
+            }
+            let each = start.elapsed().as_secs_f64() * 1000.0 / 200.0;
+            println!("{name}: {each:.2} ms a frame");
+        };
+        let dock = Bar {
+            left: 60.0,
+            top: 30.0,
+            width: 914.0,
+            height: 84.0,
+            radius: 26.0,
+        };
+        time("dock", 1034, 118, dock, DOCK);
+        let top = Bar {
+            left: -40.0,
+            top: -40.0,
+            width: 2000.0,
+            height: 75.0,
+            radius: 0.0,
+        };
+        time("menu bar", 1920, 35, top, MENU_BAR);
+        let panel = Bar {
+            left: 0.0,
+            top: 0.0,
+            width: 850.0,
+            height: 500.0,
+            radius: 20.0,
+        };
+        time("search panel", 850, 500, panel, PANEL);
     }
 
     #[test]
@@ -1301,11 +1492,11 @@ mod tests {
             DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE,
             WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
         };
-        crate::win::register(crate::win::bare_class(w!("LimaniSpotlight"), plain));
+        crate::win::register(crate::win::bare_class(w!("MacbarSpotlight"), plain));
         let hwnd = crate::win::popup(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-            w!("LimaniSpotlight"),
-            w!("Limani"),
+            w!("MacbarSpotlight"),
+            w!("Macbar"),
         )
         .unwrap();
         let mut red = Pixmap::new(80, 80).unwrap();
@@ -1343,7 +1534,7 @@ mod tests {
             };
             let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         }
-        let dock = unsafe { FindWindowW(w!("LimaniDock"), None) }.unwrap();
+        let dock = unsafe { FindWindowW(w!("MacbarDock"), None) }.unwrap();
         let mut window = RECT::default();
         unsafe { GetWindowRect(dock, &mut window) }.unwrap();
         let area = widened(window);

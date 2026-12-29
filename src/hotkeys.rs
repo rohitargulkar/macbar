@@ -2,7 +2,7 @@
 //! first ten apps (Win+Shift+number a new window of one), as the taskbar's do for its buttons,
 //! Win+S opens Spotlight instead of Windows Search, and a tap of the Windows key alone opens
 //! Apps (or Spotlight) instead of the Start menu (Ctrl+Esc still opens Start). With the app
-//! switcher on, Alt+Tab opens Limani's switcher instead of Windows'. While a full-screen app
+//! switcher on, Alt+Tab opens Macbar's switcher instead of Windows'. While a full-screen app
 //! (a game or video) is in front, every key but Force Quit's (Ctrl+Alt+Esc) stays Windows' own. A low-level keyboard hook
 //! catches the keys before Windows does, on a thread of its own; the hook only notes them and
 //! posts a message, so typing never waits on the dock.
@@ -102,7 +102,7 @@ pub struct Shortcuts {
     pub numbers: bool,
     /// Win+S opens Spotlight (or, off, Windows Search).
     pub win_s: bool,
-    /// Alt+Tab opens Limani's app switcher (or, off, Windows' own).
+    /// Alt+Tab opens Macbar's app switcher (or, off, Windows' own).
     pub app_switcher: bool,
     pub win_tap: WinTap,
     pub cycle_windows: bool,
@@ -554,13 +554,13 @@ fn quick_look_takes(
 ) -> bool {
     if space {
         // The file list also says it's File Explorer's: the keyboard may be in a name being typed.
-        return list_focused() || (open && front_class() == "LimaniQuickLook");
+        return list_focused() || (open && front_class() == "MacbarQuickLook");
     }
     escape
         && open
         && matches!(
             front_class().as_str(),
-            "LimaniQuickLook" | "CabinetWClass" | "Progman" | "WorkerW"
+            "MacbarQuickLook" | "CabinetWClass" | "Progman" | "WorkerW"
         )
 }
 
@@ -778,7 +778,7 @@ mod tests {
             true,
             false,
             true,
-            class("LimaniQuickLook"),
+            class("MacbarQuickLook"),
             || false
         ));
         // Esc closes it from File Explorer or from itself, and is any other window's own.
@@ -793,7 +793,7 @@ mod tests {
             false,
             true,
             true,
-            class("LimaniQuickLook"),
+            class("MacbarQuickLook"),
             || false
         ));
         assert!(!quick_look_takes(

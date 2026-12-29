@@ -67,8 +67,8 @@ pub fn show() {
         crate::running::activate(hwnd);
         return;
     }
-    crate::win::register(crate::win::class(w!("LimaniAbout"), about_proc));
-    let Some(d) = Dialog::new(w!("LimaniAbout"), w!("About This PC")) else {
+    crate::win::register(crate::win::class(w!("MacbarAbout"), about_proc));
+    let Some(d) = Dialog::new(w!("MacbarAbout"), w!("About This PC")) else {
         return;
     };
     let hwnd = d.hwnd;
@@ -540,7 +540,7 @@ unsafe extern "system" fn about_proc(
             });
             LRESULT(0)
         }
-        // A hand over what can be clicked, as in the rest of Limani.
+        // A hand over what can be clicked, as in the rest of Macbar.
         WM_SETCURSOR if crate::win::over_inside(lparam) => {
             let (x, y) = crate::win::cursor_in(hwnd);
             let over = with(|s| s.button_at(x, y).is_some()).unwrap_or(false);

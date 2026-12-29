@@ -926,7 +926,7 @@ mod tests {
         zip.extend((table.len() as u32).to_le_bytes());
         zip.extend(offset.to_le_bytes());
         zip.extend([0, 0]);
-        let path = std::env::temp_dir().join("limani-test.zip");
+        let path = std::env::temp_dir().join("macbar-test.zip");
         std::fs::write(&path, zip).unwrap();
         let entries = zip_entries(path.to_str().unwrap()).unwrap();
         let _ = std::fs::remove_file(&path);
@@ -937,7 +937,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "reads the file given in LIMANI_FILE"]
+    #[ignore = "reads the file given in MACBAR_FILE"]
     fn probe_file() {
         let _ = unsafe {
             windows::Win32::System::Com::CoInitializeEx(
@@ -945,7 +945,7 @@ mod tests {
                 windows::Win32::System::Com::COINIT_MULTITHREADED,
             )
         };
-        let path = std::env::var("LIMANI_FILE").unwrap();
+        let path = std::env::var("MACBAR_FILE").unwrap();
         let started = std::time::Instant::now();
         match load(&path) {
             Loaded::Picture(frames) => {

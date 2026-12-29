@@ -128,7 +128,7 @@ impl Tiles {
         }
     }
 
-    /// Lets every thumbnail go, as Limani quits.
+    /// Lets every thumbnail go, as Macbar quits.
     pub fn clear(&mut self) {
         for thumb in self.thumbs.drain(..) {
             unsafe {

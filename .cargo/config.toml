@@ -1,4 +1,5 @@
-# Builds Microsoft's C runtime into limani.exe, so it starts on a PC without the
+# Builds Microsoft's C runtime into macbar.exe, so it starts on a PC without the
 # Visual C++ Redistributable.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+# This build is only for this PC: its processor draws several pixels at once with AVX2.
+rustflags = ["-C", "target-feature=+crt-static", "-C", "target-cpu=x86-64-v3"]

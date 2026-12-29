@@ -327,7 +327,7 @@ mod tests {
     #[test]
     #[ignore = "touches the file system and opens Notepad"]
     fn shell_drop_handlers_take_files() {
-        let dir = std::env::temp_dir().join("limani-drop-test");
+        let dir = std::env::temp_dir().join("macbar-drop-test");
         let into = dir.join("into");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&into).unwrap();
@@ -359,7 +359,7 @@ mod tests {
                 exe: None,
             })
         };
-        let opened = if std::env::var("LIMANI_DROP_APP").as_deref() == Ok("exe") {
+        let opened = if std::env::var("MACBAR_DROP_APP").as_deref() == Ok("exe") {
             app(r"C:\Windows\System32\notepad.exe", None).open_files(&data)
         } else {
             app(

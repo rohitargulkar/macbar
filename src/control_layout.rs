@@ -17,11 +17,14 @@ pub enum Kind {
     Focus,
     Display,
     Sound,
+    Battery,
+    Search,
+    Language,
     QuickSettings,
 }
 
 /// Every control, in the order they're offered for adding.
-pub const ALL: [Kind; 12] = [
+pub const ALL: [Kind; 15] = [
     Kind::Wifi,
     Kind::Music,
     Kind::Bluetooth,
@@ -33,6 +36,9 @@ pub const ALL: [Kind; 12] = [
     Kind::Focus,
     Kind::Display,
     Kind::Sound,
+    Kind::Battery,
+    Kind::Search,
+    Kind::Language,
     Kind::QuickSettings,
 ];
 
@@ -54,6 +60,9 @@ impl Kind {
             Kind::Focus => "do_not_disturb",
             Kind::Display => "display",
             Kind::Sound => "sound",
+            Kind::Battery => "battery",
+            Kind::Search => "search",
+            Kind::Language => "language",
             Kind::QuickSettings => "quick_settings",
         }
     }
@@ -72,6 +81,9 @@ impl Kind {
             Kind::Focus => "Do Not Disturb",
             Kind::Display => "Display",
             Kind::Sound => "Sound",
+            Kind::Battery => "Battery",
+            Kind::Search => "Spotlight",
+            Kind::Language => "Text Input",
             Kind::QuickSettings => "Quick Settings",
         }
     }
@@ -80,7 +92,7 @@ impl Kind {
     /// each screen.
     pub fn span(self) -> (usize, usize) {
         match self {
-            Kind::Wifi | Kind::Bluetooth | Kind::Nearby | Kind::Focus => (2, 1),
+            Kind::Wifi | Kind::Bluetooth | Kind::Nearby | Kind::Focus | Kind::Battery => (2, 1),
             Kind::Music => (2, 2),
             Kind::Display | Kind::Sound => (COLUMNS, 1),
             _ => (1, 1),
@@ -99,7 +111,8 @@ impl Item for Kind {
 /// The controls shown, in order.
 pub type Controls = Arrangement<Kind, { ALL.len() }>;
 
-/// Everything but Windows' Quick Settings, laid out as macOS Tahoe's.
+/// Everything but Windows' Quick Settings, laid out as macOS Tahoe's. The controls a PC may
+/// have nothing for come last, so without them there's no hole among the others.
 pub fn default_controls() -> Controls {
     Controls::of(&ALL[..ALL.len() - 1])
 }
@@ -157,6 +170,29 @@ mod tests {
             ]
         );
         assert_eq!(shown.hidden(), [Kind::QuickSettings]);
+        // All of it, with one screen's slider: the last row is full too.
+        let spans: Vec<_> = shown.shown().iter().map(|k| k.span()).collect();
+        let places = pack(&spans);
+        assert_eq!(places[9..], [(0, 4), (0, 5), (0, 6), (2, 6), (3, 6)]);
+    }
+
+    #[test]
+    fn a_list_saved_before_there_were_more_controls_still_reads() {
+        let old = "wifi, now_playing, bluetooth, nearby_sharing, task_view, screen_mirroring, \
+                   dark_mode, screenshot, do_not_disturb, display, sound";
+        let shown = Controls::parse(old);
+        assert_eq!(shown.to_text(), old);
+        assert_eq!(
+            shown.hidden(),
+            [
+                Kind::Battery,
+                Kind::Search,
+                Kind::Language,
+                Kind::QuickSettings
+            ]
+        );
+        let new = "search, sound, battery, language";
+        assert_eq!(Controls::parse(new).to_text(), new);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The user's dock settings, kept in `%APPDATA%\Limani\settings.ini` as `key = value` lines.
+//! The user's dock settings, kept in `%APPDATA%\Macbar\settings.ini` as `key = value` lines.
 //! The file can be edited by hand; the dock watches it and applies changes as they're saved.
 
 use crate::arrangement::Item;
@@ -30,7 +30,7 @@ pub const GENIE_RANGE: (f32, f32) = (0.25, 2.0);
 /// How long a hidden Dock takes to slide in, in seconds.
 pub const SLIDE_RANGE: (f32, f32) = (0.1, 0.8);
 
-/// A part of Limani that can be turned on and off. A feature gets one only where macOS has
+/// A part of Macbar that can be turned on and off. A feature gets one only where macOS has
 /// such a switch or Windows users need it; adding one means adding it here and to `FEATURES`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {
@@ -98,6 +98,7 @@ pub enum Feature {
     MusicVisualizer,
     SeasonIdle,
     SeasonDesktop,
+    DynamicIsland,
 }
 
 /// Each feature's key in the settings file, whether it starts on, and the file's comment.
@@ -126,7 +127,7 @@ const fn off(feature: Feature, key: &'static str, comment: &'static str) -> Feat
 }
 
 /// Every feature, in the order the settings file lists them; `Feature as usize` indexes it.
-pub const FEATURES: [FeatureInfo; 64] = [
+pub const FEATURES: [FeatureInfo; 65] = [
     on(
         Feature::ShowPreviews,
         "show_previews",
@@ -135,7 +136,7 @@ pub const FEATURES: [FeatureInfo; 64] = [
     on(
         Feature::Glass,
         "glass",
-        "what's behind the Dock, the menu bar and Limani's panels shows through, blurred and bent at the edges (the menu bar is clear unless menu_bar_background is on); needs Windows' Transparency effects",
+        "what's behind the Dock, the menu bar and Macbar's panels shows through, blurred and bent at the edges (the menu bar is clear unless menu_bar_background is on); needs Windows' Transparency effects",
     ),
     on(
         Feature::ShowIndicators,
@@ -152,7 +153,7 @@ pub const FEATURES: [FeatureInfo; 64] = [
         "bounce_for_attention",
         "an app that needs you (its taskbar button would flash) bounces until you go to it",
     ),
-    on(
+    off(
         Feature::MinimizeAnimation,
         "minimize_animation",
         "windows shrink into their icon when minimized from the Dock",
@@ -202,10 +203,10 @@ pub const FEATURES: [FeatureInfo; 64] = [
         "menu_bar_status",
         "network, volume and battery in the menu bar",
     ),
-    on(
+    off(
         Feature::MenuBarVolume,
         "menu_bar_volume",
-        "the speaker among them",
+        "the speaker among them, and not only the sound in Control Center",
     ),
     on(
         Feature::MenuBarNetwork,
@@ -267,20 +268,20 @@ pub const FEATURES: [FeatureInfo; 64] = [
         "menu_bar_stats",
         "how busy the processor is, memory in use and network speed in the menu bar; click for more",
     ),
-    on(
+    off(
         Feature::MenuBarLanguage,
         "menu_bar_language",
-        "the keyboard language in the menu bar, as macOS's input menu; click it to switch",
+        "the keyboard language in the menu bar, as macOS's input menu, and not only in Control Center; click it to switch",
     ),
     on(
         Feature::ControlCenter,
         "menu_bar_control_center",
         "Control Center in the menu bar: Wi-Fi, Bluetooth, brightness, sound and what's playing",
     ),
-    on(
+    off(
         Feature::MenuBarSpotlight,
         "menu_bar_spotlight",
-        "a magnifying glass in the menu bar that opens Spotlight",
+        "a magnifying glass in the menu bar that opens Spotlight, and not only in Control Center",
     ),
     on(
         Feature::WallpaperTint,
@@ -297,7 +298,7 @@ pub const FEATURES: [FeatureInfo; 64] = [
         "menu_bar_wifi_menu",
         "a Wi-Fi icon in the menu bar, on a PC with Wi-Fi, opening the Wi-Fi menu: on or off, and networks to join",
     ),
-    off(
+    on(
         Feature::MenuBarBackground,
         "menu_bar_background",
         "the menu bar is blurred like the Dock; off, as on macOS, it's see-through and its text turns black or white to suit the wallpaper. Needs glass; without it the bar is solid",
@@ -362,7 +363,7 @@ pub const FEATURES: [FeatureInfo; 64] = [
         "force_quit_window",
         "Ctrl+Alt+Esc and the system menu open a Force Quit window, as Cmd+Option+Esc on macOS",
     ),
-    on(
+    off(
         Feature::HideShortcuts,
         "hide_shortcuts",
         "Win+H hides the app in front and Win+Alt+H every other app, as Cmd+H and Cmd+Option+H on macOS (instead of Windows' voice typing)",
@@ -385,7 +386,7 @@ pub const FEATURES: [FeatureInfo; 64] = [
     on(
         Feature::NotificationCenter,
         "notification_center",
-        "clicking the clock opens Limani's Notification Center, with widgets and a calendar; off, it opens Windows' own",
+        "clicking the clock opens Macbar's Notification Center, with widgets and a calendar; off, it opens Windows' own",
     ),
     on(
         Feature::QuickLook,
@@ -397,7 +398,7 @@ pub const FEATURES: [FeatureInfo; 64] = [
         "show_badges",
         "the badges apps put on their taskbar buttons, such as unread counts, show on their Dock icons",
     ),
-    on(
+    off(
         Feature::ShakePointer,
         "shake_to_find_pointer",
         "shaking the mouse makes the pointer big for a moment, as on macOS; never over full-screen games",
@@ -435,7 +436,7 @@ pub const FEATURES: [FeatureInfo; 64] = [
     off(
         Feature::MusicVisualizer,
         "music_visualizer",
-        "four bars beside the title in the menu bar's Now Playing item that move to the music; Limani listens to what the PC plays only while something plays and the bar shows, in memory, and keeps none of it",
+        "four bars beside the title in the menu bar's Now Playing item that move to the music; Macbar listens to what the PC plays only while something plays and the bar shows, in memory, and keeps none of it",
     ),
     on(
         Feature::SeasonIdle,
@@ -446,6 +447,11 @@ pub const FEATURES: [FeatureInfo; 64] = [
         Feature::SeasonDesktop,
         "season_desktop_only",
         "with season_only_when_away off, the season effect goes while windows fill the Dock's screen, so it only shows over the desktop and smaller windows; off, it shows over everything but full-screen apps",
+    ),
+    on(
+        Feature::DynamicIsland,
+        "dynamic_island",
+        "a black pill in the middle of the menu bar, as at the top of an iPhone, shows apps that need you, a running timer and what's playing, in place of the bar's own items; it grows under the pointer",
     ),
 ];
 
@@ -495,7 +501,7 @@ pub struct Settings {
     pub hide_over_maximized: bool,
     /// The same for the menu bar.
     pub bar_over_maximized: bool,
-    /// Limani starts when the user logs in.
+    /// Macbar starts when the user logs in.
     pub start_at_login: bool,
     /// What a tap of the Windows key alone opens.
     pub win_key: WinTap,
@@ -512,7 +518,7 @@ pub struct Settings {
     pub corners: [Action; 4],
     /// How the Downloads stack opens.
     pub downloads_view: crate::stack::View,
-    /// Light or dark, for Limani's own Dock, menu bar and windows.
+    /// Light or dark, for Macbar's own Dock, menu bar and windows.
     pub appearance: Appearance,
     /// The colour of switches, highlighted rows, default buttons and selections.
     pub accent: Accent,
@@ -801,10 +807,10 @@ impl LiquidGlass {
     }
 }
 
-/// Whether Limani looks light or dark.
+/// Whether Macbar looks light or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Appearance {
-    /// As Windows' own mode for the taskbar and Start, which Limani stands in for.
+    /// As Windows' own mode for the taskbar and Start, which Macbar stands in for.
     #[default]
     Auto,
     Light,
@@ -938,7 +944,7 @@ pub enum WinTap {
     #[default]
     Apps,
     Spotlight,
-    /// Windows' own Start menu, as without Limani.
+    /// Windows' own Start menu, as without Macbar.
     Start,
 }
 
@@ -1285,11 +1291,11 @@ impl Default for Settings {
             genie_seconds: 0.5,
             magnification: 1.75,
             magnify: true,
-            hide_menu_bar: true,
+            hide_menu_bar: false,
             hide_over_maximized: true,
-            bar_over_maximized: true,
+            bar_over_maximized: false,
             start_at_login: true,
-            win_key: WinTap::Apps,
+            win_key: WinTap::Spotlight,
             search_engine: SearchEngine::Automatic,
             spotlight_shortcut: None,
             dock_on: DockOn::Pointer,
@@ -1347,7 +1353,16 @@ impl Settings {
 
     fn read_from(path: &Path) -> Option<Self> {
         match crate::files::read(path) {
-            crate::files::Read::Text(text) => Some(Self::parse(&text)),
+            crate::files::Read::Text(text) => {
+                let settings = Self::parse(&text);
+                // Saved at once with the line that says so, so the basics move only this once
+                // and what the user chooses from here on stands. A file with nothing in it may
+                // be one an editor is about to fill, and isn't written over.
+                if !basics_moved(&text) && Self::has_ours(&text) {
+                    settings.save_to(path);
+                }
+                Some(settings)
+            }
             crate::files::Read::Missing => {
                 let settings = Self::default();
                 settings.save_to(path);
@@ -1359,6 +1374,13 @@ impl Settings {
 
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        // In a file from before they moved, the basics are in the bar unless it says not.
+        let basics_moved = basics_moved(text);
+        if !basics_moved {
+            for feature in BASICS {
+                settings.features.set(feature, true);
+            }
+        }
         // Before there was a choice, a switch: off meant Start.
         let mut old_win_key: Option<bool> = None;
         let mut win_key_given = false;
@@ -1545,12 +1567,43 @@ impl Settings {
                 .controls
                 .replace(Kind::Screenshot, Kind::QuickSettings);
         }
+        if !basics_moved {
+            settings.move_basics();
+        }
         settings
     }
 
-    /// The settings in a file somebody gave, if it holds any: a file with no setting of Limani's
+    /// Moves the basics from the menu bar to Control Center, for a file from before they lived
+    /// there.
+    fn move_basics(&mut self) {
+        let order = default_controls();
+        for key in ["search", "battery", "language", "sound"] {
+            // Who had taken the sound out of the bar decided about Control Center's too.
+            if key == "sound" && !self.has(Feature::MenuBarVolume) {
+                continue;
+            }
+            // One this Macbar doesn't have is passed over.
+            let mut known = crate::control_layout::ALL.into_iter();
+            if let Some(kind) = known.find(|kind| kind.key() == key) {
+                self.controls.add_as_in(kind, &order);
+            }
+        }
+        // Without Control Center in the bar, the bar is the only place to click them.
+        if self.has(Feature::ControlCenter) {
+            for feature in BASICS {
+                self.features.set(feature, false);
+            }
+        }
+    }
+
+    /// The settings in a file somebody gave, if it holds any: a file with no setting of Macbar's
     /// in it isn't one, and would only put every setting back to its default.
     pub fn from_file(text: &str) -> Option<Self> {
+        Self::has_ours(text).then(|| Self::parse(text))
+    }
+
+    /// Whether `text` holds any setting of Macbar's.
+    fn has_ours(text: &str) -> bool {
         let key = |line: &str| {
             let line = line.trim();
             (!line.starts_with('#')).then(|| line.split_once('=').map(|(k, _)| k.trim().to_owned()))
@@ -1560,16 +1613,18 @@ impl Settings {
             .lines()
             .filter_map(|l| key(l).flatten())
             .collect();
-        let holds = text
-            .lines()
+        text.lines()
             .filter_map(|l| key(l).flatten())
-            .any(|k| ours.contains(&k));
-        holds.then(|| Self::parse(text))
+            .any(|k| ours.contains(&k))
     }
 
     pub fn to_text(self) -> String {
         let mut text = format!(
-            "# Limani dock settings. Changes apply as soon as the file is saved.\n\
+            "# Macbar dock settings. Changes apply as soon as the file is saved.\n\
+             \n\
+             # Search, sound and the keyboard language have moved from the menu bar to Control\n\
+             # Center. Leave this line in: without it they are moved there again.\n\
+             {BASICS_MOVED} = 1\n\
              \n\
              # Resting icon size in pixels at 100% display scaling ({MIN_ICON}-{MAX_ICON}).\n\
              icon_size = {}\n\
@@ -1598,7 +1653,7 @@ impl Settings {
              # The same for the menu bar.\n\
              menu_bar_over_maximized = {}\n\
              \n\
-             # 1: Limani starts when you log in. 0: it doesn't.\n\
+             # 1: Macbar starts when you log in. 0: it doesn't.\n\
              start_at_login = {}\n\
              \n\
              # What a tap of the Windows key alone opens: apps, spotlight or start.\n\
@@ -1736,12 +1791,30 @@ impl Settings {
     }
 }
 
+/// What the menu bar leaves to Control Center, unless the user wants it in the bar as well.
+const BASICS: [Feature; 3] = [
+    Feature::MenuBarVolume,
+    Feature::MenuBarSpotlight,
+    Feature::MenuBarLanguage,
+];
+
+/// The line that says the basics have moved. It stands first in the file, so a file read while
+/// an editor is still writing it has it too.
+const BASICS_MOVED: &str = "basics_in_control_center";
+
+/// Whether the settings in `text` are from after the basics moved to Control Center.
+fn basics_moved(text: &str) -> bool {
+    text.lines()
+        .filter_map(|line| line.split_once('='))
+        .any(|(key, value)| key.trim() == BASICS_MOVED && value.trim() == "1")
+}
+
 /// The settings file is there but couldn't be read the last time it was looked at.
 static UNREADABLE: AtomicBool = AtomicBool::new(false);
 
 pub fn path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Limani").join("settings.ini"))
+    Some(PathBuf::from(appdata).join("Macbar").join("settings.ini"))
 }
 
 /// Signals an event handle whenever something in the settings folder changes.
@@ -1785,7 +1858,7 @@ mod tests {
     use super::*;
 
     fn folder(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("limani-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("macbar-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1816,7 +1889,7 @@ mod tests {
     fn a_file_saved_as_utf16_keeps_its_settings() {
         let dir = folder("settings-utf16");
         let file = dir.join("settings.ini");
-        let text = "icon_size = 61\n";
+        let text = "basics_in_control_center = 1\nicon_size = 61\n";
         let bytes: Vec<u8> = [0xFF, 0xFE]
             .into_iter()
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
@@ -1927,12 +2000,108 @@ mod tests {
         assert_eq!(Settings::parse(&settings.to_text()), settings);
     }
 
+    /// Which of the basics are in the menu bar: sound, Spotlight and the language.
+    fn in_bar(settings: &Settings) -> [bool; 3] {
+        BASICS.map(|feature| settings.has(feature))
+    }
+
+    #[test]
+    fn the_basics_start_in_control_center_and_not_in_the_bar() {
+        for settings in [Settings::default(), Settings::parse("icon_size = 48")] {
+            assert_eq!(in_bar(&settings), [false; 3]);
+            for feature in [
+                Feature::MenuBarStatus,
+                Feature::MenuBarBattery,
+                Feature::MenuBarNetwork,
+                Feature::WifiMenu,
+                Feature::ControlCenter,
+                Feature::MenuBarDate,
+            ] {
+                assert!(settings.has(feature));
+            }
+            assert!(settings.controls == default_controls());
+        }
+    }
+
+    #[test]
+    fn an_older_files_basics_move_to_control_center_once() {
+        let dir = folder("settings-basics");
+        let file = dir.join("settings.ini");
+        let old = "icon_size = 61\nmenu_bar_volume = 1\nmenu_bar_spotlight = 1\n\
+                   menu_bar_language = 1\nmenu_bar_battery = 0\naccent = pink\n\
+                   control_center = display, wifi\n";
+        std::fs::write(&file, old).unwrap();
+        let moved = Settings::read_from(&file).unwrap();
+        assert_eq!(in_bar(&moved), [false; 3]);
+        // The sound was only in the bar, so it goes to its place in Control Center; so do the
+        // others this Macbar has. The user's own order stays.
+        let shown = moved.controls.shown();
+        let at = |kind| shown.iter().position(|&k| k == kind).unwrap();
+        assert!(at(Kind::Display) < at(Kind::Sound) && at(Kind::Display) < at(Kind::Wifi));
+        for kind in crate::control_layout::ALL {
+            if ["search", "battery", "language"].contains(&kind.key()) {
+                assert!(shown.contains(&kind), "{kind:?}");
+            }
+        }
+        // The rest is as it was.
+        assert_eq!((moved.icon_size, moved.accent), (61.0, Accent::Pink));
+        assert!(!moved.has(Feature::MenuBarBattery) && moved.has(Feature::MenuBarDate));
+        // It's in the file, and reads back the same.
+        assert!(basics_moved(&std::fs::read_to_string(&file).unwrap()));
+        assert!(Settings::read_from(&file).unwrap() == moved);
+
+        // What the user chooses then stays, and reading it writes nothing.
+        let mut chosen = moved;
+        chosen.features.set(Feature::MenuBarVolume, true);
+        chosen.features.set(Feature::MenuBarLanguage, true);
+        chosen.controls = Controls::parse("wifi");
+        chosen.save_to(&file);
+        let time = || std::fs::metadata(&file).unwrap().modified().unwrap();
+        let saved = time();
+        assert!(Settings::read_from(&file).unwrap() == chosen);
+        assert_eq!(time(), saved);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_basics_stay_in_a_bar_without_control_center() {
+        // The file says nothing of the language, which was on by itself then.
+        let old = "menu_bar_control_center = 0\nmenu_bar_volume = 1\nmenu_bar_spotlight = 0\n";
+        assert_eq!(in_bar(&Settings::parse(old)), [true, false, true]);
+    }
+
+    #[test]
+    fn sound_the_user_took_out_everywhere_stays_out() {
+        let old = "menu_bar_volume = 0\ncontrol_center = wifi\n";
+        let moved = Settings::parse(old);
+        assert!(!moved.has(Feature::MenuBarVolume));
+        assert!(!moved.controls.shown().contains(&Kind::Sound));
+    }
+
+    #[test]
+    fn a_file_with_no_settings_in_it_yet_is_not_written_over() {
+        let dir = folder("settings-half");
+        let file = dir.join("settings.ini");
+        // What an editor leaves for a moment before it fills the file, and other notes.
+        for text in ["", "# mine\n", "just some notes\n"] {
+            std::fs::write(&file, text).unwrap();
+            assert!(Settings::read_from(&file).unwrap() == Settings::parse(""));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        }
+        // Half of a file of ours has the line before any setting.
+        let text = Settings::default().to_text();
+        assert!(basics_moved(&text[..text.find("icon_size").unwrap()]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_old_screenshot_switch_still_counts() {
         let off = Settings::parse("control_center_screenshot = 0").controls;
         assert!(off.shown().contains(&Kind::QuickSettings));
         assert!(!off.shown().contains(&Kind::Screenshot));
-        let chosen = "control_center_screenshot = 0\ncontrol_center = screenshot";
+        // With the line that keeps the basics from being added to it.
+        let chosen = "basics_in_control_center = 1\ncontrol_center_screenshot = 0\n\
+                      control_center = screenshot";
         assert_eq!(Settings::parse(chosen).controls.shown(), [Kind::Screenshot]);
     }
 
@@ -1973,16 +2142,16 @@ mod tests {
             Settings::parse("spotlight_win_key = 0").win_key,
             WinTap::Start
         );
-        // On was the old default; the new default, Apps, takes its place.
+        // On was the old default; the new default, Spotlight, takes its place.
         assert_eq!(
             Settings::parse("spotlight_win_key = 1").win_key,
-            WinTap::Apps
+            WinTap::Spotlight
         );
         assert_eq!(
             Settings::parse("spotlight_win_key = 0\nwin_key = spotlight").win_key,
             WinTap::Spotlight
         );
-        assert_eq!(Settings::parse("").win_key, WinTap::Apps);
+        assert_eq!(Settings::parse("").win_key, WinTap::Spotlight);
         assert_eq!(Settings::parse("").dock_on, DockOn::Pointer);
         let parsed = |text| Settings::parse(text).dock_on;
         assert_eq!(parsed("follow_pointer = 0"), DockOn::Main);

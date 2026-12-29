@@ -1,6 +1,6 @@
 //! The speakers and headphones sound can play on, and which of them Windows uses. Headphones
 //! in a PC's own jack can look like speakers to Windows, so the user can say which outputs are
-//! headphones; those are listed in `%APPDATA%\Limani\headphones.txt`, one id to a line.
+//! headphones; those are listed in `%APPDATA%\Macbar\headphones.txt`, one id to a line.
 // The interface below keeps Windows' own method names.
 #![allow(non_snake_case)]
 
@@ -73,6 +73,21 @@ pub struct Output {
     pub current: bool,
 }
 
+#[cfg(test)]
+impl Output {
+    /// A device no PC has, for the tests of what lists them.
+    pub fn example(name: &str, kind: Kind, told: Option<bool>, current: bool) -> Self {
+        Self {
+            id: String::new(),
+            name: name.to_owned(),
+            short: name.to_owned(),
+            kind,
+            told,
+            current,
+        }
+    }
+}
+
 /// The kind of a device from the number Windows files it under (its form factor).
 fn kind(form: u32) -> Kind {
     match form {
@@ -96,7 +111,7 @@ fn shown_as(kind: Kind, marked: bool) -> (Kind, Option<bool>) {
 
 fn list_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
-    Some(PathBuf::from(appdata).join("Limani").join("headphones.txt"))
+    Some(PathBuf::from(appdata).join("Macbar").join("headphones.txt"))
 }
 
 /// The ids of the outputs the user calls headphones.

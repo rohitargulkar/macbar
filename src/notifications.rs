@@ -307,7 +307,7 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let Ok(hwnd) = crate::win::popup(
         WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
-        w!("LimaniNotifications"),
+        w!("MacbarNotifications"),
         w!("Notification Center"),
     ) else {
         return (false, order);
@@ -794,7 +794,7 @@ unsafe extern "system" fn notifications_proc(
 
 fn register_class() {
     crate::win::register(crate::win::class(
-        w!("LimaniNotifications"),
+        w!("MacbarNotifications"),
         notifications_proc,
     ));
 }

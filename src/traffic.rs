@@ -1,7 +1,7 @@
-//! macOS's traffic-light buttons, for Limani's own windows: close, minimize and zoom, as three
+//! macOS's traffic-light buttons, for Macbar's own windows: close, minimize and zoom, as three
 //! small coloured circles at the top left that show their signs while the pointer is over them.
 //!
-//! Also what a window drawn edge to edge by Limani needs from its frame: edges that resize it,
+//! Also what a window drawn edge to edge by Macbar needs from its frame: edges that resize it,
 //! full screen, and staying on the screen when maximized.
 
 use tiny_skia::{Color, LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};

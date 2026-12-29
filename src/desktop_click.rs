@@ -2,7 +2,7 @@
 //! not a drag, shows the desktop, and another brings the windows back, as Win+D does.
 //!
 //! The clicks are heard by a low-level mouse hook on a thread of its own, so that nothing
-//! Limani is busy with ever holds the pointer up. The hook only passes the left button's
+//! Macbar is busy with ever holds the pointer up. The hook only passes the left button's
 //! presses and releases on; `Press` decides what they were.
 
 use std::sync::Mutex;
@@ -128,7 +128,7 @@ pub fn slack() -> (i32, i32) {
 }
 
 /// Whether a press at `at` is a plain one on the bare desktop: no modifier held, nothing of
-/// Limani's or of Start's open to be put away by it, and no icon under the pointer.
+/// Macbar's or of Start's open to be put away by it, and no icon under the pointer.
 pub fn on_bare_desktop(at: POINT) -> bool {
     let held = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
         .iter()
@@ -141,7 +141,7 @@ pub fn on_bare_desktop(at: POINT) -> bool {
         || crate::running::is_own(front)
             && !matches!(
                 crate::running::class_name(front).as_str(),
-                "LimaniSettings" | "LimaniDock" | "LimaniMirror" | "LimaniMenuBar"
+                "MacbarSettings" | "MacbarDock" | "MacbarMirror" | "MacbarMenuBar"
             );
     if held || panel || crate::running::is_start_or_search(front) || menu_open(front) {
         return false;

@@ -1,6 +1,6 @@
-//! Installing and uninstalling. There's no separate installer: a copy of Limani whose file name
+//! Installing and uninstalling. There's no separate installer: a copy of Macbar whose file name
 //! has "setup" in it offers to install itself (or to uninstall what's there), and
-//! `limani.exe --uninstall` is what Windows Settings › Installed apps and Limani Settings run.
+//! `macbar.exe --uninstall` is what Windows Settings › Installed apps and Macbar Settings run.
 //! Everything is kept to the user's own folders and registry, so neither needs an administrator.
 
 use std::io;
@@ -41,7 +41,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub enum Mode {
     Install,
     Uninstall,
-    /// Install without asking, for a Limani that downloaded this to update itself.
+    /// Install without asking, for a Macbar that downloaded this to update itself.
     Update,
 }
 
@@ -86,7 +86,7 @@ pub fn start_uninstall() {
 /// Installs or uninstalls, asking first unless `quiet`. Returns whether nothing went wrong.
 pub fn run(mode: Mode, quiet: bool) -> bool {
     let Some(places) = Places::user() else {
-        tell(quiet, "Limani couldn't find your user folders.", "");
+        tell(quiet, "Macbar couldn't find your user folders.", "");
         return false;
     };
     let mut mode = mode;
@@ -111,18 +111,18 @@ pub fn run(mode: Mode, quiet: bool) -> bool {
         Mode::Install => {
             let done = install_and_start(&places);
             if let Err(error) = &done {
-                tell(quiet, "Limani couldn't be installed.", error);
+                tell(quiet, "Macbar couldn't be installed.", error);
             }
             done.is_ok()
         }
         Mode::Update => {
             let done = install_and_start(&places);
             if let Err(error) = &done {
-                // Better the old Limani than none.
-                if running_limani().is_none() {
+                // Better the old Macbar than none.
+                if running_macbar().is_none() {
                     let _ = start(&places);
                 }
-                tell(quiet, "Limani couldn't be updated.", error);
+                tell(quiet, "Macbar couldn't be updated.", error);
             }
             delete_download();
             done.is_ok()
@@ -132,10 +132,10 @@ pub fn run(mode: Mode, quiet: bool) -> bool {
             match &done {
                 Ok(()) => tell(
                     quiet,
-                    "Limani was uninstalled.",
+                    "Macbar was uninstalled.",
                     "The Windows taskbar is back.",
                 ),
-                Err(error) => tell(quiet, "Limani couldn't be fully uninstalled.", error),
+                Err(error) => tell(quiet, "Macbar couldn't be fully uninstalled.", error),
             }
             done.is_ok()
         }
@@ -144,12 +144,12 @@ pub fn run(mode: Mode, quiet: bool) -> bool {
 
 fn ask_install(places: &Places) -> Answer {
     let installed = places.exe().exists();
-    let found = installed || places.start_command().is_some() || running_limani().is_some();
+    let found = installed || places.start_command().is_some() || running_macbar().is_some();
     crate::alert::choose(Alert {
         title: if installed {
-            format!("Install Limani {VERSION} over the copy you have?")
+            format!("Install Macbar {VERSION} over the copy you have?")
         } else {
-            format!("Install Limani {VERSION}?")
+            format!("Install Macbar {VERSION}?")
         },
         message: Box::new(|_| {
             "The Dock and menu bar take the Windows taskbar's place. Only your account is \
@@ -158,7 +158,7 @@ fn ask_install(places: &Places) -> Answer {
         }),
         confirm: "Install",
         cancel: Some("Cancel"),
-        other: found.then_some("Uninstall Limani"),
+        other: found.then_some("Uninstall Macbar"),
         countdown: None,
         icon: icon(),
     })
@@ -166,9 +166,9 @@ fn ask_install(places: &Places) -> Answer {
 
 fn ask_uninstall() -> Answer {
     crate::alert::choose(Alert {
-        title: "Are you sure you want to uninstall Limani?".to_owned(),
+        title: "Are you sure you want to uninstall Macbar?".to_owned(),
         message: Box::new(|_| {
-            "The Windows taskbar comes back, and Limani and its settings are deleted. A note \
+            "The Windows taskbar comes back, and Macbar and its settings are deleted. A note \
              you've written stays."
                 .to_owned()
         }),
@@ -196,16 +196,16 @@ fn tell(quiet: bool, title: &str, detail: &str) {
     });
 }
 
-/// Limani's own icon, built into the exe.
+/// Macbar's own icon, built into the exe.
 pub fn icon() -> Option<Pixmap> {
     let exe = std::env::current_exe().ok()?;
     let item = unsafe { SHCreateItemFromParsingName(&HSTRING::from(exe.as_path()), None) }.ok()?;
     crate::icons::load(&item, 128)
 }
 
-/// Where Limani is put and where it leaves its traces.
+/// Where Macbar is put and where it leaves its traces.
 struct Places {
-    /// Holds limani.exe.
+    /// Holds macbar.exe.
     dir: PathBuf,
     /// Its Start menu shortcut.
     shortcut: PathBuf,
@@ -222,20 +222,20 @@ impl Places {
     fn user() -> Option<Self> {
         let current = r"Software\Microsoft\Windows\CurrentVersion";
         Some(Self {
-            dir: known_folder(&FOLDERID_UserProgramFiles)?.join("Limani"),
-            shortcut: known_folder(&FOLDERID_Programs)?.join("Limani.lnk"),
+            dir: known_folder(&FOLDERID_UserProgramFiles)?.join("Macbar"),
+            shortcut: known_folder(&FOLDERID_Programs)?.join("Macbar.lnk"),
             data: crate::settings::path()?.parent()?.to_path_buf(),
-            entry: format!(r"{current}\Uninstall\Limani").into(),
+            entry: format!(r"{current}\Uninstall\Macbar").into(),
             run: format!(r"{current}\Run").into(),
             approved: format!(r"{current}\Explorer\StartupApproved\Run").into(),
         })
     }
 
     fn exe(&self) -> PathBuf {
-        self.dir.join("limani.exe")
+        self.dir.join("macbar.exe")
     }
 
-    /// The copy of Limani started at login.
+    /// The copy of Macbar started at login.
     fn start_command(&self) -> Option<PathBuf> {
         let mut buffer = [0u16; 2048];
         let mut size = size_of_val(&buffer) as u32;
@@ -243,7 +243,7 @@ impl Places {
             RegGetValueW(
                 HKEY_CURRENT_USER,
                 &self.run,
-                w!("Limani"),
+                w!("Macbar"),
                 RRF_RT_REG_SZ,
                 None,
                 Some(buffer.as_mut_ptr().cast()),
@@ -254,16 +254,16 @@ impl Places {
         .ok()?;
         let end = buffer.iter().position(|&c| c == 0)?;
         let path = PathBuf::from(String::from_utf16_lossy(&buffer[..end]).trim_matches('"'));
-        is_limani(&path).then_some(path)
+        is_macbar(&path).then_some(path)
     }
 
-    /// Puts `program` in place as limani.exe, with its Start menu shortcut and its entry in
+    /// Puts `program` in place as macbar.exe, with its Start menu shortcut and its entry in
     /// Installed apps.
     fn install(&self, program: &Path) -> Result<(), String> {
         let exe = self.exe();
         // Read and written rather than copied, and renamed into place once whole.
         let bytes = std::fs::read(program).map_err(|e| e.to_string())?;
-        let fresh = self.dir.join("limani.new");
+        let fresh = self.dir.join("macbar.new");
         std::fs::create_dir_all(&self.dir)
             .and_then(|()| std::fs::write(&fresh, &bytes))
             .and_then(|()| retry(|| std::fs::rename(&fresh, &exe)))
@@ -279,9 +279,9 @@ impl Places {
     fn add_entry(&self, exe: &Path, bytes: usize) -> windows::core::Result<()> {
         let exe = exe.display();
         for (name, value) in [
-            ("DisplayName", "Limani".to_owned()),
+            ("DisplayName", "Macbar".to_owned()),
             ("DisplayVersion", VERSION.to_owned()),
-            ("Publisher", "ckagias".to_owned()),
+            ("Publisher", "Rohit, from Limani by ckagias".to_owned()),
             ("DisplayIcon", exe.to_string()),
             ("InstallLocation", self.dir.display().to_string()),
             ("UninstallString", format!("\"{exe}\" --uninstall")),
@@ -330,8 +330,8 @@ impl Places {
     fn uninstall(&self, copies: &[PathBuf], own: &Path) -> (bool, Result<(), String>) {
         let mut failed = Vec::new();
         unsafe {
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &self.run, w!("Limani"));
-            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &self.approved, w!("Limani"));
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &self.run, w!("Macbar"));
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &self.approved, w!("Macbar"));
         }
         let mut delete = |path: &Path, gone: io::Result<()>| {
             if let Err(error) = gone
@@ -363,7 +363,7 @@ impl Places {
     }
 }
 
-/// Deletes Limani's folder of settings, all but a note that has something in it: that is the
+/// Deletes Macbar's folder of settings, all but a note that has something in it: that is the
 /// user's own writing.
 fn delete_data(folder: &Path) -> io::Result<()> {
     let note = folder.join("notes.txt");
@@ -391,7 +391,7 @@ fn install_and_start(places: &Places) -> Result<(), String> {
     start(places)
 }
 
-/// Starts the installed Limani.
+/// Starts the installed Macbar.
 fn start(places: &Places) -> Result<(), String> {
     Command::new(places.exe())
         .current_dir(&places.dir)
@@ -400,7 +400,7 @@ fn start(places: &Places) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes this very setup file and its folder, if it's one Limani downloaded to update.
+/// Deletes this very setup file and its folder, if it's one Macbar downloaded to update.
 fn delete_download() {
     let Ok(own) = std::env::current_exe() else {
         return;
@@ -414,7 +414,7 @@ fn delete_download() {
     }
 }
 
-/// Whether the copy of Limani that's running is the installed one.
+/// Whether the copy of Macbar that's running is the installed one.
 pub fn runs_installed() -> bool {
     match (std::env::current_exe(), Places::user()) {
         (Ok(own), Some(places)) => same_path(&own, &places.exe()),
@@ -443,11 +443,11 @@ fn uninstall_everything(places: &Places) -> Result<(), String> {
     done
 }
 
-/// The running Dock's window, if another copy of Limani runs.
-fn running_limani() -> Option<HWND> {
+/// The running Dock's window, if another copy of Macbar runs.
+fn running_macbar() -> Option<HWND> {
     let mut after = None;
     loop {
-        let found = unsafe { FindWindowExW(None, after, w!("LimaniDock"), None) }.ok()?;
+        let found = unsafe { FindWindowExW(None, after, w!("MacbarDock"), None) }.ok()?;
         if !crate::running::is_own(found) {
             return Some(found);
         }
@@ -455,15 +455,17 @@ fn running_limani() -> Option<HWND> {
     }
 }
 
-/// Quits Limani if it runs, the way Quit Limani does, so it gives the taskbar back. Works on
+/// Quits Macbar if it runs, the way Quit Macbar does, so it gives the taskbar back. Works on
 /// every version. Returns the programs that ran.
 fn quit_running() -> Result<Vec<PathBuf>, String> {
     let mut programs = Vec::new();
+    // A copy waiting for Alt+/ holds macbar.exe, which couldn't be replaced or deleted.
+    crate::guard::dismiss_all_waiting();
     for _ in 0..4 {
-        let Some(dock) = running_limani() else {
+        let Some(dock) = running_macbar() else {
             break;
         };
-        let cannot = || "Limani is running and couldn't be quit. Quit it, then try again.";
+        let cannot = || "Macbar is running and couldn't be quit. Quit it, then try again.";
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(dock, Some(&mut pid)) };
         programs.extend(crate::running::exe_path(pid).map(PathBuf::from));
@@ -471,7 +473,7 @@ fn quit_running() -> Result<Vec<PathBuf>, String> {
             let process = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid)
                 .map_err(|_| cannot())?;
             let ended = |ms| WaitForSingleObject(process, ms) == WAIT_OBJECT_0;
-            // Closing the Dock's window is what Quit Limani does.
+            // Closing the Dock's window is what Quit Macbar does.
             let _ = PostMessageW(Some(dock), WM_CLOSE, WPARAM(0), LPARAM(0));
             let mut gone = ended(8000);
             if !gone {
@@ -486,6 +488,8 @@ fn quit_running() -> Result<Vec<PathBuf>, String> {
             }
         }
     }
+    // Its guard starts to wait as it quits, if that was Alt+/'s doing.
+    crate::guard::dismiss_all_waiting();
     Ok(programs)
 }
 
@@ -497,13 +501,13 @@ fn delete_once_closed(exe: &Path, dir: &Path) -> io::Result<()> {
         .join("System32");
     Command::new(system.join("cmd.exe"))
         .raw_arg(
-            "/d /v:off /c for /l %i in (1,1,60) do @if exist \"%LIMANI_EXE%\" \
-             (del /f /q \"%LIMANI_EXE%\" >nul 2>&1 & \
-             if exist \"%LIMANI_EXE%\" ping -n 2 127.0.0.1 >nul) \
-             & rd \"%LIMANI_DIR%\" >nul 2>&1",
+            "/d /v:off /c for /l %i in (1,1,60) do @if exist \"%MACBAR_EXE%\" \
+             (del /f /q \"%MACBAR_EXE%\" >nul 2>&1 & \
+             if exist \"%MACBAR_EXE%\" ping -n 2 127.0.0.1 >nul) \
+             & rd \"%MACBAR_DIR%\" >nul 2>&1",
         )
-        .env("LIMANI_EXE", exe)
-        .env("LIMANI_DIR", dir)
+        .env("MACBAR_EXE", exe)
+        .env("MACBAR_DIR", dir)
         .current_dir(system)
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
@@ -524,13 +528,13 @@ fn retry(mut action: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     action()
 }
 
-/// Whether `path` is a Limani program, going by its name: nothing else is ever deleted.
-fn is_limani(path: &Path) -> bool {
+/// Whether `path` is a Macbar program, going by its name: nothing else is ever deleted.
+fn is_macbar(path: &Path) -> bool {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    name.starts_with("limani") && name.ends_with(".exe")
+    name.starts_with("macbar") && name.ends_with(".exe")
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {
@@ -566,7 +570,7 @@ mod tests {
 
     #[test]
     fn uninstalling_keeps_a_note_that_says_something() {
-        let folder = std::env::temp_dir().join(format!("limani-data-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("macbar-data-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("icons")).unwrap();
         std::fs::write(folder.join("settings.ini"), "a = 1").unwrap();
         std::fs::write(folder.join("notes.txt"), "milk").unwrap();
@@ -588,26 +592,26 @@ mod tests {
             let arguments: Vec<String> = arguments.iter().map(|a| a.to_string()).collect();
             mode_of(Path::new(exe), &arguments)
         };
-        assert_eq!(mode(r"C:\setup\limani.exe", &[]), None);
+        assert_eq!(mode(r"C:\setup\macbar.exe", &[]), None);
         assert_eq!(
-            mode(r"C:\x\limani-0.9.3-setup (1).exe", &[]),
+            mode(r"C:\x\macbar-0.9.3-setup (1).exe", &[]),
             Some((Mode::Install, false))
         );
         assert_eq!(
-            mode(r"C:\x\limani.exe", &["--uninstall", "--quiet"]),
+            mode(r"C:\x\macbar.exe", &["--uninstall", "--quiet"]),
             Some((Mode::Uninstall, true))
         );
         assert_eq!(
-            mode(r"C:\x\limani-0.9.6-setup.exe", &["--update"]),
+            mode(r"C:\x\macbar-0.9.6-setup.exe", &["--update"]),
             Some((Mode::Update, false))
         );
     }
 
     #[test]
-    fn only_limani_programs_are_ever_deleted() {
-        assert!(is_limani(Path::new(r"C:\x\Limani.exe")));
-        assert!(!is_limani(Path::new(r"C:\x\other.exe")));
-        assert!(!is_limani(Path::new(r"C:\limani\")));
+    fn only_macbar_programs_are_ever_deleted() {
+        assert!(is_macbar(Path::new(r"C:\x\Macbar.exe")));
+        assert!(!is_macbar(Path::new(r"C:\x\other.exe")));
+        assert!(!is_macbar(Path::new(r"C:\macbar\")));
     }
 
     /// Installs into a temporary folder and a registry key of its own, then uninstalls.
@@ -616,22 +620,22 @@ mod tests {
         unsafe {
             let _ = windows::Win32::System::Ole::OleInitialize(None);
         }
-        let base = std::env::temp_dir().join(format!("limani setup & test {}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("macbar setup & test {}", std::process::id()));
         std::fs::create_dir_all(base.join("data")).unwrap();
         std::fs::write(base.join("data").join("settings.ini"), "x").unwrap();
-        let key = format!(r"Software\LimaniTest{}", std::process::id());
+        let key = format!(r"Software\MacbarTest{}", std::process::id());
         let places = Places {
             dir: base.join("app"),
-            shortcut: base.join("Limani.lnk"),
+            shortcut: base.join("Macbar.lnk"),
             data: base.join("data"),
             entry: format!(r"{key}\Uninstall").into(),
             run: format!(r"{key}\Run").into(),
             approved: format!(r"{key}\Approved").into(),
         };
-        // A copy unzipped elsewhere, started at login, next to a file that isn't Limani's.
+        // A copy unzipped elsewhere, started at login, next to a file that isn't Macbar's.
         let unzipped = base.join("unzipped");
         std::fs::create_dir_all(&unzipped).unwrap();
-        let old = unzipped.join("limani.exe");
+        let old = unzipped.join("macbar.exe");
         std::fs::write(&old, "old").unwrap();
         std::fs::write(unzipped.join("mine.txt"), "mine").unwrap();
         let command: Vec<u16> = format!("\"{}\"\0", old.display()).encode_utf16().collect();
@@ -639,7 +643,7 @@ mod tests {
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 &places.run,
-                w!("Limani"),
+                w!("Macbar"),
                 REG_SZ.0,
                 Some(command.as_ptr().cast()),
                 (command.len() * 2) as u32,
@@ -648,7 +652,7 @@ mod tests {
         .ok()
         .unwrap();
 
-        let program = base.join("limani-setup.exe");
+        let program = base.join("macbar-setup.exe");
         std::fs::write(&program, "new").unwrap();
         // Twice, as an update does.
         places.install(&program).unwrap();

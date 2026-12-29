@@ -42,20 +42,25 @@ fn stroke(canvas: &mut Pixmap, path: PathBuilder, ink: Color, width: f32) {
     }
 }
 
+/// How thick the symbols' lines are at 100%: as the letters of the menu bar's text beside them,
+/// and a little over so they still show on a screen at 100%. Every line here is this thick but
+/// Wi-Fi's bands, which are solid shapes; and every symbol about 14 tall, wide ones less.
+const LINE: f32 = 1.4;
+
 /// How wide each symbol draws at 100%, which the menu bar spaces them by.
 pub const WIFI: f32 = 17.0;
 pub const WIRED: f32 = 18.5;
-pub const SPEAKER: f32 = 17.9;
+pub const SPEAKER: f32 = 17.1;
 pub const SWITCHES: f32 = 15.0;
 pub const CHEVRON: f32 = 7.0;
-pub const MAGNIFIER: f32 = 15.0;
+pub const MAGNIFIER: f32 = 14.0;
 pub const HEADPHONES: f32 = 14.4;
 pub const MOUSE: f32 = 10.0;
 pub const DISPLAY: f32 = 16.0;
 pub const TIMER: f32 = 14.0;
 pub const BATTERY: f32 = 27.5;
 
-/// Limani's mark: the anchor of its icon, `size` pixels square around `(cx, cy)`.
+/// Macbar's mark: the anchor of its icon, `size` pixels square around `(cx, cy)`.
 pub fn anchor(canvas: &mut Pixmap, cx: f32, cy: f32, size: f32, ink: Color) {
     // Drawn on a grid of 16 by 16.
     let k = size / 16.0;
@@ -110,18 +115,18 @@ pub fn chevron(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color, left: 
     arrow.move_to(cx - side * 2.75 * s, cy - 5.0 * s);
     arrow.line_to(cx + side * 2.75 * s, cy);
     arrow.line_to(cx - side * 2.75 * s, cy + 5.0 * s);
-    stroke(canvas, arrow, ink, 1.5 * s);
+    stroke(canvas, arrow, ink, LINE * s);
 }
 
 /// A magnifying glass, Spotlight's mark, ring and handle together centred on `(cx, cy)`.
 pub fn magnifier(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let (x, y, r) = (cx - 1.5 * s, cy - 1.5 * s, 5.25 * s);
+    let (x, y, r) = (cx - 1.4 * s, cy - 1.4 * s, 4.9 * s);
     let mut glass = PathBuilder::new();
     glass.push_circle(x, y, r);
     let edge = r * std::f32::consts::FRAC_1_SQRT_2;
     glass.move_to(x + edge, y + edge);
-    glass.line_to(x + 8.25 * s, y + 8.25 * s);
-    stroke(canvas, glass, ink, 1.5 * s);
+    glass.line_to(x + 7.7 * s, y + 7.7 * s);
+    stroke(canvas, glass, ink, LINE * s);
 }
 
 /// Wi-Fi as a solid fan: a wedge and two thick arcs above it, `bars` of the three lit from the
@@ -155,14 +160,14 @@ pub fn wired(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
         chevrons.line_to(cx + side * 8.5 * s, cy);
         chevrons.line_to(cx + side * 5.0 * s, cy + 4.5 * s);
     }
-    stroke(canvas, chevrons, ink, 1.5 * s);
+    stroke(canvas, chevrons, ink, LINE * s);
     for dx in [-2.9, 0.0, 2.9] {
         circle(canvas, cx + dx * s, cy, 1.1 * s, ink);
     }
 }
 
-/// A speaker with its left edge at `left`: 8.5 wide on its own, 17.5 with three waves, and
-/// struck through when `muted`.
+/// A speaker with its left edge at `left`: 8.5 wide on its own, 17.1 with three waves, and
+/// 13.3 struck through when `muted`.
 pub fn speaker(
     canvas: &mut Pixmap,
     left: f32,
@@ -173,28 +178,42 @@ pub fn speaker(
     muted: bool,
 ) {
     let mut body = PathBuilder::new();
-    body.move_to(left + 0.5 * s, cy - 2.8 * s);
-    body.line_to(left + 3.4 * s, cy - 2.8 * s);
-    body.line_to(left + 8.0 * s, cy - 6.0 * s);
-    body.line_to(left + 8.0 * s, cy + 6.0 * s);
-    body.line_to(left + 3.4 * s, cy + 2.8 * s);
-    body.line_to(left + 0.5 * s, cy + 2.8 * s);
+    body.move_to(left + 0.5 * s, cy - 2.5 * s);
+    body.line_to(left + 3.4 * s, cy - 2.5 * s);
+    body.line_to(left + 8.0 * s, cy - 5.3 * s);
+    body.line_to(left + 8.0 * s, cy + 5.3 * s);
+    body.line_to(left + 3.4 * s, cy + 2.5 * s);
+    body.line_to(left + 0.5 * s, cy + 2.5 * s);
     body.close();
+    if muted {
+        let wide = 13.3 * s;
+        let Some((mut picture, x, y)) = scratch(wide, 14.0 * s, left + wide / 2.0, cy) else {
+            return;
+        };
+        if let Some(body) = body.finish() {
+            let at = Transform::from_translate(-x, -y);
+            let round = Stroke {
+                width: s,
+                line_join: LineJoin::Round,
+                ..Stroke::default()
+            };
+            picture.fill_path(&body, &paint(ink), FillRule::Winding, at, None);
+            picture.stroke_path(&body, &paint(ink), &round, at, None);
+        }
+        let mut slash = PathBuilder::new();
+        slash.move_to(left + 0.7 * s - x, cy - 6.3 * s - y);
+        slash.line_to(left + 12.6 * s - x, cy + 6.3 * s - y);
+        strike(&mut picture, slash, ink, s);
+        place(canvas, &picture, x, y);
+        return;
+    }
     // Filled, then edged, which rounds its corners.
     fill(canvas, body.clone(), ink);
     stroke(canvas, body, ink, 1.0 * s);
-
-    if muted {
-        let mut slash = PathBuilder::new();
-        slash.move_to(left + 0.5 * s, cy - 7.0 * s);
-        slash.line_to(left + 13.0 * s, cy + 7.0 * s);
-        stroke(canvas, slash, ink, 1.5 * s);
-        return;
-    }
-    for radius in [3.4, 6.3, 9.2].into_iter().take(waves) {
+    for radius in [3.2, 5.8, 8.4].into_iter().take(waves) {
         let mut arc = PathBuilder::new();
         crate::render::arc(&mut arc, left + 8.0 * s, cy, radius * s, -47.0, 47.0, 20);
-        stroke(canvas, arc, ink, 1.35 * s);
+        stroke(canvas, arc, ink, LINE * s);
     }
 }
 
@@ -237,6 +256,19 @@ fn eraser(ink: Color) -> Paint<'static> {
     clear
 }
 
+/// A line through a sign that's off, with a gap cut on either side of it so it stands out
+/// from what it crosses.
+fn strike(picture: &mut Pixmap, slash: PathBuilder, ink: Color, s: f32) {
+    if let Some(gap) = slash.clone().finish() {
+        let wide = Stroke {
+            width: (LINE + 2.0) * s,
+            ..Stroke::default()
+        };
+        picture.stroke_path(&gap, &eraser(ink), &wide, Transform::identity(), None);
+    }
+    stroke(picture, slash, ink, LINE * s);
+}
+
 /// A keyboard: two rows of keys and a space bar cut out of its body.
 fn keyboard(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     let (w, h) = (device_width(Kind::Keyboard) * s, 12.0 * s);
@@ -263,7 +295,7 @@ fn keyboard(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
 
 /// A speaker box: a tweeter over a woofer.
 fn loudspeaker(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let (w, h) = (device_width(Kind::Speaker) * s, 15.0 * s);
+    let (w, h) = (device_width(Kind::Speaker) * s, 14.0 * s);
     let Some((mut picture, x, y)) = scratch(w, h, cx, cy) else {
         return;
     };
@@ -274,17 +306,17 @@ fn loudspeaker(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     let clear = eraser(ink);
     shape(
         &mut picture,
-        PathBuilder::from_circle(mid, top + 3.8 * s, 1.6 * s),
+        PathBuilder::from_circle(mid, top + 3.5 * s, 1.5 * s),
         &clear,
     );
     shape(
         &mut picture,
-        PathBuilder::from_circle(mid, top + 9.9 * s, 3.3 * s),
+        PathBuilder::from_circle(mid, top + 9.2 * s, 3.1 * s),
         &clear,
     );
     shape(
         &mut picture,
-        PathBuilder::from_circle(mid, top + 9.9 * s, 1.4 * s),
+        PathBuilder::from_circle(mid, top + 9.2 * s, 1.3 * s),
         &ink_paint,
     );
     place(canvas, &picture, x, y);
@@ -297,7 +329,8 @@ fn controller(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
         return;
     };
     let (left, top) = (cx - x - w / 2.0, cy - y - h / 2.0);
-    let at = |x: f32, y: f32| (left + x * s, top + y * s);
+    // Its body starts half a pixel down.
+    let at = |x: f32, y: f32| (left + x * s, top + (y - 0.25) * s);
     let mut body = PathBuilder::new();
     let (mx, my) = at(5.0, 0.5);
     body.move_to(mx, my);
@@ -345,7 +378,7 @@ fn cubic(path: &mut PathBuilder, a: (f32, f32), b: (f32, f32), to: (f32, f32)) {
 
 /// A phone, its screen cut out and the island at its top kept.
 fn phone(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let (w, h) = (device_width(Kind::Phone) * s, 15.0 * s);
+    let (w, h) = (device_width(Kind::Phone) * s, 14.0 * s);
     let Some((mut picture, x, y)) = scratch(w, h, cx, cy) else {
         return;
     };
@@ -356,7 +389,7 @@ fn phone(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
         rounded_rect(left, top, w, h, 2.4 * s),
         &ink_paint,
     );
-    let edge = 1.3 * s;
+    let edge = LINE * s;
     let screen = rounded_rect(
         left + edge,
         top + edge,
@@ -386,7 +419,7 @@ fn wireless(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
         for from in [-45.0, 135.0] {
             let mut wave = PathBuilder::new();
             crate::render::arc(&mut wave, cx, cy, radius * s, from, from + 90.0, 12);
-            stroke(&mut picture, wave, ink, 1.4 * s);
+            stroke(&mut picture, wave, ink, LINE * s);
         }
     }
     place(canvas, &picture, x, y);
@@ -394,7 +427,7 @@ fn wireless(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
 
 /// A mouse seen from above, its two buttons cut off from the body, centred on `(cx, cy)`.
 pub fn mouse(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let (w, h) = (MOUSE * s, 14.5 * s);
+    let (w, h) = (MOUSE * s, 14.0 * s);
     let Some((mut picture, x, y)) = scratch(w, h, cx, cy) else {
         return;
     };
@@ -430,8 +463,9 @@ pub fn headphones(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color, mut
     let Some((mut picture, x, y)) = scratch(w, h, cx, cy) else {
         return;
     };
-    let (cx, cy) = (cx - x, cy - y);
-    let line = 1.5 * s;
+    // The band reaches further up than the cups do down.
+    let (cx, cy) = (cx - x, cy + 0.35 * s - y);
+    let line = LINE * s;
     let mut band = PathBuilder::new();
     let (radius, middle) = ((w - line) / 2.0, cy);
     crate::render::arc(&mut band, cx, middle, radius, 0.0, 180.0, 24);
@@ -451,24 +485,14 @@ pub fn headphones(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color, mut
         let mut slash = PathBuilder::new();
         slash.move_to(cx - 6.0 * s, cy - 6.5 * s);
         slash.line_to(cx + 6.0 * s, cy + 6.5 * s);
-        // A gap first, so the line stands out from the cups it crosses.
-        if let Some(gap) = slash.clone().finish() {
-            let mut clear = paint(ink);
-            clear.blend_mode = BlendMode::Clear;
-            let wide = Stroke {
-                width: 3.5 * s,
-                ..Stroke::default()
-            };
-            picture.stroke_path(&gap, &clear, &wide, Transform::identity(), None);
-        }
-        stroke(&mut picture, slash, ink, line);
+        strike(&mut picture, slash, ink, s);
     }
     place(canvas, &picture, x, y);
 }
 
 /// A screen on its stand, centred on `(cx, cy)`.
 pub fn display(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let line = 1.4 * s;
+    let line = LINE * s;
     let (w, h) = (DISPLAY * s - line, 9.6 * s);
     if let Some(screen) = rounded_rect(cx - w / 2.0, cy - 6.2 * s, w, h, 2.0 * s) {
         let pen = Stroke {
@@ -487,7 +511,7 @@ pub fn display(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
 
 /// A clock face with its hand at a quarter past the top, for the timer.
 pub fn timer(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let line = 1.4 * s;
+    let line = LINE * s;
     let mut face = PathBuilder::new();
     face.push_circle(cx, cy, TIMER * s / 2.0 - line / 2.0);
     stroke(canvas, face, ink, line);
@@ -515,13 +539,13 @@ fn place(canvas: &mut Pixmap, picture: &Pixmap, x: f32, y: f32) {
 /// Control Center's two switches: the top one off, an outline with its knob on the left, and
 /// the bottom one on, solid with its knob cut out on the right.
 pub fn switches(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let (w, h, gap) = (15.0 * s, 6.6 * s, 1.2 * s);
+    let (w, h, gap) = (15.0 * s, 6.4 * s, 1.2 * s);
     let Some((mut picture, x, y)) = scratch(w, 2.0 * h + gap, cx, cy) else {
         return;
     };
     let left = cx - x - w / 2.0;
     let top = cy - y - h - gap / 2.0;
-    let line = 1.3 * s;
+    let line = LINE * s;
     if let Some(ring) = rounded_rect(
         left + line / 2.0,
         top + line / 2.0,
@@ -535,7 +559,7 @@ pub fn switches(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
         };
         picture.stroke_path(&ring, &paint(ink), &width, Transform::identity(), None);
     }
-    circle(&mut picture, left + h / 2.0, top + h / 2.0, 1.7 * s, ink);
+    circle(&mut picture, left + h / 2.0, top + h / 2.0, 1.6 * s, ink);
 
     let low = top + h + gap;
     if let Some(pill) = rounded_rect(left, low, w, h, h / 2.0) {
@@ -572,7 +596,7 @@ pub fn battery(
     (lit, dim): (Color, Color),
     (number, used): (&Pixmap, f32),
 ) {
-    let (body, h) = (25.0 * s, 13.0 * s);
+    let (body, h) = (25.0 * s, 12.0 * s);
     let w = BATTERY * s;
     let middle = canvas.height() as f32 / 2.0;
     let Some((mut picture, x, y)) = scratch(w, h, left + w / 2.0, middle) else {
@@ -605,9 +629,9 @@ pub fn battery(
     }
     if let Some(nub) = rounded_rect(
         start + body + s,
-        top + h / 2.0 - 2.25 * s,
+        top + h / 2.0 - 2.0 * s,
         1.5 * s,
-        4.5 * s,
+        4.0 * s,
         0.7 * s,
     ) {
         let ink = if level >= 1.0 { lit } else { dim };
@@ -643,7 +667,7 @@ pub fn input_box_width(used: f32, s: f32) -> f32 {
 /// The keyboard language as macOS shows it: `letter`, a mask of the text, cut out of a solid
 /// rounded box whose left edge is at `left`. `used` is how wide the letter is within its mask.
 pub fn input_box(canvas: &mut Pixmap, left: f32, s: f32, ink: Color, letter: &Pixmap, used: f32) {
-    let (w, h) = (input_box_width(used, s), 16.0 * s);
+    let (w, h) = (input_box_width(used, s), 14.0 * s);
     let middle = canvas.height() as f32 / 2.0;
     let Some((mut picture, x, y)) = scratch(w, h, left + w / 2.0, middle) else {
         return;
@@ -672,4 +696,140 @@ pub fn input_box(canvas: &mut Pixmap, left: f32, s: f32, ink: Color, letter: &Pi
         None,
     );
     place(canvas, &picture, x, y);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Draw = Box<dyn Fn(&mut Pixmap, f32, f32, f32, Color)>;
+
+    /// Every sign the menu bar has, by name, each drawn around a middle.
+    fn signs() -> Vec<(&'static str, Draw)> {
+        let mut signs: Vec<(&'static str, Draw)> = vec![
+            ("magnifier", Box::new(magnifier)),
+            ("switches", Box::new(switches)),
+            (
+                "speaker",
+                Box::new(|c, x, y, s, ink| speaker(c, x - SPEAKER * s / 2.0, y, s, ink, 3, false)),
+            ),
+            (
+                "muted",
+                Box::new(|c, x, y, s, ink| speaker(c, x - 7.0 * s, y, s, ink, 0, true)),
+            ),
+            (
+                "headphones",
+                Box::new(|c, x, y, s, ink| headphones(c, x, y, s, ink, false)),
+            ),
+            (
+                "headphones muted",
+                Box::new(|c, x, y, s, ink| headphones(c, x, y, s, ink, true)),
+            ),
+            (
+                "wifi",
+                Box::new(|c, x, y, s, ink| wifi(c, x, y, s, 3, ink, ink)),
+            ),
+            ("wired", Box::new(wired)),
+            (
+                "chevron",
+                Box::new(|c, x, y, s, ink| chevron(c, x, y, s, ink, true)),
+            ),
+            ("display", Box::new(display)),
+            ("timer", Box::new(timer)),
+            (
+                "moon",
+                Box::new(|c, x, y, s, ink| crate::control::draw_moon(c, x, y, 1.03 * s, ink)),
+            ),
+            (
+                "bluetooth",
+                Box::new(|c, x, y, s, ink| crate::control::draw_bluetooth(c, x, y, 0.83 * s, ink)),
+            ),
+            (
+                "mirroring",
+                Box::new(|c, x, y, s, ink| crate::control::draw_mirroring(c, x, y, 0.92 * s, ink)),
+            ),
+        ];
+        for (name, kind) in [
+            ("mouse", Kind::Mouse),
+            ("keyboard", Kind::Keyboard),
+            ("loudspeaker", Kind::Speaker),
+            ("controller", Kind::Controller),
+            ("phone", Kind::Phone),
+            ("other", Kind::Other),
+        ] {
+            signs.push((
+                name,
+                Box::new(move |c, x, y, s, ink| device(c, kind, x, y, s, ink)),
+            ));
+        }
+        signs
+    }
+
+    /// What of `picture` is drawn on: left, top, right and bottom.
+    fn drawn(picture: &Pixmap) -> (u32, u32, u32, u32) {
+        let (mut left, mut top, mut right, mut bottom) = (u32::MAX, u32::MAX, 0, 0);
+        for (i, pixel) in picture.pixels().iter().enumerate() {
+            if pixel.alpha() > 100 {
+                let (x, y) = (i as u32 % picture.width(), i as u32 / picture.width());
+                (left, right) = (left.min(x), right.max(x + 1));
+                (top, bottom) = (top.min(y), bottom.max(y + 1));
+            }
+        }
+        (left, top, right, bottom)
+    }
+
+    #[test]
+    fn signs_are_as_tall_as_each_other_and_stand_on_the_bars_middle() {
+        // Drawn eight times as large, to measure to an eighth of a pixel.
+        for (name, draw) in signs() {
+            let mut canvas = Pixmap::new(256, 256).unwrap();
+            draw(&mut canvas, 128.0, 128.0, 8.0, Color::WHITE);
+            let (left, top, right, bottom) = drawn(&canvas);
+            let (wide, tall) = ((right - left) as f32 / 8.0, (bottom - top) as f32 / 8.0);
+            let off = (top + bottom) as f32 / 16.0 - 16.0;
+            assert!((10.0..=14.5).contains(&tall), "{name} is {tall} tall");
+            assert!(off.abs() < 0.2, "{name} is {off} below the middle");
+            // The menu bar leaves each as much room as it draws.
+            let room = match name {
+                "magnifier" => MAGNIFIER,
+                "switches" => SWITCHES,
+                "speaker" => SPEAKER,
+                "headphones" => HEADPHONES,
+                "wifi" => WIFI,
+                "wired" => WIRED,
+                "chevron" => CHEVRON,
+                "display" => DISPLAY,
+                "timer" => TIMER,
+                _ => continue,
+            };
+            assert!((wide - room).abs() <= 0.25, "{name} is {wide} wide");
+        }
+    }
+
+    /// Draws every sign beside the menu bar's text, at 100%, 150% and 200%.
+    #[test]
+    #[ignore = "writes glyphs.png"]
+    fn preview_signs() {
+        let mut sheet = Pixmap::new(1360, 180).unwrap();
+        sheet.fill(crate::theme::rgba([28, 28, 34, 255], [240, 240, 242, 255]));
+        let mut top = 4.0;
+        for s in [1.0, 1.5, 2.0] {
+            let mid = top + 14.0 * s;
+            let mut x = 20.0 * s;
+            let style = crate::text::Style {
+                size: 13.0 * s,
+                bold: false,
+            };
+            let (text, used) = crate::text::render("Fri 4 Dec 23:45", &style, 400).unwrap();
+            let y = (mid - text.height() as f32 / 2.0).floor();
+            crate::render::blit_text(&mut sheet, &text, x, y, 1.0);
+            x += used as f32 + 24.0 * s;
+            for (_, draw) in signs() {
+                draw(&mut sheet, x, mid, s, crate::theme::ink(235));
+                x += 27.0 * s;
+            }
+            top += 28.0 * s + 6.0;
+        }
+        sheet.save_png("glyphs.png").unwrap();
+    }
 }

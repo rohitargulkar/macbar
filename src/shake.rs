@@ -195,11 +195,11 @@ fn create_window() -> Option<HWND> {
     unsafe extern "system" fn procedure(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         unsafe { DefWindowProcW(h, m, w, l) }
     }
-    win::register(win::bare_class(w!("LimaniShake"), procedure));
+    win::register(win::bare_class(w!("MacbarShake"), procedure));
     unsafe {
         CreateWindowExW(
             Default::default(),
-            w!("LimaniShake"),
+            w!("MacbarShake"),
             None,
             Default::default(),
             0,

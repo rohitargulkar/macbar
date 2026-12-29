@@ -509,17 +509,17 @@ mod tests {
     fn preview_demo() {
         unsafe {
             crate::win::register(crate::win::bare_class(
-                w!("LimaniPreviewDemo"),
+                w!("MacbarPreviewDemo"),
                 plain_window,
             ));
             let hwnd = crate::win::popup(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                w!("LimaniPreviewDemo"),
+                w!("MacbarPreviewDemo"),
                 w!("demo"),
             )
             .unwrap();
             let windows = crate::running::taskbar_windows(false);
-            let wanted = std::env::var("LIMANI_DEMO_EXE").unwrap_or_else(|_| "code.exe".into());
+            let wanted = std::env::var("MACBAR_DEMO_EXE").unwrap_or_else(|_| "code.exe".into());
             let mine: Vec<HWND> = windows
                 .iter()
                 .filter(|w| w.exe_name.as_deref() == Some(wanted.as_str()))

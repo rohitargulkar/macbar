@@ -70,9 +70,9 @@ pub fn show(gather: fn() -> Vec<Entry>) {
     }
     crate::win::register(WNDCLASSEXW {
         style: CS_DBLCLKS,
-        ..crate::win::class(w!("LimaniForceQuit"), force_quit_proc)
+        ..crate::win::class(w!("MacbarForceQuit"), force_quit_proc)
     });
-    let Some(d) = Dialog::new(w!("LimaniForceQuit"), w!("Force Quit Applications")) else {
+    let Some(d) = Dialog::new(w!("MacbarForceQuit"), w!("Force Quit Applications")) else {
         return;
     };
     let hwnd = d.hwnd;
@@ -111,14 +111,14 @@ pub fn ask_and_quit(name: &str, icon: Option<Pixmap>, windows: &[HWND]) {
     }
 }
 
-/// Ends the app with `windows` without asking, and says so if Windows didn't let Limani. That
+/// Ends the app with `windows` without asking, and says so if Windows didn't let Macbar. That
 /// shows its own window and loop, so nothing may be borrowed.
 pub fn quit_now(name: &str, icon: Option<Pixmap>, windows: &[HWND]) {
     if !crate::running::force_quit(windows) {
         crate::alert::ask(crate::alert::Alert {
             title: format!("“{name}” couldn’t be force quit."),
             message: Box::new(|_| {
-                "Windows didn’t let Limani end it, most likely because it runs as \
+                "Windows didn’t let Macbar end it, most likely because it runs as \
                  administrator. Try Task Manager."
                     .to_owned()
             }),
@@ -435,7 +435,7 @@ unsafe extern "system" fn force_quit_proc(
             });
             LRESULT(0)
         }
-        // A hand over what can be clicked, as in the rest of Limani.
+        // A hand over what can be clicked, as in the rest of Macbar.
         WM_SETCURSOR if crate::win::over_inside(lparam) => {
             let (x, y) = crate::win::cursor_in(hwnd);
             let over = with(|s| s.button_at(x, y).is_some()).unwrap_or(false);

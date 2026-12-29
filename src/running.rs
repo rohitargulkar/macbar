@@ -15,6 +15,9 @@ use windows::Win32::Storage::Packaging::Appx::{
     APPLICATION_USER_MODEL_ID_MAX_LENGTH, GetApplicationUserModelId,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::ProcessStatus::EnumProcesses;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
@@ -25,7 +28,7 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyS
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_OBJECT_CLOAKED, EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, EVENT_OBJECT_LOCATIONCHANGE,
-    EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED, EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
     EVENT_SYSTEM_MINIMIZESTART, EnumChildWindows, EnumWindows, FindWindowExW, GA_ROOTOWNER,
     GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetShellWindow,
     GetWindow, GetWindowLongW, GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId,
@@ -55,12 +58,46 @@ thread_local! {
     /// full-screen game or video does, and where it was, when last seen, so only a change is
     /// reported.
     static FRONT_SHAPE: Cell<FrontShape> = const { Cell::new((false, false, [0; 4])) };
+    /// A window came, went or moved since `take_stirred`, and the timer to start the moment one
+    /// does: whose, which, and how long.
+    static STIRRED: Cell<bool> = const { Cell::new(false) };
+    static ON_STIR: Cell<Option<(HWND, usize, u32)>> = const { Cell::new(None) };
     /// The message posted, with the window in wParam, when a window starts to minimize.
     static MINIMIZE_NOTIFY: Cell<Option<u32>> = const { Cell::new(None) };
     /// Where each top-level window last was on screen while not minimized, for the genie
     /// from the title bar: a snapped window's place is known only this way.
     static LAST_PLACE: std::cell::RefCell<std::collections::HashMap<isize, RECT>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Whether those places are wanted. Windows move all the time, and it takes a few questions.
+    static KEEP_PLACES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Starts this timer (a window's, its number, and how long) when a window comes, goes or moves,
+/// once until `take_stirred`: started over each time, it'd be put off for as long as they move.
+pub fn on_stir(timer: Option<(HWND, usize, u32)>) {
+    ON_STIR.set(timer);
+}
+
+/// A window came, went or moved.
+pub fn stir() {
+    if !STIRRED.replace(true)
+        && let Some((hwnd, timer, ms)) = ON_STIR.get()
+    {
+        crate::win::start_timer(hwnd, timer, ms);
+    }
+}
+
+/// Whether one did since this was last asked.
+pub fn take_stirred() -> bool {
+    STIRRED.take()
+}
+
+/// Starts or stops noting where the windows are, see `last_place`.
+pub fn keep_places(keep: bool) {
+    KEEP_PLACES.set(keep);
+    if !keep {
+        LAST_PLACE.take();
+    }
 }
 
 /// Also posts `message`, with the window in wParam, whenever a window starts to minimize,
@@ -84,11 +121,19 @@ pub fn last_place(hwnd: HWND) -> Option<RECT> {
     LAST_PLACE.with_borrow(|places| places.get(&(hwnd.0 as isize)).copied())
 }
 
+/// Whether `window` is one of its own, not part of another.
+fn is_root(window: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    unsafe { GetAncestor(window, GA_ROOT) == window }
+}
+
 /// Notes where top-level `window` is, unless it's minimized.
 fn note_place(window: HWND) {
-    use windows::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+    if !KEEP_PLACES.get() {
+        return;
+    }
     unsafe {
-        if IsIconic(window).as_bool() || GetAncestor(window, GA_ROOT) != window {
+        if IsIconic(window).as_bool() || !is_root(window) {
             return;
         }
         let mut rect = RECT::default();
@@ -140,6 +185,17 @@ unsafe extern "system" fn on_window_event(
     if object != OBJID_WINDOW.0 || child != 0 {
         return;
     }
+    // Only an app's own window that moves covers anything new. A page or a control inside one
+    // doesn't, nor does a little helper that floats, and some of those never keep still.
+    if event != EVENT_OBJECT_LOCATIONCHANGE
+        || !STIRRED.get() && is_root(window) && has_button(window)
+    {
+        stir();
+    }
+    if !matches!(event, EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE) {
+        let appeared = matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED);
+        crate::tray::window_moved(window, appeared);
+    }
     let front = unsafe { GetForegroundWindow() };
     if event == EVENT_SYSTEM_FOREGROUND {
         LAST_FRONT.set(window.0 as isize);
@@ -189,7 +245,7 @@ thread_local! {
     static LAST_FRONT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
-/// The last window of another program's to have the front. A menu of Limani's takes the front
+/// The last window of another program's to have the front. A menu of Macbar's takes the front
 /// and keeps it after closing, so this says where the user was.
 pub fn last_front() -> HWND {
     HWND(LAST_FRONT.get() as *mut _)
@@ -209,13 +265,13 @@ pub fn foreground_window() -> Option<HWND> {
     }
 }
 
-/// The menu bar window of another copy of Limani that's already running, which takes its
-/// requests. Found by listing windows, since FindWindow doesn't see Limani's window classes
+/// The menu bar window of another copy of Macbar that's already running, which takes its
+/// requests. Found by listing windows, since FindWindow doesn't see Macbar's window classes
 /// from another process.
-pub fn other_limani() -> Option<HWND> {
+pub fn other_macbar() -> Option<HWND> {
     unsafe extern "system" fn visit_dock(hwnd: HWND, found: LPARAM) -> BOOL {
         let found = unsafe { &mut *(found.0 as *mut Option<HWND>) };
-        if class_name(hwnd) == "LimaniMenuBar" && !is_own(hwnd) {
+        if class_name(hwnd) == "MacbarMenuBar" && !is_own(hwnd) {
             *found = Some(hwnd);
             return false.into();
         }
@@ -623,7 +679,10 @@ pub fn keep_here(windows: &mut Vec<HWND>) {
 
 /// Roughly the rule the taskbar uses, cloaking aside: visible, not a tool window, and either
 /// unowned or explicitly marked as an app window. Untitled windows are helpers, not apps.
-fn has_button(hwnd: HWND) -> bool {
+pub fn has_button(hwnd: HWND) -> bool {
+    if class_name(hwnd).starts_with(PROMPT_CLASS) {
+        return unsafe { IsWindowVisible(hwnd) }.as_bool();
+    }
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || GetWindowTextLengthW(hwnd) == 0 {
             return false;
@@ -634,6 +693,20 @@ fn has_button(hwnd: HWND) -> bool {
         }
         ex_style & WS_EX_APPWINDOW.0 != 0 || GetWindow(hwnd, GW_OWNER).is_err()
     }
+}
+
+/// What the class of the window starts with that Windows leaves on the taskbar while its
+/// permission prompt waits, when the app that asked isn't in front.
+const PROMPT_CLASS: &str = "$$$Secure UAP";
+
+/// The programs that show Windows' own permission and password prompts.
+const PROMPTS: [&str; 2] = ["consent.exe", "credentialuibroker.exe"];
+
+/// Whether `window` is Windows asking for permission or a password, which something waits for.
+pub fn is_prompt(window: &Window) -> bool {
+    let name = window.exe_name.as_deref();
+    name.is_some_and(|name| PROMPTS.contains(&name))
+        || class_name(window.hwnd).starts_with(PROMPT_CLASS)
 }
 
 /// Whether `hwnd` is the desktop itself rather than an app's window.
@@ -737,7 +810,51 @@ pub fn class_name(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..len.max(0) as usize])
 }
 
+/// The lower-case file name of process `pid`, also of one that won't tell its path.
+pub fn program_name(pid: u32) -> Option<String> {
+    exe_path(pid)
+        .and_then(|path| file_name(&path))
+        .or_else(|| listed_name(pid).map(|name| name.to_lowercase()))
+}
+
 pub fn exe_path(pid: u32) -> Option<String> {
+    readable_path(pid).or_else(|| system_path(pid))
+}
+
+/// The path of one of Windows' own programs that won't let itself be asked, as the permission
+/// prompt: every program's bare name can be listed, and these are in System32.
+fn system_path(pid: u32) -> Option<String> {
+    let root = std::env::var("SystemRoot").ok()?;
+    let path = format!(r"{root}\System32\{}", listed_name(pid)?);
+    std::path::Path::new(&path)
+        .is_file()
+        .then(|| path.to_lowercase())
+}
+
+/// The file name of process `pid`, from Windows' list of them all.
+fn listed_name(pid: u32) -> Option<String> {
+    // What the list calls the idle PC, and a window that's gone belongs to.
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let list = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(list, &mut entry).is_ok();
+        while more && entry.th32ProcessID != pid {
+            more = Process32NextW(list, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(list);
+        let name = entry.szExeFile;
+        let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+        (more && end > 0).then(|| String::from_utf16_lossy(&name[..end]))
+    }
+}
+
+fn readable_path(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buffer = [0u16; 1024];
@@ -932,7 +1049,7 @@ pub fn close(window: HWND) {
 
 /// Ends the processes behind `windows` straight away, as macOS's Force Quit does. File
 /// Explorer's windows are only closed, since its process also runs the desktop and taskbar;
-/// Limani never ends itself. False if Windows didn't let Limani end one, as with an app
+/// Macbar never ends itself. False if Windows didn't let Macbar end one, as with an app
 /// running as administrator.
 pub fn force_quit(windows: &[HWND]) -> bool {
     let mut done: Vec<u32> = Vec::new();
@@ -970,7 +1087,7 @@ pub fn force_quit(windows: &[HWND]) -> bool {
     allowed
 }
 
-/// Ends process `pid`. False if Windows didn't let Limani.
+/// Ends process `pid`. False if Windows didn't let Macbar.
 fn end_process(pid: u32) -> bool {
     unsafe {
         match OpenProcess(PROCESS_TERMINATE, false, pid) {
@@ -1134,5 +1251,19 @@ mod tests {
         // Ordinary windows, smaller than the screen.
         assert!(!fills_screen(rect(0, 0, 1920, 1040), SCREEN, true));
         assert!(!fills_screen(rect(100, 100, 900, 700), SCREEN, false));
+    }
+}
+
+#[cfg(test)]
+mod stir_tests {
+    use super::*;
+
+    #[test]
+    fn a_stir_counts_once_until_it_is_taken() {
+        assert!(!take_stirred());
+        stir();
+        stir();
+        assert!(take_stirred());
+        assert!(!take_stirred());
     }
 }

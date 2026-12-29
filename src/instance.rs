@@ -32,8 +32,8 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// Takes the name for this copy, or finds who has it.
 pub fn claim() -> Instance {
     claim_name(
-        w!("Local\\Limani.Dock"),
-        crate::running::other_limani,
+        w!("Local\\Macbar.Dock"),
+        crate::running::other_macbar,
         PATIENCE,
     )
 }
@@ -120,23 +120,23 @@ mod tests {
     fn a_restart_names_the_process_it_follows() {
         let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            after_flag(args(&["limani.exe", "--restart", "42"]).into_iter()),
+            after_flag(args(&["macbar.exe", "--restart", "42"]).into_iter()),
             Some(42)
         );
-        assert_eq!(after_flag(args(&["limani.exe"]).into_iter()), None);
+        assert_eq!(after_flag(args(&["macbar.exe"]).into_iter()), None);
         assert_eq!(
-            after_flag(args(&["limani.exe", "--restart"]).into_iter()),
+            after_flag(args(&["macbar.exe", "--restart"]).into_iter()),
             None
         );
         assert_eq!(
-            after_flag(args(&["limani.exe", "--restart", "x"]).into_iter()),
+            after_flag(args(&["macbar.exe", "--restart", "x"]).into_iter()),
             None
         );
     }
 
-    /// A name no other test, or Limani itself, uses.
+    /// A name no other test, or Macbar itself, uses.
     fn name(test: &str) -> HSTRING {
-        HSTRING::from(format!("Local\\Limani.Test.{}.{test}", std::process::id()))
+        HSTRING::from(format!("Local\\Macbar.Test.{}.{test}", std::process::id()))
     }
 
     const SHORT: Duration = Duration::from_millis(250);
