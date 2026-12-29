@@ -162,6 +162,68 @@ pub struct Seen {
     pub focus: Option<State>,
 }
 
+/// What has just happened, for the island to say.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct News {
+    /// A device has connected.
+    pub connected: Option<Device>,
+    /// Do Not Disturb was switched on or off.
+    pub focus: Option<bool>,
+}
+
+static NEWS: Mutex<News> = Mutex::new(News {
+    connected: None,
+    focus: None,
+});
+
+/// What has happened since this was last asked.
+pub fn take_news() -> News {
+    std::mem::take(&mut *NEWS.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+/// The most time between two looks for what's different to have just happened: they're three
+/// seconds apart while anything asks for them.
+const LATELY: Duration = Duration::from_secs(20);
+/// Devices that connect this soon after the first look were on their way as the PC started.
+const STARTING: Duration = Duration::from_secs(20);
+
+/// Tells what has just happened from one look after another.
+#[derive(Default)]
+struct Watch {
+    started: Option<Instant>,
+    /// When the devices were last looked at, the names of those connected, and whether they were
+    /// listed: with no charge to read they aren't, for the charges alone.
+    devices: Option<(Instant, Vec<String>, bool)>,
+    /// When Do Not Disturb was last looked at, and whether it was on.
+    focus: Option<(Instant, bool)>,
+}
+
+impl Watch {
+    /// The device that has connected since the last look; headphones before any other.
+    fn devices(&mut self, seen: &Bluetooth, now: Instant) -> Option<Device> {
+        let started = *self.started.get_or_insert(now);
+        let listed = seen.on.is_some() || !seen.devices.is_empty();
+        let connected = seen.devices.iter().filter(|d| d.connected);
+        let names = connected.clone().map(|d| d.name.clone()).collect();
+        let (at, before, were_listed) = self.devices.replace((now, names, listed))?;
+        if now - at > LATELY || now - started < STARTING {
+            return None;
+        }
+        connected
+            // Nobody had listed the others: they may have been there all along.
+            .filter(|d| !before.contains(&d.name) && (were_listed || d.battery.is_some()))
+            .min_by_key(|d| d.kind != Kind::Headphones)
+            .cloned()
+    }
+
+    /// Whether Do Not Disturb went on or off since the last look, and which.
+    fn focus(&mut self, state: Option<State>, now: Instant) -> Option<bool> {
+        let on = state? != State::Off;
+        let (at, before) = self.focus.replace((now, on))?;
+        (on != before && now - at <= LATELY).then_some(on)
+    }
+}
+
 /// How long a listing made for the charges alone stands while they stay the same.
 const RELIST: Duration = Duration::from_secs(10);
 
@@ -208,14 +270,20 @@ fn worker() -> &'static Sender<Request> {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             // The charges as the devices were last listed, and when.
             let mut listed: Option<(Vec<(String, u8)>, Instant)> = None;
+            let mut watch = Watch::default();
+            let (mut notify, mut message) = (0, 0);
             while let Ok(first) = asked.recv() {
                 // Whatever has piled up is read once.
                 let mut wanted = Wanted::default();
-                let (mut notify, mut message) = (0, 0);
+                let mut news = News::default();
                 for request in std::iter::once(first).chain(asked.try_iter()) {
                     match request {
                         Request::Focus(on) => {
-                            crate::focus::set(on);
+                            if crate::focus::set(on) {
+                                // However long ago it was last looked at.
+                                watch.focus = Some((Instant::now(), on));
+                                news.focus = Some(on);
+                            }
                             SWITCHING.fetch_sub(1, Ordering::Relaxed);
                         }
                         Request::Read(more, to, what) => {
@@ -245,24 +313,32 @@ fn worker() -> &'static Sender<Request> {
                         found.bluetooth = Bluetooth::default();
                         listed = None;
                     }
+                    news.connected = watch.devices(&found.bluetooth, Instant::now());
                 }
                 if wanted.mirroring {
                     found.duplicating = duplicating();
                 }
                 if wanted.focus {
                     found.focus = crate::focus::state();
-                }
-                // What was read before a switch that's still to be carried out says how it was.
-                if SWITCHING.load(Ordering::Relaxed) > 0 {
-                    found.focus = seen().focus;
-                }
-                if found != seen() {
-                    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
-                    if notify != 0 {
-                        let notify = HWND(notify as *mut _);
-                        let _ =
-                            unsafe { PostMessageW(Some(notify), message, WPARAM(0), LPARAM(0)) };
+                    // Read before a switch that's still to be carried out, it says how it was.
+                    if SWITCHING.load(Ordering::Relaxed) > 0 {
+                        found.focus = seen().focus;
                     }
+                    news.focus = watch.focus(found.focus, Instant::now()).or(news.focus);
+                }
+                let changed = found != seen();
+                if changed {
+                    *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+                }
+                let happened = news != News::default();
+                if happened {
+                    let mut kept = NEWS.lock().unwrap_or_else(|e| e.into_inner());
+                    kept.connected = news.connected.or(kept.connected.take());
+                    kept.focus = news.focus.or(kept.focus);
+                }
+                if (changed || happened) && notify != 0 {
+                    let notify = HWND(notify as *mut _);
+                    let _ = unsafe { PostMessageW(Some(notify), message, WPARAM(0), LPARAM(0)) };
                 }
             }
         });
@@ -595,6 +671,91 @@ mod tests {
         assert_eq!(listed, [("Buds".to_owned(), 82), ("Cans".to_owned(), 40)]);
         bluetooth.on = Some(false);
         assert!(bluetooth.charged().is_empty());
+    }
+
+    fn bluetooth(connected: &[(&str, Kind, Option<u8>)], away: &[&str]) -> Bluetooth {
+        let device = |name: &str, connected, kind, battery| Device {
+            name: name.to_owned(),
+            connected,
+            battery,
+            kind,
+        };
+        let here = connected
+            .iter()
+            .map(|&(n, kind, b)| device(n, true, kind, b));
+        let away = away.iter().map(|n| device(n, false, Kind::Other, None));
+        Bluetooth {
+            on: Some(true),
+            devices: here.chain(away).collect(),
+        }
+    }
+
+    #[test]
+    fn a_device_is_told_of_only_as_it_connects() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mouse = ("Mouse", Kind::Mouse, None);
+        let buds = ("Buds", Kind::Headphones, Some(80));
+        let mut watch = Watch::default();
+        let mut look = |seen: &Bluetooth, seconds| watch.devices(seen, at(seconds)).map(|d| d.name);
+        let (alone, both) = (
+            bluetooth(&[mouse], &["Buds"]),
+            bluetooth(&[mouse, buds], &[]),
+        );
+        // There as Macbar starts, or on its way.
+        assert_eq!(look(&bluetooth(&[], &["Mouse", "Buds"]), 0), None);
+        assert_eq!(look(&alone, 3), None);
+        for seconds in (6..30).step_by(3) {
+            assert_eq!(look(&alone, seconds), None);
+        }
+        assert_eq!(look(&both, 30).as_deref(), Some("Buds"));
+        assert_eq!(look(&both, 33), None, "once");
+        assert_eq!(look(&alone, 36), None, "leaving is no news");
+        // Nobody looked for a while: it may have come long ago.
+        assert_eq!(look(&both, 90), None);
+        // Two at once: the headphones.
+        assert_eq!(look(&bluetooth(&[], &[]), 93), None);
+        assert_eq!(look(&both, 96).as_deref(), Some("Buds"));
+    }
+
+    #[test]
+    fn a_device_nobody_had_listed_is_not_taken_for_a_new_one() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = Watch::default();
+        // The charges alone are looked at, and nothing tells one.
+        for seconds in (0..60).step_by(3) {
+            assert_eq!(watch.devices(&Bluetooth::default(), at(seconds)), None);
+        }
+        // Control Center lists them all.
+        let mouse = ("Mouse", Kind::Mouse, None);
+        assert_eq!(watch.devices(&bluetooth(&[mouse], &[]), at(60)), None);
+        // Back to the charges, one that tells its own has only just connected.
+        assert_eq!(watch.devices(&Bluetooth::default(), at(63)), None);
+        let buds = ("Buds", Kind::Headphones, Some(80));
+        let came = watch.devices(&bluetooth(&[mouse, buds], &[]), at(66));
+        assert_eq!(
+            came.map(|d| (d.name, d.battery)),
+            Some(("Buds".to_owned(), Some(80)))
+        );
+    }
+
+    #[test]
+    fn do_not_disturb_is_told_of_only_as_it_is_switched() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut watch = Watch::default();
+        assert_eq!(
+            watch.focus(Some(State::On), at(0)),
+            None,
+            "on from the start"
+        );
+        assert_eq!(watch.focus(Some(State::On), at(3)), None);
+        assert_eq!(watch.focus(Some(State::Off), at(6)), Some(false));
+        assert_eq!(watch.focus(None, at(9)), None, "Windows won't say");
+        assert_eq!(watch.focus(Some(State::Held), at(12)), Some(true));
+        assert_eq!(watch.focus(Some(State::On), at(15)), None, "still on");
+        assert_eq!(watch.focus(Some(State::Off), at(90)), None, "some time ago");
     }
 
     #[test]

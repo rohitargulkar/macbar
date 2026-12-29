@@ -71,6 +71,7 @@ mod search_sources;
 mod seasons;
 mod settings;
 mod visualizer;
+mod volume;
 use settings::{DockOn, DockSide, Extra, Feature, PreviewWhen, Shown};
 mod settings_scenes;
 mod settings_ui;
@@ -121,15 +122,16 @@ use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GA_ROOTOWNER,
     GWLP_HWNDPARENT, GetAncestor, GetWindowRect, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDC_SIZEWE,
-    MA_NOACTIVATE, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, PostMessageW,
-    PostQuitMessage, QS_ALLINPUT, RegisterShellHookWindow, RegisterWindowMessageW, SC_MONITORPOWER,
-    SPI_SETDESKWALLPAPER, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, WM_APP,
-    WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETTINGCHANGE, WM_SYSCOMMAND,
-    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
+    MA_NOACTIVATE, MSG, MsgWaitForMultipleObjects, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterShellHookWindow,
+    RegisterWindowMessageW, SC_MONITORPOWER, SPI_SETDESKWALLPAPER, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows::core::{PCWSTR, w};
 
@@ -316,6 +318,9 @@ const COUNTDOWN_MS: u32 = 250;
 const WM_EXTRAS: u32 = WM_APP + 23;
 /// The network, sound, battery and Recycle Bin were looked at (see `status::ask`).
 const WM_STATUS: u32 = WM_APP + 24;
+/// The volume is another: from the keyboard hook, or from the volume's thread when another
+/// program changed it.
+const WM_VOLUME: u32 = WM_APP + 30;
 /// Windows' key for a full stop: with Win, it opens the emoji panel.
 const VK_PERIOD: u8 = 0xBE;
 /// Sent to the menu bar after each copy, for the clipboard history.
@@ -357,6 +362,8 @@ const EQ_MS: u32 = 50;
 const EQ_LINGER: std::time::Duration = std::time::Duration::from_secs(2);
 /// Goes off once, when a paused song has been in the island long enough.
 const ISLAND_TIMER: usize = 68;
+/// Goes off once, when a notice has been in the island long enough.
+const NOTICE_TIMER: usize = 75;
 /// Goes off once, when the pointer has been away from the menu bar long enough for the icons
 /// behind the arrow to go back there.
 const TRAY_TIMER: usize = 71;
@@ -476,6 +483,10 @@ struct Dock {
     menubar: menubar::MenuBars,
     /// The black pill in the middle of the main menu bar.
     island: island::Island,
+    /// The power as the island last saw it.
+    power: island::notice::PowerSeen,
+    /// The menu bar was there, for the island's notices, when last looked at.
+    bar_showed: bool,
     /// A tray icon's tooltip, under the menu bar.
     tooltip: label::Label,
     status: status::Reader,
@@ -1656,6 +1667,12 @@ impl Dock {
             place = self.island_place(playing, timing);
         }
         self.island.tell(call, timer, playing, place);
+        // Behind an open menu or panel no frames are drawn.
+        if win::held_up() {
+            self.island.land();
+        }
+        // The volume keys are Windows' where the island couldn't show what they do.
+        volume::set_shown(self.notices_on() && self.island.shows_notices(&place));
         // A bar that's away keeps what it left out, or it would come back with it for a moment.
         if place.room.is_some() || !on {
             let span = self.island.span();
@@ -1679,10 +1696,52 @@ impl Dock {
     /// Keeps the island clear of the menu bar's items as they come and go, and hides it with
     /// the bar. Asked after every message, so it only compares a few numbers.
     fn island_follow(&mut self) {
-        if let Some((place, playing, timer)) = self.island.told()
-            && place != self.island_place(playing, timer)
+        let showing = self.menubar.main().showing();
+        let came_or_went = std::mem::replace(&mut self.bar_showed, showing) != showing;
+        if came_or_went
+            || self
+                .island
+                .told()
+                .is_some_and(|(place, playing, timer)| place != self.island_place(playing, timer))
         {
             self.island_sync();
+        }
+        self.island.keep_pace();
+    }
+
+    /// Whether the island says what has just happened.
+    fn notices_on(&self) -> bool {
+        let on = |feature| self.settings.has(feature);
+        on(Feature::ShowMenuBar) && on(Feature::DynamicIsland) && on(Feature::IslandNotices)
+    }
+
+    /// Has the island show `notice` for a moment, unless something fills a screen.
+    fn notice(&mut self, notice: island::notice::Notice) {
+        if self.notices_on() && self.fullscreen.is_none() {
+            let ms = self.island.show_notice(notice);
+            self.start_timer(NOTICE_TIMER, ms);
+            self.island_sync();
+        }
+    }
+
+    /// The volume is another, or can't be set any more.
+    fn volume_changed(&mut self) {
+        let Some(level) = volume::level() else {
+            self.island.drop_volume();
+            self.island_sync();
+            return;
+        };
+        for bar in self.menubar.all_mut() {
+            bar.set_volume(Some(level.volume()));
+        }
+        self.notice(island::notice::Notice::Volume(level));
+    }
+
+    /// The power adapter went in or out, or the charge moved.
+    fn power_changed(&mut self) {
+        let can_show = self.notices_on() && self.fullscreen.is_none();
+        if let Some(notice) = self.power.read(status::power(), can_show) {
+            self.notice(notice);
         }
     }
 
@@ -2145,6 +2204,13 @@ impl Dock {
             bar.set_charges(charges.clone());
         }
         self.island_sync();
+        let news = devices::take_news();
+        if let Some(on) = news.focus {
+            self.notice(island::notice::Notice::Focus(on));
+        }
+        if let Some(device) = news.connected {
+            self.notice(island::notice::Notice::connected(device));
+        }
     }
 
     /// Shows the tray icons as they are now, without those of Windows' that Macbar doubles,
@@ -2709,6 +2775,7 @@ impl Dock {
             quick_look: s.has(Feature::QuickLook),
             custom: s.spotlight_shortcut,
         });
+        volume::set_on(self.notices_on(), self.menubar.main().hwnd, WM_VOLUME);
         clipboard::set_on(self.menubar.main().hwnd, s.has(Feature::ClipboardHistory));
         shake::set_on(s.has(Feature::ShakePointer));
         desktop_click::set_on(s.has(Feature::ClickWallpaper), self.hwnd, WM_DESKTOP_CLICK);
@@ -3895,6 +3962,8 @@ fn main() -> windows::core::Result<()> {
                     bar_order::BarOrder::load(),
                 ),
                 island: island::Island::new(island_window, scale),
+                power: island::notice::PowerSeen::default(),
+                bar_showed: false,
                 tooltip: label::Label::new(tooltip_window, scale),
                 status: status::Reader::new(),
                 stats: stats::Sampler::default(),
@@ -3981,6 +4050,7 @@ fn main() -> windows::core::Result<()> {
         });
         crate::win::start_timer(menubar_window, STATUS_TIMER, STATUS_MS);
         media::start(menubar_window, WM_NOW_PLAYING);
+        island::listen(island_window);
         load_menu_bar_mark();
         with_dock(|d| {
             d.in_use = privacy::in_use();
@@ -4005,6 +4075,7 @@ fn main() -> windows::core::Result<()> {
                 switcher: WM_SWITCHER,
                 language: WM_LANGUAGE,
                 shortcut: WM_SHORTCUT,
+                volume: WM_VOLUME,
             });
             screenshot::set_clipboard_owner(bar);
         }
@@ -6442,6 +6513,20 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == NOTICE_TIMER => {
+            let next = with_dock(|d| {
+                let next = d.island.notice_over();
+                d.island_sync();
+                next
+            });
+            // Busy isn't gone: it's tried again in as long.
+            match next {
+                Some(Some(ms)) => crate::win::start_timer(hwnd, NOTICE_TIMER, ms),
+                Some(None) => crate::win::stop_timer(hwnd, NOTICE_TIMER),
+                None => {}
+            }
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == BUDDY_TIMER => {
             with_dock(|d| d.buddy_tick());
             LRESULT(0)
@@ -6585,15 +6670,50 @@ unsafe extern "system" fn island_proc(
         WM_SETCURSOR if win::over_inside(lparam) => win::show_pointer(IDC_HAND),
         WM_LBUTTONDOWN => {
             let (x, y) = win::point(lparam);
-            with_dock(|d| d.island.press(x, y));
+            let held = with_dock(|d| {
+                d.island.press(x, y);
+                d.island.dragging()
+            });
+            // The song's line keeps the pointer until it's let go, wherever that goes.
+            if held == Some(true) {
+                unsafe { SetCapture(hwnd) };
+            }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
             let (x, y) = win::point(lparam);
-            if let Some(action) = with_dock(|d| d.island.release(x, y)).flatten() {
+            let released = with_dock(|d| (d.island.dragging(), d.island.release(x, y)));
+            let (held, action) = released.unwrap_or((true, None));
+            if held {
+                let _ = unsafe { ReleaseCapture() };
+                // It may have been let go off the island.
+                track_leave(hwnd);
+            }
+            if let Some(action) = action {
                 island_action(action);
             }
             LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            with_dock(|d| d.island.drop_line());
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == island::BEAT_TIMER => {
+            with_dock(|d| {
+                // The bar is told of the pill's new size.
+                if d.island.tick() {
+                    d.island_sync();
+                }
+            });
+            LRESULT(0)
+        }
+        // The screen went off or on, or the PC was locked, or the like.
+        _ if island::hears(message, wparam, lparam) => {
+            with_dock(|d| {
+                d.island.calmed();
+                d.island_sync();
+            });
+            LRESULT(1)
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
@@ -6609,6 +6729,11 @@ fn island_action(action: island::Action) {
         // They run their own message loop, so the island is small again before they do.
         match action {
             Action::Show => d.island.shrink(false),
+            Action::Open(_) => {
+                d.island.drop_notice();
+                d.island_sync();
+                d.island.shrink(true);
+            }
             Action::TimerMenu | Action::Player => d.island.shrink(true),
             _ => {}
         }
@@ -6624,10 +6749,25 @@ fn island_action(action: island::Action) {
                 running::activate(window);
             }
         }
+        Action::Open(opens) => {
+            use island::notice::Opens;
+            match opens {
+                Opens::Sound => sound_menu(bar),
+                Opens::Battery => shell::open(w!("ms-settings:powersleep")),
+                Opens::Bluetooth => shell::open(w!("ms-settings:bluetooth")),
+                Opens::Focus => shell::open(w!("ms-settings:notifications")),
+            }
+        }
         Action::TimerMenu => timer_menu(bar),
         Action::PauseTimer => set_timer(bar, TIMER.get().toggle(Instant::now())),
         Action::CancelTimer => set_timer(bar, timer::Timer::Idle),
         Action::Player => now_playing_panel(bar),
+        Action::Seek(seconds) => {
+            media::seek(seconds);
+            with_dock(|d| d.island.sought());
+        }
+        // Come as a place to go to.
+        Action::Skip(_) | Action::Line => {}
         Action::Media(command) => {
             media::send(command);
             if command == media::Command::PlayPause {
@@ -6939,7 +7079,7 @@ unsafe extern "system" fn menubar_proc(
             LRESULT(0)
         }
         WM_NOW_PLAYING => {
-            with_dock(|d| {
+            let heard = with_dock(|d| {
                 let now = media::now_playing();
                 let paused = d.island.set_song(now.clone());
                 // Starting, the island has it before the bar would show it, and ending the bar
@@ -6956,6 +7096,10 @@ unsafe extern "system" fn menubar_proc(
                 }
                 d.equalizer_sync();
             });
+            // A film's app may say nothing more until it ends, so this one can't be missed.
+            if heard.is_none() && dock_busy() {
+                retry_later(hwnd, message);
+            }
             LRESULT(0)
         }
         WM_LANGUAGE => {
@@ -6991,6 +7135,24 @@ unsafe extern "system" fn menubar_proc(
             with_dock(|d| d.show_extras());
             LRESULT(0)
         }
+        WM_VOLUME => {
+            // The keys show what they do, or they'd seem to do nothing.
+            if with_dock(|d| d.volume_changed()).is_none() && dock_busy() {
+                retry_later(hwnd, message);
+            }
+            LRESULT(0)
+        }
+        // Windows says so to every window, and the main bar listens.
+        WM_POWERBROADCAST => {
+            if wparam.0 as u32 == PBT_APMPOWERSTATUSCHANGE {
+                with_dock(|d| {
+                    if d.menubar.main().hwnd == hwnd {
+                        d.power_changed();
+                    }
+                });
+            }
+            LRESULT(1)
+        }
         WM_TIMER if wparam.0 == STATS_TIMER => {
             crate::win::start_timer(hwnd, STATS_TIMER, STATS_MS);
             with_dock(|d| {
@@ -7015,6 +7177,13 @@ unsafe extern "system" fn menubar_proc(
                     bar.set_status(status);
                 }
                 d.check_recycle_bin(bin_full);
+                // What was read anyway says when the charge has moved, or an output is back.
+                if status.battery.map(|battery| battery.percent) != d.power.percent() {
+                    d.power_changed();
+                }
+                if status.volume.is_some() {
+                    volume::look_again();
+                }
             });
             LRESULT(0)
         }

@@ -1221,6 +1221,15 @@ impl MenuBar {
         }
     }
 
+    /// The bar as it's painted, for pictures of it with what stands over it.
+    #[cfg(test)]
+    pub fn picture(&mut self) -> Pixmap {
+        let width = (self.monitor.right - self.monitor.left) as u32;
+        let mut picture = Pixmap::new(width, self.height() as u32).unwrap();
+        self.paint(&mut picture);
+        picture
+    }
+
     pub fn draw(&mut self) {
         let width = (self.monitor.right - self.monitor.left).max(0) as u32;
         let height = self.height() as u32;
@@ -2221,7 +2230,7 @@ fn silent(volume: Volume) -> bool {
 
 /// A speaker with more of its waves lit the louder it is, the rest dim as Wi-Fi's bars are,
 /// so it stays as wide; struck through when silent.
-fn draw_volume(canvas: &mut Pixmap, left: f32, mid: f32, s: f32, volume: Volume) {
+pub fn draw_volume(canvas: &mut Pixmap, left: f32, mid: f32, s: f32, volume: Volume) {
     let waves = match volume.level {
         l if l > 0.66 => 3,
         l if l > 0.33 => 2,

@@ -13,6 +13,7 @@ use windows::Win32::Foundation::{HWND, RECT};
 
 use crate::bar_order::{self, BarOrder};
 use crate::devices::Kind as Device;
+use crate::island::notice::tests::volume as volume_notice;
 use crate::island::{Island, Place};
 use crate::media::NowPlaying;
 use crate::menubar::{ClockFormat, ExtraLook, Item, MenuBar, MenuBars, Parts, clock_text};
@@ -145,9 +146,16 @@ fn sync_island(bar: &mut MenuBar, island: &mut Island, state: &State) -> Vec<Str
         playing = false;
         at = place(bar, playing);
     }
+    if state.notice {
+        island.show_notice(volume_notice(40));
+    }
     island.tell(None, timer, playing, at);
     bar.set_island(playing, timing, island.span());
-    let shown = [(playing, "island:now_playing"), (timing, "island:timer")];
+    let shown = [
+        (playing, "island:now_playing"),
+        (timing, "island:timer"),
+        (state.notice && on, "island:notice"),
+    ];
     let shown = shown
         .iter()
         .filter(|(on, _)| *on && island.span().is_some());
@@ -290,6 +298,8 @@ struct State {
     playing: Option<bool>,
     /// The time left on a running timer.
     timer: Option<&'static str>,
+    /// A volume key was just pressed.
+    notice: bool,
     /// Bluetooth is on or off; None without it.
     bluetooth: Option<bool>,
     focus: bool,
@@ -349,6 +359,7 @@ fn laptop(name: &'static str) -> State {
         },
         playing: None,
         timer: None,
+        notice: false,
         bluetooth: Some(true),
         focus: false,
         charges: Vec::new(),
@@ -408,6 +419,18 @@ fn states() -> Vec<State> {
         (s.playing, s.timer) = (Some(true), Some("1:02:03"));
         set(&mut s.settings, &[Feature::DynamicIsland], false);
         s.shows = vec!["now_playing", "menu_bar_timer"];
+    });
+    add("the volume in the island", &|s| {
+        s.notice = true;
+        s.shows = vec!["island:notice", "clock"];
+    });
+    add("the volume over music and a timer", &|s| {
+        (s.playing, s.timer, s.notice) = (Some(true), Some("12:34"), true);
+        s.shows = vec!["island:notice", "island:now_playing", "island:timer"];
+    });
+    add("the volume beside a paused song in the bar", &|s| {
+        (s.playing, s.notice) = (Some(false), true);
+        s.shows = vec!["island:notice", "now_playing"];
     });
     add("a call, with the microphone and camera in use", &|s| {
         s.app = "Microsoft Teams";
@@ -565,7 +588,9 @@ impl Painted {
     }
 }
 
-fn paint(state: &State, width: i32, scale: f32, apps: usize, dark: bool) -> Painted {
+/// The bar and its island as `state` has them, `width` pixels wide, and the keys of the icons it
+/// was given.
+fn fill(state: &State, width: i32, scale: f32, apps: usize) -> (MenuBars, Island, Vec<String>) {
     let mut order = BarOrder::default();
     order.keys = state.order.iter().map(|key| (*key).to_owned()).collect();
     for &app in &state.unchecked {
@@ -626,7 +651,12 @@ fn paint(state: &State, width: i32, scale: f32, apps: usize, dark: bool) -> Pain
     });
     // The island follows what the bar has room for, and the bar what the island shows.
     sync_island(bar, &mut island, state);
-    let on_island = sync_island(bar, &mut island, state);
+    (bars, island, given)
+}
+
+fn paint(state: &State, width: i32, scale: f32, apps: usize, dark: bool) -> Painted {
+    let (mut bars, mut island, given) = fill(state, width, scale, apps);
+    let on_island = sync_island(bars.main_mut(), &mut island, state);
 
     let bar = bars.main();
     let mut hits: Vec<(Item, f32, f32)> = Vec::new();
@@ -952,6 +982,40 @@ fn nothing_is_drawn_under_the_island() {
         }
         wrong
     });
+}
+
+/// Draws the volume in the bars of small screens and big ones, over nothing else, over music
+/// and a timer, and where the bar is full.
+#[test]
+#[ignore = "writes notice-bars.png"]
+fn preview_the_volume_in_the_bar() {
+    let screens = [(1280, 1.0, 3), (1280, 1.0, 15), (1280, 1.25, 8)];
+    let screens = [screens, [(1920, 1.5, 3), (1920, 1.5, 15), (1920, 2.0, 8)]].concat();
+    let states: Vec<State> = (states().into_iter())
+        .filter(|state| state.notice || state.name == "music and a timer")
+        .collect();
+    let row = 64;
+    let mut sheet = Pixmap::new(1920, row * (screens.len() * states.len()) as u32).unwrap();
+    sheet.fill(Color::from_rgba8(110, 112, 118, 255));
+    let mut top = 0.0;
+    for (width, scale, apps) in screens {
+        for state in &states {
+            crate::theme::in_look(true, || {
+                let (mut bars, mut island, _) = fill(state, width, scale, apps);
+                sync_island(bars.main_mut(), &mut island, state);
+                let bar = bars.main_mut().picture();
+                let wall = Color::from_rgba8(38, 40, 52, 255);
+                let (w, h) = (bar.width() as f32, bar.height() as f32);
+                crate::render::fill_rounded(&mut sheet, 0.0, top, w, h, 0.0, wall);
+                crate::render::blit(&mut sheet, &bar, 0.0, top, 1.0);
+                if let Some((island, x, y)) = island.landed() {
+                    crate::render::blit(&mut sheet, &island, x, top + y, 1.0);
+                }
+            });
+            top += row as f32;
+        }
+    }
+    sheet.save_png("notice-bars.png").unwrap();
 }
 
 #[test]

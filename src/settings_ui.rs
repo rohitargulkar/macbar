@@ -698,6 +698,9 @@ const PAGES: [Page; 9] = [
                     switch(Feature::DynamicIsland, "Dynamic Island")
                         .keys("pill notch iphone")
                         .item(Sign::Island),
+                    switch(Feature::IslandNotices, "Volume and notices in the island")
+                        .keys("sound keys charging battery headphones bluetooth focus")
+                        .sub(),
                     switch(Feature::MenuBarStats, "CPU, memory and network")
                         .item(Sign::Stats),
                 ],
@@ -1887,6 +1890,7 @@ impl Window {
             Control::SearchEngine => features.has(Feature::SpotlightWeb),
             Control::Feature(Feature::ClockWeekday) => bar && features.has(Feature::MenuBarDate),
             Control::Feature(Feature::MusicVisualizer) => bar && features.has(Feature::NowPlaying),
+            Control::Feature(Feature::IslandNotices) => bar && features.has(Feature::DynamicIsland),
             Control::Feature(Feature::MenuBarTrayArrow) => {
                 bar && features.has(Feature::MenuBarTray)
             }

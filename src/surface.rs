@@ -193,17 +193,10 @@ impl Surface {
     /// Hands Windows `part` of the picture for the window that shows the rest of it already.
     /// Returns whether that worked.
     fn show_part(&self, hwnd: HWND, part: RECT, opacity: u8) -> bool {
-        let blend = blend(opacity);
-        let (size, source) = (
-            SIZE {
-                cx: self.width,
-                cy: self.height,
-            },
-            POINT::default(),
-        );
+        let (blend, source) = (blend(opacity), POINT::default());
+        // Without a place and a size, which stay as they are: Windows takes half as long then.
         let info = UPDATELAYEREDWINDOWINFO {
             cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
-            psize: &size,
             hdcSrc: self.memory,
             pptSrc: &source,
             pblend: &blend,
@@ -212,6 +205,28 @@ impl Surface {
             ..Default::default()
         };
         unsafe { UpdateLayeredWindowIndirect(hwnd, &info) }.as_bool()
+    }
+
+    /// Shows what `canvas`, the same size as this, has new inside `area`, in a window that
+    /// already shows the rest of it and stays where it is. Only those pixels are copied, and
+    /// Windows is told that no others changed. Returns whether it took them.
+    pub fn present_part(&self, hwnd: HWND, canvas: &Pixmap, area: RECT) -> bool {
+        let across = |x: i32| x.clamp(0, self.width) as usize;
+        let down = |y: i32| y.clamp(0, self.height) as usize;
+        let (left, right) = (across(area.left), across(area.right));
+        if left >= right || canvas.width() != self.width as u32 {
+            return false;
+        }
+        let row = self.width as usize * 4;
+        let (to, from) = (self.bytes_mut(), canvas.data());
+        for y in down(area.top)..down(area.bottom).min(canvas.height() as usize) {
+            let part = y * row + left * 4..y * row + right * 4;
+            for (dst, src) in (to[part.clone()].chunks_exact_mut(4)).zip(from[part].chunks_exact(4))
+            {
+                dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+            }
+        }
+        self.show_part(hwnd, area, 255)
     }
 
     /// Shows what was last presented again, as a whole `opacity` see-through: a fade costs

@@ -187,6 +187,29 @@ fn clock(seconds: i64) -> String {
     }
 }
 
+/// The time gone and the time left `elapsed` seconds into a song `length` long, as they stand
+/// by a progress bar.
+pub fn times(elapsed: f64, length: f64) -> (String, String) {
+    let gone = elapsed as i64;
+    let left = format!("-{}", clock((length as i64 - gone).max(0)));
+    (clock(gone), left)
+}
+
+/// A progress bar in `faint` with its top left at `(x, top)`, `w` long and `thick`, the first
+/// `share` of it in `ink`.
+pub fn draw_bar(
+    canvas: &mut Pixmap,
+    (x, top, w, thick): (f32, f32, f32, f32),
+    share: f32,
+    (faint, ink): (Color, Color),
+) {
+    fill_rounded(canvas, x, top, w, thick, thick / 2.0, faint);
+    if share > 0.0 {
+        let done = (w * share).max(thick);
+        fill_rounded(canvas, x, top, done, thick, thick / 2.0, ink);
+    }
+}
+
 impl State {
     fn px(&self, v: f32) -> f32 {
         v * self.scale
@@ -427,28 +450,16 @@ impl State {
         let held = self.dragging.is_some() || self.hovered == Some(Target::Progress);
         let thick = self.px(if held { 7.0 } else { 5.0 });
         let top = y + (self.px(5.0) - thick) / 2.0;
-        fill_rounded(canvas, x, top, w, thick, thick / 2.0, crate::theme::ink(45));
         let elapsed = self.elapsed();
-        let done = w * (elapsed / timeline.length) as f32;
-        if done > 0.0 {
-            let done = done.max(thick);
-            fill_rounded(
-                canvas,
-                x,
-                top,
-                done,
-                thick,
-                thick / 2.0,
-                crate::theme::ink(210),
-            );
-        }
+        let share = (elapsed / timeline.length) as f32;
+        let inks = (crate::theme::ink(45), crate::theme::ink(210));
+        draw_bar(canvas, (x, top, w, thick), share, inks);
         let style = text::Style {
             size: self.px(10.5),
             bold: false,
         };
-        let gone = elapsed as i64;
-        let left = format!("-{}", clock((timeline.length as i64 - gone).max(0)));
-        for (words, end) in [(clock(gone), false), (left, true)] {
+        let (gone, left) = times(elapsed, timeline.length);
+        for (words, end) in [(gone, false), (left, true)] {
             if let Some((image, used)) = text::render(&words, &style, w as u32) {
                 let at = if end { x + w - used as f32 } else { x };
                 crate::render::blit_text(canvas, &image, at.round(), y + self.px(9.0), 0.55);
@@ -563,6 +574,12 @@ mod tests {
         assert_eq!(clock(0), "0:00");
         assert_eq!(clock(78), "1:18");
         assert_eq!(clock(3723), "1:02:03");
+        let gone_and_left = |elapsed| times(elapsed, 1499.0);
+        assert_eq!(
+            gone_and_left(1462.4),
+            ("24:22".to_owned(), "-0:37".to_owned())
+        );
+        assert_eq!(gone_and_left(1600.0).1, "-0:00");
     }
 
     #[test]

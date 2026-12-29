@@ -99,6 +99,7 @@ pub enum Feature {
     SeasonIdle,
     SeasonDesktop,
     DynamicIsland,
+    IslandNotices,
 }
 
 /// Each feature's key in the settings file, whether it starts on, and the file's comment.
@@ -127,7 +128,7 @@ const fn off(feature: Feature, key: &'static str, comment: &'static str) -> Feat
 }
 
 /// Every feature, in the order the settings file lists them; `Feature as usize` indexes it.
-pub const FEATURES: [FeatureInfo; 65] = [
+pub const FEATURES: [FeatureInfo; 66] = [
     on(
         Feature::ShowPreviews,
         "show_previews",
@@ -452,6 +453,11 @@ pub const FEATURES: [FeatureInfo; 65] = [
         Feature::DynamicIsland,
         "dynamic_island",
         "a black pill in the middle of the menu bar, as at the top of an iPhone, shows apps that need you, a running timer and what's playing, in place of the bar's own items; it grows under the pointer",
+    ),
+    on(
+        Feature::IslandNotices,
+        "island_notices",
+        "the island also shows, for a moment each, the volume as its keys change it, in place of Windows' own flyout, the charger going in or out, a battery running low, Bluetooth devices connecting and Do Not Disturb",
     ),
 ];
 

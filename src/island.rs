@@ -4,8 +4,11 @@
 //! shows more, with buttons.
 //!
 //! It has a window of its own, only as big as what's drawn, so clicks beside it go to what's
-//! under it. While it holds still nothing is drawn, and with nothing to show the window is
-//! hidden and its picture let go of.
+//! under it. While it holds still nothing is drawn but the bars of a song that plays (see
+//! `song`), and with nothing to show the window is hidden and its picture let go of.
+
+#[path = "notice.rs"]
+pub mod notice;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -21,6 +24,9 @@ use crate::media::{Command, NowPlaying};
 use crate::render::{Canvas, Icon, blit, circle, fill_rounded, paint, rounded_picture};
 use crate::surface::Surface;
 use crate::text;
+
+mod song;
+pub use song::{BEAT_TIMER, has_sign, hears, listen};
 
 /// How tall the pill is at rest, and how far it hangs from the top of the screen.
 const TALL: f32 = 24.0;
@@ -68,6 +74,7 @@ const BLUE: (u8, u8, u8) = crate::theme::BLUE;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Call,
+    Notice,
     Timer,
     Song,
 }
@@ -92,6 +99,7 @@ struct Song {
 #[derive(Clone)]
 enum Content {
     Call(Call),
+    Notice(notice::Notice),
     Timer { left: String, paused: bool },
     Song(Song),
 }
@@ -107,6 +115,7 @@ impl PartialEq for Content {
                 );
                 a.name == b.name && a.prompt == b.prompt && icons.0 == icons.1
             }
+            (Content::Notice(a), Content::Notice(b)) => a == b,
             (
                 Content::Timer { left, paused },
                 Content::Timer {
@@ -130,6 +139,7 @@ impl Content {
     fn kind(&self) -> Kind {
         match self {
             Content::Call(_) => Kind::Call,
+            Content::Notice(_) => Kind::Notice,
             Content::Timer { .. } => Kind::Timer,
             Content::Song(_) => Kind::Song,
         }
@@ -158,6 +168,8 @@ fn call_text(call: &Call) -> String {
 pub enum Action {
     /// Bring what waits for the user to the front.
     Show,
+    /// What a notice is about.
+    Open(notice::Opens),
     /// What the menu bar's timer item opens.
     TimerMenu,
     /// Pauses the timer, or carries it on.
@@ -166,6 +178,12 @@ pub enum Action {
     /// The panel with what's playing.
     Player,
     Media(Command),
+    /// So many seconds on in the song, or back.
+    Skip(f64),
+    /// The line that shows how far along the song is.
+    Line,
+    /// To this many seconds into the song.
+    Seek(f64),
 }
 
 /// Where the island is to be.
@@ -340,6 +358,8 @@ pub struct Island {
     song: Option<Song>,
     /// When it was paused, if the island saw that.
     paused_at: Option<Instant>,
+    /// What has just happened.
+    notices: notice::Notices,
     /// What there is to tell, most important first.
     news: Vec<Content>,
     place: Place,
@@ -350,9 +370,11 @@ pub struct Island {
     leaving: Option<Content>,
     /// How far the pill has changed from one to the other, 0 to 1.
     turn: f32,
-    /// The size at rest of what the pill shows, and how wide it grows.
+    /// The size at rest of what the pill shows, and how wide and how tall it grows.
     rest: Rest,
     grown: f32,
+    high: f32,
+    play: song::Play,
     wide: Spring,
     tall: Spring,
     /// How far the island has come into sight, and the bubble has come out.
@@ -385,6 +407,7 @@ impl Island {
             on: false,
             song: None,
             paused_at: None,
+            notices: notice::Notices::new(),
             news: Vec::new(),
             place: Place::default(),
             main: None,
@@ -396,6 +419,8 @@ impl Island {
                 bubble: false,
             },
             grown: GROWN.0,
+            high: GROWN.1,
+            play: song::Play::new(),
             wide: Spring::new(TALL, 0.25),
             tall: Spring::new(TALL, 0.25),
             seen: Spring::new(0.0, 0.01),
@@ -435,6 +460,8 @@ impl Island {
     /// What's playing changed. Returns whether it has just been paused: `LINGER` later it has
     /// to be looked at again.
     pub fn set_song(&mut self, now: Option<NowPlaying>) -> bool {
+        let was_away = !self.has_song();
+        let now = now.map(|now| self.meet(now, was_away));
         let was_playing = self.song.as_ref().is_some_and(|song| song.now.playing);
         let playing = now.as_ref().is_some_and(|now| now.playing);
         let paused = was_playing && now.is_some() && !playing;
@@ -485,9 +512,11 @@ impl Island {
         place: Place,
     ) {
         let song = self.song.clone().filter(|_| song);
+        let notice = self.notices.showing().filter(|_| self.on).cloned();
         let news = call
             .map(Content::Call)
             .into_iter()
+            .chain(notice.map(Content::Notice))
             .chain(timer.map(|(left, paused)| Content::Timer { left, paused }))
             .chain(song.map(Content::Song))
             // Over a film only what can't wait.
@@ -495,7 +524,7 @@ impl Island {
                 place.room.is_some() || matches!(content, Content::Call(call) if call.prompt)
             })
             .collect::<Vec<_>>();
-        if news == self.news && place == self.place {
+        if news == self.news && place == self.place && !self.song_reshapes() {
             return;
         }
         let elsewhere = place.monitor != self.place.monitor;
@@ -541,7 +570,8 @@ impl Island {
                 let around = (TALL - CLOCK) / 2.0 + CLOCK + 9.0;
                 (around + 26.0 + text, around + 6.0 + text)
             }
-            Content::Song(_) => (124.0, 60.0),
+            Content::Notice(notice) => self.notice_wants(notice),
+            Content::Song(song) => self.song_wants(song),
         }
     }
 
@@ -578,12 +608,17 @@ impl Island {
                 (Some(old), Some(new)) => !old.same_bubble(new),
                 (old, new) => old.is_some() != new.is_some(),
             };
-        if self.main.as_ref().map(Content::kind) != Some(main.kind()) {
+        if self.turns_to(&main) {
             self.leaving = self.main.take().filter(|_| self.seen.at > 0.0);
             self.turn = if self.leaving.is_some() { 0.0 } else { 1.0 };
             self.hovered = None;
             self.pressed = None;
         }
+        self.song_comes(&main, rest);
+        let high = match main {
+            Content::Song(_) => self.song_high(),
+            _ => GROWN.1,
+        };
         self.main = Some(main);
         // The bubble keeps its picture while it goes in.
         if beside.is_some() {
@@ -592,8 +627,9 @@ impl Island {
         self.rest = rest;
         let grown = (self.over.is_some() && !self.quiet).then(|| grown_width(half));
         self.grown = grown.unwrap_or(self.grown);
+        self.high = if grown.is_some() { high } else { self.high };
         self.wide.aim(grown.unwrap_or(rest.width));
-        self.tall.aim(if grown.is_some() { GROWN.1 } else { TALL });
+        self.tall.aim(if grown.is_some() { high } else { TALL });
         let bubble = rest.bubble && grown.is_none();
         self.bubble.aim(if bubble { 1.0 } else { 0.0 });
         self.seen.aim(1.0);
@@ -608,11 +644,12 @@ impl Island {
         let there = [&self.wide, &self.tall, &self.seen, &self.bubble]
             .iter()
             .all(|spring| spring.settled());
-        self.moving = !there || self.turn < 1.0;
+        self.moving = !there || self.turn < 1.0 || !self.notices.settled() || !self.play.settled();
         self.most = (
             before.0.max(self.wide.at).max(self.wide.target),
             before.1.max(self.tall.at).max(self.tall.target),
         );
+        self.keep_pace();
     }
 
     /// The pill has grown, or is growing.
@@ -627,6 +664,8 @@ impl Island {
         }
         // A frame that came late moves it no further than a few would.
         let elapsed = elapsed.min(0.05);
+        // Nobody can see the screen: it's there at once.
+        let unseen = song::unseen();
         for spring in [
             &mut self.wide,
             &mut self.tall,
@@ -634,8 +673,17 @@ impl Island {
             &mut self.bubble,
         ] {
             spring.step(elapsed);
+            if unseen {
+                spring.land();
+            }
         }
+        self.notices.step(elapsed);
+        self.play.step(elapsed);
         self.turn = (self.turn + elapsed / TURN_SECONDS).min(1.0);
+        if unseen {
+            self.play.land();
+            self.turn = 1.0;
+        }
         if self.turn == 1.0 {
             self.leaving = None;
         }
@@ -659,6 +707,7 @@ impl Island {
         (self.main, self.beside, self.leaving) = (None, None, None);
         (self.inside, self.quiet, self.over) = (false, false, None);
         (self.hovered, self.pressed) = (None, None);
+        self.song_gone();
     }
 
     /// Where the island stands in the bar at rest, the bubble included, in pixels from the
@@ -676,6 +725,13 @@ impl Island {
     /// The pointer is at `x`, `y` in the window. Returns whether it has just come.
     pub fn point_at(&mut self, x: i32, y: i32) -> bool {
         let came = !std::mem::replace(&mut self.inside, true);
+        if self.dragging() {
+            self.drag(x);
+            return came;
+        }
+        if came {
+            self.look();
+        }
         if !self.quiet && self.over.is_none() && self.seen.target > 0.0 {
             let bubble = self.bubble_left();
             let on_bubble = self.rest.bubble && self.from_middle(x) >= bubble;
@@ -697,6 +753,11 @@ impl Island {
 
     /// The pointer has left: the pill shrinks back.
     pub fn leave(&mut self) {
+        if self.dragging() {
+            return;
+        }
+        self.notices.let_go();
+        self.song_seen();
         (self.inside, self.quiet, self.over) = (false, false, None);
         (self.hovered, self.pressed) = (None, None);
         if self.visible {
@@ -707,18 +768,22 @@ impl Island {
     /// The left button went down at `x`, `y`.
     pub fn press(&mut self, x: i32, y: i32) {
         self.pressed = self.action_at(x, y);
-        if !self.moving {
+        if self.pressed == Some(Action::Line) {
+            self.drag(x);
+        } else if !self.moving {
             self.draw();
         }
     }
 
     /// The left button came up at `x`, `y`: what that asks for, if it went down on the same.
     pub fn release(&mut self, x: i32, y: i32) -> Option<Action> {
+        let sought = self.let_go();
         let pressed = self.pressed.take();
-        if pressed.is_some() && !self.moving {
+        if (pressed.is_some() || sought.is_some()) && !self.moving {
             self.draw();
         }
-        pressed.filter(|pressed| self.action_at(x, y) == Some(*pressed))
+        let pressed = pressed.filter(|pressed| self.action_at(x, y) == Some(*pressed));
+        sought.or(pressed.map(|action| self.meant(action)))
     }
 
     /// Shrinks back and stays small until the pointer has left. `at_once` for something about
@@ -739,6 +804,7 @@ impl Island {
             ] {
                 spring.land();
             }
+            self.play.land();
             self.turn = 1.0;
             self.step(0.0);
         }
@@ -763,18 +829,29 @@ impl Island {
         if grown {
             let across = self.from_middle(x) + self.grown / 2.0;
             let down = y as f32 / self.scale;
-            let button = buttons(kind, self.grown)
+            let buttons = match kind {
+                Kind::Song => self.song_buttons(),
+                _ => buttons(kind, self.grown),
+            };
+            let button = buttons
                 .into_iter()
                 .find(|(_, cx, cy, r)| (across - cx).hypot(down - cy) <= *r);
             if let Some((action, ..)) = button {
                 return Some(action);
             }
+            if kind == Kind::Song && self.on_line(across, down) {
+                return Some(Action::Line);
+            }
         }
         match kind {
             Kind::Call => Some(Action::Show),
+            Kind::Notice => match self.main.as_ref()? {
+                Content::Notice(notice) => Some(notice.action()),
+                _ => None,
+            },
             Kind::Timer => Some(Action::TimerMenu),
             // The click that comes as it starts to grow is what makes it grow.
-            Kind::Song if grown && self.tall.at < (TALL + GROWN.1) / 2.0 => None,
+            Kind::Song if grown && self.tall.at < (TALL + self.high) / 2.0 => None,
             Kind::Song => Some(Action::Player),
         }
     }
@@ -834,7 +911,9 @@ impl Island {
         }
         if !self.moving {
             self.words.borrow_mut().clear();
+            self.song_rests();
         }
+        self.second_drawn();
     }
 
     /// The island's picture, and how far the screen's middle is from its left edge. Moving, it
@@ -861,7 +940,7 @@ impl Island {
         let mut canvas = Pixmap::new(across as u32, high as u32)?;
         // The pointer keeps hold of the pill while it grows over where the bubble was.
         if self.moving && self.growing() {
-            let (w, h) = (self.grown * s, GROWN.1 * s);
+            let (w, h) = (self.grown * s, self.high * s);
             let faint = Color::from_rgba8(0, 0, 0, 1);
             fill_rounded(
                 &mut canvas,
@@ -873,7 +952,7 @@ impl Island {
                 faint,
             );
         }
-        let growth = ((self.tall.at - TALL) / (GROWN.1 - TALL)).clamp(0.0, 1.0);
+        let growth = ((self.tall.at - TALL) / (self.high - TALL)).clamp(0.0, 1.0);
         let pill = Pill {
             left: half - w / 2.0,
             width: w,
@@ -882,10 +961,16 @@ impl Island {
         };
         let radius = between(TALL / 2.0, GROWN_RADIUS, growth) * s;
         fill_rounded(&mut canvas, pill.left, 0.0, w, h, radius, Color::BLACK);
+        // From one song to the next only the picture fades, over the last one's.
+        let next_song = self.changes_song();
         if let Some(leaving) = &self.leaving {
-            self.paint(&mut canvas, leaving, &pill, 1.0 - 2.5 * self.turn);
+            if next_song {
+                self.paint_picture(&mut canvas, leaving, &pill);
+            } else {
+                self.paint(&mut canvas, leaving, &pill, 1.0 - 2.5 * self.turn);
+            }
         }
-        let opacity = if self.leaving.is_some() {
+        let opacity = if self.leaving.is_some() && !next_song {
             (self.turn - 0.3) / 0.7
         } else {
             1.0
@@ -934,10 +1019,20 @@ impl Island {
     fn paint(&self, canvas: &mut Pixmap, content: &Content, pill: &Pill, opacity: f32) {
         // Coming out of a circle, or going back into one, there's only room for the picture.
         let out = (pill.width / self.scale - TALL) / (self.rest.width - TALL).max(1.0);
-        let parts: [(f32, &dyn Fn(&mut Pixmap)); 3] = [
-            (1.0, &|layer| self.paint_picture(layer, content, pill)),
+        // A song's bars are a part of their own, which moves to its place when grown.
+        let (picture, out, sound) = match content {
+            Content::Song(_) => (self.picture_share(pill), 1.0, self.sound_share(pill)),
+            _ => (1.0, out, 0.0),
+        };
+        let parts: [(f32, &dyn Fn(&mut Pixmap)); 4] = [
+            (picture, &|layer| self.paint_picture(layer, content, pill)),
             ((1.0 - 2.5 * pill.growth).min(2.0 * out - 1.0), &|layer| {
                 self.paint_rest(layer, content, pill)
+            }),
+            (sound, &|layer| {
+                if let Content::Song(song) = content {
+                    self.paint_sound(layer, song, pill);
+                }
             }),
             ((pill.growth - 0.6) / 0.4, &|layer| {
                 self.paint_grown(layer, content, pill)
@@ -972,8 +1067,11 @@ impl Island {
         };
         match content {
             Content::Song(song) => {
-                let (x, y, side) = place(COVER, COVER_INSET);
-                let radius = between(ART_RADIUS, GROWN_RADIUS - COVER_INSET, growth) * s;
+                let (x, y, whole) = place(COVER, COVER_INSET);
+                let size = self.picture_size(pill);
+                let (side, off) = (whole * size, whole * (1.0 - size) / 2.0);
+                let (x, y) = (x + off, y + off);
+                let radius = between(ART_RADIUS, GROWN_RADIUS - COVER_INSET, growth) * s * size;
                 match &song.now.art {
                     Some(art) => rounded_picture(canvas, art, x, y, side, radius),
                     None => {
@@ -995,6 +1093,7 @@ impl Island {
                     None => draw_lock(canvas, x + side / 2.0, y + side / 2.0, side / 16.0),
                 }
             }
+            Content::Notice(notice) => self.paint_notice_sign(canvas, notice, pill),
             // It has none when grown: the time itself is big enough.
             Content::Timer { paused, .. } => {
                 let mut ink = colour(ORANGE, if *paused { 0.55 } else { 1.0 });
@@ -1050,21 +1149,16 @@ impl Island {
                     self.write(canvas, &words, at, true, Some(ORANGE), opacity);
                 }
             }
-            Content::Song(song) => {
-                draw_sound(
-                    canvas,
-                    right - 8.0 * s,
-                    middle,
-                    s,
-                    song.now.playing,
-                    song.tint,
-                );
-            }
+            Content::Notice(notice) => self.paint_notice_rest(canvas, notice, pill),
+            Content::Song(song) => self.paint_said(canvas, song, pill),
         }
     }
 
     /// What's beside the picture once the pill has grown.
     fn paint_grown(&self, canvas: &mut Pixmap, content: &Content, pill: &Pill) {
+        if let Content::Song(song) = content {
+            return self.paint_song(canvas, song, pill);
+        }
         let s = self.scale;
         // Everything keeps to the middle of the pill's height as it moves.
         let middle = pill.height / 2.0 / s;
@@ -1088,11 +1182,7 @@ impl Island {
             }
         };
         for (action, cx, _, r) in buttons(content.kind(), self.grown) {
-            let from_right = self.grown - cx;
-            let cx = match action {
-                Action::Media(_) => right - from_right * s,
-                _ => pill.left + cx * s,
-            };
+            let cx = pill.left + cx * s;
             let (cy, r) = (middle * s, r * s);
             let lit = match (self.pressed, self.hovered) {
                 (Some(pressed), _) if pressed == action => 0.24,
@@ -1100,10 +1190,6 @@ impl Island {
                 _ => 0.0,
             };
             match (action, content) {
-                (Action::Media(command), Content::Song(song)) => {
-                    circle(canvas, cx, cy, r, colour((255, 255, 255), lit));
-                    draw_transport(canvas, cx, cy, s, command, song.now.playing);
-                }
                 (Action::PauseTimer, Content::Timer { paused, .. }) => {
                     circle(canvas, cx, cy, r, colour(ORANGE, 0.28 + lit));
                     let ink = colour(ORANGE, 1.0);
@@ -1121,10 +1207,8 @@ impl Island {
             }
         }
         match content {
-            Content::Song(song) => {
-                let from = COVER_INSET + COVER + 12.0;
-                two_lines(canvas, from, 122.0, &song.now.title, &song.now.artist);
-            }
+            Content::Notice(notice) => self.paint_notice_grown(canvas, notice, pill),
+            Content::Song(_) => {}
             Content::Call(call) => {
                 let (name, wants) = if call.prompt {
                     ("Windows", "Needs your permission")
@@ -1174,12 +1258,13 @@ struct Pill {
     growth: f32,
 }
 
-/// The buttons of the pill grown to `width`: what each does, its middle and its radius.
+/// The buttons of the pill grown to `width`: what each does, its middle and its radius. A
+/// song's are where those its app offers go (see `song_buttons`).
 fn buttons(kind: Kind, width: f32) -> Vec<(Action, f32, f32, f32)> {
     let middle = GROWN.1 / 2.0;
     match kind {
         // The whole pill is one button.
-        Kind::Call => Vec::new(),
+        Kind::Call | Kind::Notice => Vec::new(),
         Kind::Timer => vec![
             (Action::PauseTimer, 42.0, middle, 22.0),
             (Action::CancelTimer, 95.0, middle, 22.0),
@@ -1197,7 +1282,10 @@ fn buttons(kind: Kind, width: f32) -> Vec<(Action, f32, f32, f32)> {
 
 /// Whether `action` has a button of its own that lights up under the pointer.
 fn is_button(action: Action) -> bool {
-    !matches!(action, Action::Show | Action::TimerMenu | Action::Player)
+    !matches!(
+        action,
+        Action::Show | Action::Open(_) | Action::TimerMenu | Action::Player
+    )
 }
 
 /// `share` of the way from `from` to `to`.
@@ -1250,12 +1338,19 @@ fn draw_pause(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     }
 }
 
-/// Previous, play or pause, and next.
-fn draw_transport(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, command: Command, playing: bool) {
+/// Previous, play or pause, and next. `playing` goes from 0 to 1, and the mark for play turns
+/// into the one for pause with it.
+fn draw_transport(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, command: Command, playing: f32) {
     match command {
-        Command::PlayPause if playing => draw_pause(canvas, cx, cy, 1.1 * s, WHITE),
         Command::PlayPause => {
-            triangle(canvas, cx - 6.0 * s, cx + 9.0 * s, cy, 8.6 * s, s, WHITE);
+            // One has gone before the other comes, smaller as it goes.
+            let share = (2.0 * playing - 1.0).abs();
+            let (ink, s) = (colour((255, 255, 255), share), s * between(0.6, 1.0, share));
+            if playing > 0.5 {
+                draw_pause(canvas, cx, cy, 1.1 * s, ink);
+            } else {
+                triangle(canvas, cx - 6.0 * s, cx + 9.0 * s, cy, 8.6 * s, s, ink);
+            }
         }
         Command::Next | Command::Previous => {
             let way = if command == Command::Next { 1.0 } else { -1.0 };
@@ -1284,21 +1379,6 @@ fn draw_cross(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32) {
     path.line_to(cx - reach, cy + reach);
     if let Some(path) = path.finish() {
         canvas.stroke_shape(&path, &paint(WHITE), &round_line(2.6 * s));
-    }
-}
-
-/// How high the sound mark's bars are while something plays, in units.
-const SOUND: [f32; 5] = [5.0, 10.0, 7.0, 12.0, 6.0];
-
-/// The sound mark, its right edge at `right`: bars that stand still, or dots while paused.
-fn draw_sound(canvas: &mut Pixmap, right: f32, cy: f32, s: f32, playing: bool, tint: (u8, u8, u8)) {
-    // On whole pixels: they're too thin to blur.
-    let (wide, gap) = ((2.0 * s).round().max(1.0), (1.4 * s).round().max(1.0));
-    let ink = colour(tint, if playing { 1.0 } else { 0.6 });
-    for (i, high) in SOUND.into_iter().rev().enumerate() {
-        let high = if playing { (high * s).round() } else { wide };
-        let left = right.round() - wide - i as f32 * (wide + gap);
-        fill_rounded(canvas, left, cy - high / 2.0, wide, high, wide / 2.0, ink);
     }
 }
 
@@ -1358,18 +1438,18 @@ mod tests {
         bottom: 900,
     };
 
-    fn free(left: f32, right: f32) -> Place {
+    pub(super) fn free(left: f32, right: f32) -> Place {
         Place {
             monitor: SCREEN,
             room: Some((left, right)),
         }
     }
 
-    fn open() -> Place {
+    pub(super) fn open() -> Place {
         free(500.0, 500.0)
     }
 
-    fn film() -> Place {
+    pub(super) fn film() -> Place {
         Place {
             monitor: SCREEN,
             room: None,
@@ -1397,7 +1477,7 @@ mod tests {
         art
     }
 
-    fn song(playing: bool) -> NowPlaying {
+    pub(super) fn song(playing: bool) -> NowPlaying {
         NowPlaying {
             title: "Midnight City".to_owned(),
             artist: "M83".to_owned(),
@@ -1407,7 +1487,7 @@ mod tests {
         }
     }
 
-    fn call(name: &str, prompt: bool) -> Call {
+    pub(super) fn call(name: &str, prompt: bool) -> Call {
         Call {
             name: name.to_owned(),
             prompt,
@@ -1415,24 +1495,29 @@ mod tests {
         }
     }
 
-    fn minute() -> Option<(String, bool)> {
+    pub(super) fn minute() -> Option<(String, bool)> {
         Some(("1:00".to_owned(), false))
     }
 
-    fn island(scale: f32) -> Island {
+    pub(super) fn island(scale: f32) -> Island {
         let mut island = Island::new(HWND::default(), scale);
         island.set_on(true);
         island
     }
 
     /// Tells `island` as the Dock does.
-    fn tell(island: &mut Island, call: Option<Call>, timer: Option<(String, bool)>, place: Place) {
+    pub(super) fn tell(
+        island: &mut Island,
+        call: Option<Call>,
+        timer: Option<(String, bool)>,
+        place: Place,
+    ) {
         let song = island.has_song();
         island.tell(call, timer, song, place);
     }
 
     /// Steps `island` until it's still, and says how many frames that took.
-    fn settle(island: &mut Island) -> usize {
+    pub(super) fn settle(island: &mut Island) -> usize {
         for frame in 0..200 {
             if island.settled() {
                 return frame;
@@ -1442,7 +1527,7 @@ mod tests {
         panic!("it never comes to rest");
     }
 
-    fn shown(island: &Island) -> (Option<Kind>, Option<Kind>) {
+    pub(super) fn shown(island: &Island) -> (Option<Kind>, Option<Kind>) {
         if !island.visible {
             return (None, None);
         }
@@ -1454,18 +1539,18 @@ mod tests {
     }
 
     /// The window's point `x` units right of the middle and `y` down.
-    fn at(island: &Island, x: f32, y: f32) -> (i32, i32) {
+    pub(super) fn at(island: &Island, x: f32, y: f32) -> (i32, i32) {
         let x = island.middle as f32 + x * island.scale;
         (x.round() as i32, (y * island.scale).round() as i32)
     }
 
-    fn point(island: &mut Island, x: f32, y: f32) {
+    pub(super) fn point(island: &mut Island, x: f32, y: f32) {
         let (x, y) = at(island, x, y);
         island.point_at(x, y);
         settle(island);
     }
 
-    fn click(island: &mut Island, x: f32, y: f32) -> Option<Action> {
+    pub(super) fn click(island: &mut Island, x: f32, y: f32) -> Option<Action> {
         let (x, y) = at(island, x, y);
         island.press(x, y);
         island.release(x, y)
@@ -1605,7 +1690,7 @@ mod tests {
             let mut island = island(scale);
             island.set_song(Some(song(true)));
             tell(&mut island, None, None, free(500.0 * scale, 500.0 * scale));
-            settle(&mut island);
+            song::tests::said(&mut island);
             let small = island.picture.as_ref().unwrap().0.width() as f32;
             assert_eq!(
                 island.picture.as_ref().unwrap().0.height() as f32,
@@ -1715,7 +1800,7 @@ mod tests {
         tell(&mut island, None, None, free(1000.0, 1000.0));
         settle(&mut island);
         point(&mut island, 0.0, 12.0);
-        for (action, x, y, _) in buttons(Kind::Song, GROWN.0) {
+        for (action, x, y, _) in island.song_buttons() {
             let x = x - GROWN.0 / 2.0;
             point(&mut island, x, y);
             assert_eq!(island.hovered, Some(action));
@@ -1723,7 +1808,7 @@ mod tests {
         }
         assert_eq!(click(&mut island, -100.0, 40.0), Some(Action::Player));
         // Pressed on one and let go on another, nothing happens.
-        let next = buttons(Kind::Song, GROWN.0)[2];
+        let next = island.song_buttons()[2];
         let (x, y) = at(&island, next.1 - GROWN.0 / 2.0, next.2);
         island.press(x, y);
         let (x, y) = at(&island, -100.0, 40.0);

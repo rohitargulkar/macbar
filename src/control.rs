@@ -2061,7 +2061,7 @@ fn read_power(hwnd: HWND) {
 /// Mutes the speaker or lets it sound again.
 fn set_muted(muted: bool) {
     if let Some(speaker) = status::speaker() {
-        let _ = unsafe { speaker.SetMute(muted, std::ptr::null()) };
+        let _ = unsafe { speaker.SetMute(muted, &status::PANELS) };
     }
 }
 

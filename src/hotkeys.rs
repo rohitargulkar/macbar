@@ -5,12 +5,14 @@
 //! switcher on, Alt+Tab opens Macbar's switcher instead of Windows'. While a full-screen app
 //! (a game or video) is in front, every key but Force Quit's (Ctrl+Alt+Esc) stays Windows' own. A low-level keyboard hook
 //! catches the keys before Windows does, on a thread of its own; the hook only notes them and
-//! posts a message, so typing never waits on the dock.
+//! posts a message, so typing never waits on the dock. The volume keys it hands to `volume.rs`
+//! while the island can show them.
 use std::cell::Cell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::settings::{Chord, WinTap};
+use crate::volume;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -18,7 +20,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_H, VK_LEFT, VK_LMENU, VK_LWIN, VK_MENU, VK_Q,
     VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_S, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_VOLUME_DOWN, VK_VOLUME_MUTE, VK_VOLUME_UP,
 };
+#[cfg(test)]
+use windows::Win32::UI::WindowsAndMessaging::WM_KEYUP;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, MSG, PostMessageW,
     SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
@@ -47,6 +52,8 @@ pub struct Target {
     pub language: u32,
     /// One of the macOS shortcuts below: wParam is a `Shortcut` code.
     pub shortcut: u32,
+    /// A volume key was pressed: `volume::level` has what it makes of the volume.
+    pub volume: u32,
 }
 
 /// Shortcuts that do what their macOS counterparts do, Alt standing in for Cmd.
@@ -171,6 +178,12 @@ thread_local! {
     /// The keys whose press the switcher swallowed, one bit each: only their releases are
     /// swallowed too, so a key held from before (W in a game) still gets let go.
     static SWALLOWED: Cell<[u64; 4]> = const { Cell::new([0; 4]) };
+    /// The volume keys held whose presses the hook kept, and those of which Windows saw one,
+    /// one bit each: a key Windows saw go down has to come up for it too.
+    static VOLUME_KEPT: Cell<u8> = const { Cell::new(0) };
+    static VOLUME_PASSED: Cell<u8> = const { Cell::new(0) };
+    /// The mute key and when it was last heard of, while it's held.
+    static MUTE_HELD: Cell<Option<(u32, u32)>> = const { Cell::new(None) };
 }
 
 /// `Target` for the hook's thread: its window is only a handle, which any thread may post to.
@@ -349,6 +362,12 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     if !down && matches!(vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x20) {
         post(|t| t.language, 0, 0);
     }
+    // Whoever presses it: a keyboard, a headset, or a program that presses keys for the user.
+    if let Some(key) = volume_key(vk)
+        && takes_volume_key(key, vk, down, volume::now(), fullscreen_front)
+    {
+        return LRESULT(1);
+    }
     if let Some(handled) = switcher_key(vk, down) {
         return if handled { LRESULT(1) } else { next() };
     }
@@ -454,6 +473,55 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         None => SPOTLIGHT_PENDING.set(true),
     }
     LRESULT(1)
+}
+
+/// The volume key that `vk` is, if it's one.
+fn volume_key(vk: u32) -> Option<volume::Key> {
+    match VIRTUAL_KEY(vk as u16) {
+        VK_VOLUME_UP => Some(volume::Key::Up),
+        VK_VOLUME_DOWN => Some(volume::Key::Down),
+        VK_VOLUME_MUTE => Some(volume::Key::Mute),
+        _ => None,
+    }
+}
+
+/// Whether the press or release of volume `key` is kept from Windows, whose own flyout would
+/// show as well. A press that's kept has changed the volume. This is what a key waits for: it
+/// takes no lock, and asks `fullscreen` only of a key that would be kept.
+fn takes_volume_key(
+    key: volume::Key,
+    vk: u32,
+    down: bool,
+    now: u32,
+    fullscreen: impl FnOnce() -> bool,
+) -> bool {
+    let bit = 1 << key as u8;
+    if !down {
+        let kept = VOLUME_KEPT.replace(VOLUME_KEPT.get() & !bit) & bit != 0;
+        let passed = VOLUME_PASSED.replace(VOLUME_PASSED.get() & !bit) & bit != 0;
+        if key == volume::Key::Mute {
+            MUTE_HELD.set(None);
+        }
+        return kept && !passed;
+    }
+    // Held down, the others repeat, but the sound doesn't come and go.
+    if key == volume::Key::Mute && key_used(MUTE_HELD.get(), vk, true, now) == KeyUsed::Repeat {
+        MUTE_HELD.set(Some((vk, now)));
+        return true;
+    }
+    // With the Windows key they're shortcuts of Windows' (a tablet's screenshot).
+    let win = WIN_DOWN.get() && (held(VK_LWIN) || held(VK_RWIN));
+    let kept = volume::takes_keys(now) && !win && !fullscreen() && volume::press(key, now);
+    if !kept {
+        VOLUME_PASSED.set(VOLUME_PASSED.get() | bit);
+        return false;
+    }
+    VOLUME_KEPT.set(VOLUME_KEPT.get() | bit);
+    if key == volume::Key::Mute {
+        MUTE_HELD.set(Some((vk, now)));
+    }
+    post(|t| t.volume, 0, 0);
+    true
 }
 
 /// How long a key used for a shortcut may go without a repeat before a press of it is taken
@@ -700,8 +768,159 @@ mod tests {
         assert!(swallowed(0xFE, false), "the highest key codes fit too");
     }
 
+    /// Counts what each thread asks of the heap, for the test of the hook's own path.
+    struct Counting;
+
+    thread_local! {
+        /// How many times, and how many bytes.
+        static ASKED: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+
+    // SAFETY: the system's own allocator does all of it.
+    unsafe impl std::alloc::GlobalAlloc for Counting {
+        unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+            let (times, bytes) = ASKED.get();
+            ASKED.set((times + 1, bytes + layout.size()));
+            unsafe { std::alloc::System.alloc(layout) }
+        }
+
+        unsafe fn dealloc(&self, at: *mut u8, layout: std::alloc::Layout) {
+            unsafe { std::alloc::System.dealloc(at, layout) }
+        }
+    }
+
+    #[global_allocator]
+    static COUNTING: Counting = Counting;
+
+    /// Held by the tests that say what's in front.
+    static FRONT: Mutex<()> = Mutex::new(());
+
+    /// The hook called as Windows calls it: whether it keeps the key.
+    fn hooked(vk: VIRTUAL_KEY, down: bool) -> bool {
+        let key = KBDLLHOOKSTRUCT {
+            vkCode: u32::from(vk.0),
+            ..Default::default()
+        };
+        let message = if down { WM_KEYDOWN } else { WM_KEYUP };
+        let key = LPARAM(&key as *const KBDLLHOOKSTRUCT as isize);
+        unsafe { hook_proc(0, WPARAM(message as usize), key) }.0 == 1
+    }
+
+    fn percent() -> Option<u8> {
+        volume::level().map(|level| level.percent)
+    }
+
+    #[test]
+    fn the_volume_keys_wait_for_no_lock_and_next_to_no_memory() {
+        let _front = FRONT.lock().unwrap_or_else(|e| e.into_inner());
+        let _sound = volume::pretend(50);
+        if fullscreen_front() {
+            // Something fills the screen of the PC this runs on: they'd be Windows'.
+            assert!(!hooked(VK_VOLUME_UP, true) && !hooked(VK_VOLUME_UP, false));
+            return;
+        }
+        // The one lock the hook knows is taken, and nobody answers the presses.
+        let taken = SHORTCUTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            hooked(VK_VOLUME_UP, true);
+            let before = ASKED.get();
+            let kept = (0..100).all(|_| hooked(VK_VOLUME_UP, true) && hooked(VK_VOLUME_UP, false));
+            let after = ASKED.get();
+            let _ = done.send((kept, after.0 - before.0, after.1 - before.1));
+        });
+        let answer = answer.recv_timeout(std::time::Duration::from_secs(5));
+        drop(taken);
+        let (kept, times, bytes) = answer.expect("a volume key waited for something");
+        assert!(kept);
+        // The name of the class of the window in front, to tell a full-screen app.
+        assert!(times <= 300 && bytes <= 100 * 512, "{times}: {bytes} bytes");
+        assert_eq!(percent(), Some(100));
+    }
+
+    #[test]
+    fn a_volume_key_is_kept_whole_or_left_to_windows_whole() {
+        use volume::Key::{Down, Mute, Up};
+        let _sound = volume::pretend(50);
+        let key = |key, down, now| takes_volume_key(key, 0, down, now, || false);
+        assert!(key(Up, true, 1000));
+        // Held, it repeats.
+        assert!(key(Up, true, 1030) && key(Up, true, 1060));
+        assert_eq!(percent(), Some(56));
+        assert!(
+            key(Up, false, 1100),
+            "its release says nothing to Windows either"
+        );
+        assert!(
+            !key(Up, false, 1100),
+            "one of a press nobody saw is Windows'"
+        );
+        assert!(key(Down, true, 1200) && key(Down, false, 1210));
+        assert_eq!(percent(), Some(54));
+        // Mute goes over once, however long it's held, and again when pressed again.
+        let muted = || volume::level().unwrap().muted;
+        assert!(key(Mute, true, 1300) && muted());
+        assert!(key(Mute, true, 1800) && key(Mute, true, 1830) && muted());
+        assert!(key(Mute, false, 1900));
+        assert!(key(Mute, true, 2000) && !muted());
+        assert!(key(Mute, false, 2010));
+    }
+
+    #[test]
+    fn a_mute_key_whose_release_went_unseen_still_works_later() {
+        use volume::Key::Mute;
+        let muted = || volume::level().unwrap().muted;
+        let key = |now| takes_volume_key(Mute, 0, true, now, || false);
+        {
+            let _sound = volume::pretend(50);
+            assert!(key(1000) && muted());
+        }
+        let _sound = volume::pretend(50);
+        assert!(
+            key(9000) && muted(),
+            "a press, not a repeat of the one long ago"
+        );
+    }
+
+    #[test]
+    fn over_a_full_screen_app_or_without_the_island_the_volume_keys_are_windows() {
+        use volume::Key::Up;
+        let sound = volume::pretend(50);
+        assert!(!takes_volume_key(Up, 0, true, 1000, || true));
+        assert!(!takes_volume_key(Up, 0, false, 1000, || true));
+        assert_eq!(percent(), Some(50), "untouched");
+        // Taken while held, it's let go for Windows too once Windows saw it go down.
+        assert!(takes_volume_key(Up, 0, true, 1000, || false));
+        assert!(!takes_volume_key(Up, 0, true, 1030, || true));
+        assert!(!takes_volume_key(Up, 0, false, 1060, || true));
+        volume::set_shown(false);
+        let unasked = || unreachable!("what's in front isn't looked at for nothing");
+        assert!(!takes_volume_key(Up, 0, true, 1000, unasked));
+        assert!(!takes_volume_key(Up, 0, false, 1000, || false));
+        drop(sound);
+        // No output, or no thread to set it.
+        volume::set_shown(true);
+        assert!(!takes_volume_key(Up, 0, true, 1000, || false));
+        volume::set_shown(false);
+    }
+
+    #[test]
+    #[ignore = "timing, not a check: run with --nocapture"]
+    fn time_a_volume_key() {
+        let _front = FRONT.lock().unwrap_or_else(|e| e.into_inner());
+        let _sound = volume::pretend(50);
+        let start = std::time::Instant::now();
+        for _ in 0..10_000 {
+            hooked(VK_VOLUME_UP, true);
+        }
+        let each = start.elapsed().as_secs_f64() * 100.0;
+        let kept = percent() == Some(100);
+        println!("the hook has a volume key for {each:.2} millionths of a second; kept: {kept}");
+    }
+
     #[test]
     fn what_the_dock_sets_reaches_the_hooks_thread() {
+        let _front = FRONT.lock().unwrap_or_else(|e| e.into_inner());
         set_shortcuts(Shortcuts {
             app_switcher: true,
             win_tap: WinTap::Spotlight,
@@ -736,6 +955,7 @@ mod tests {
             switcher: 0,
             language: 0,
             shortcut: 0,
+            volume: 0,
         };
         assert!(install(target));
     }

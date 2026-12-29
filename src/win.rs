@@ -111,9 +111,26 @@ pub fn pump() -> bool {
             return false;
         }
         let _ = TranslateMessage(&msg);
-        DispatchMessageW(&msg);
     }
+    dispatch(&msg);
     true
+}
+
+thread_local! {
+    static HELD_UP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a panel or menu runs its own loop in place of the main one, so that the Dock draws
+/// no frames until it's closed.
+pub fn held_up() -> bool {
+    HELD_UP.get()
+}
+
+/// Handles `msg` from such a loop.
+pub fn dispatch(msg: &MSG) {
+    let before = HELD_UP.replace(true);
+    unsafe { DispatchMessageW(msg) };
+    HELD_UP.set(before);
 }
 
 /// Sends `hwnd` WM_TIMER with `id` every `ms` milliseconds, until stopped. Starting it again

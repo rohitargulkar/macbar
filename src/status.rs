@@ -262,6 +262,10 @@ impl Drop for Reader {
     }
 }
 
+/// What a volume set in one of Macbar's own panels is signed with: the panel shows it, so the
+/// island needn't (see `volume.rs`).
+pub const PANELS: GUID = GUID::from_u128(0x0d3f6a52_9c1e_4b7d_8f10_5e2a64c9b3d7);
+
 /// The default speaker's volume control.
 pub fn speaker() -> Option<IAudioEndpointVolume> {
     unsafe {
@@ -283,8 +287,8 @@ pub fn set_volume(level: f32) {
 pub fn set_level(volume: &IAudioEndpointVolume, level: f32) {
     let level = level.clamp(0.0, 1.0);
     unsafe {
-        let _ = volume.SetMasterVolumeLevelScalar(level, std::ptr::null());
-        let _ = volume.SetMute(level <= 0.0, std::ptr::null());
+        let _ = volume.SetMasterVolumeLevelScalar(level, &PANELS);
+        let _ = volume.SetMute(level <= 0.0, &PANELS);
     }
 }
 

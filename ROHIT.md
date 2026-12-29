@@ -17,6 +17,9 @@ Dock, glass, menu bar and Spotlight for this PC. Rohit's own version of [Limani]
 - Drag the top bar's icons into any order; it's kept in `%APPDATA%\Macbar\menubar.txt` (`bar_order.rs`). Clock and Control Center stay put.
 - Drag an app that isn't kept in the Dock onto the Recycle Bin to take its icon away; the app stays open (`dismissed.rs`).
 - A Dynamic Island at the top middle for music, a running timer, and whatever waits for you; hidden and idle otherwise (`island.rs`, switch in Settings, Menu Bar).
+- The island also shows what has just happened, for a moment: the volume as its keys change it (in place of Windows' own flyout), the charger going in or out, a battery at 20 % and 10 %, Bluetooth devices connecting, Do Not Disturb (`notice.rs`, a switch under Dynamic Island in Settings). A thread of its own sets the volume and sleeps otherwise (`volume.rs`). Over a full-screen app, or when it can't set the volume, the volume keys stay Windows' own.
+- What plays shows in the island even if its site gives only a name, as Netflix does: a tile with the site's first letter, or the app's icon. It says the title for 3 seconds as something starts, then shows bars that move (`island/song.rs`). Under the pointer: a line to click or drag, and only the buttons the app offers, or 10 seconds back and on. The bars stop on the battery saver, with Windows' animations off, and while nobody can see the screen.
+- When several apps play or are paused, the one that plays is shown, whichever Windows calls current (`preferred` in `media.rs`).
 - Snapped windows move down from under the menu bar when it appears, as after Alt+/ (`refit_others` in `shell.rs`).
 - Recent apps that have been deleted leave the Dock (`is_gone` in `apps.rs`).
 - Pop-ups of apps in the top bar, like OneDrive's, open under their icon: Macbar answers the apps that ask Windows where their icon and the taskbar are, and moves a window that opens elsewhere all the same (`tray.rs`).
