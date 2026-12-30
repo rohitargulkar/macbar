@@ -974,8 +974,9 @@ mod tests {
     #[test]
     #[ignore = "writes target/coast/dock-*.png"]
     fn preview_dock() {
+        use crate::reference::{at, scale};
         let count = 17;
-        let layout = Layout::new(count, 1.25, 40.0, MAGNIFY, &[15]);
+        let layout = Layout::new(count, scale(), 40.0, MAGNIFY, &[15]);
         for dark in [false, true] {
             crate::theme::set_dark(dark);
             // The design's own icons, from its picture.
@@ -984,7 +985,9 @@ mod tests {
                     let x = 285.6 + 60.0 * i as f32 + if i > 14 { 18.8 } else { 0.0 };
                     let look = if dark { "desk-dark" } else { "desk-light" };
                     let small = crate::reference::part(look, (x.round() as i32, 928, 50, 50));
-                    let large = small.as_ref().and_then(|icon| shrink(icon, 88, 88));
+                    let large = small
+                        .as_ref()
+                        .and_then(|icon| shrink(icon, at(88) as u32, at(88) as u32));
                     Rc::new(Icon { small, large })
                 })
                 .collect();
@@ -1009,7 +1012,7 @@ mod tests {
                 glass: true,
             };
             let rest = layout.rest();
-            let over = layout.frame(rest.lefts[8] + 25.0, 1.0);
+            let over = layout.frame(rest.lefts[8] + 20.0 * scale(), 1.0);
             for (name, reference, frame) in [("dock", "desk", &rest), ("dock-over", "dock", &over)]
             {
                 let mut canvas = Pixmap::new(layout.length(), layout.depth()).unwrap();
@@ -1023,8 +1026,8 @@ mod tests {
                     radius: layout.radius(),
                 };
                 let at = (
-                    800 - layout.length() as i32 / 2,
-                    1000 - layout.depth() as i32,
+                    at(800) - layout.length() as i32 / 2,
+                    at(1000) - layout.depth() as i32,
                 );
                 let sheets = [(bar, crate::glass::DOCK)];
                 crate::reference::compare(name, reference, &canvas, at, &sheets);

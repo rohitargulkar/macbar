@@ -3475,7 +3475,8 @@ mod tests {
                 radius: state.px(crate::design::PANEL_RADIUS),
             };
             let at = (
-                1600 - state.size.0 + (state.px(MARGIN - EDGE)).round() as i32,
+                crate::reference::at(1600) - state.size.0
+                    + (state.px(MARGIN - EDGE)).round() as i32,
                 (state.px(28.0 + BELOW - MARGIN)).round() as i32,
             );
             let picture = state.render().unwrap();
@@ -3484,8 +3485,8 @@ mod tests {
         };
         for dark in [false, true] {
             crate::theme::set_dark(dark);
-            show("control", "cc", &as_designed(1.25));
-            let mut list = as_designed(1.25);
+            show("control", "cc", &as_designed(crate::reference::scale()));
+            let mut list = as_designed(crate::reference::scale());
             list.show_outputs(true);
             list.hovered = Some(Target::Output(1));
             show("control-outputs", "outputs", &list);
@@ -3493,12 +3494,12 @@ mod tests {
             list.keyed = Some(Target::SoundSettings);
             list.lay_out();
             show("control-refused", "", &list);
-            let mut editing = as_designed(1.25);
+            let mut editing = as_designed(crate::reference::scale());
             editing.set_editing(true);
             editing.click(Target::Remove(Kind::Mirroring));
             editing.click(Target::Remove(Kind::Nearby));
             show("control-editing", "", &editing);
-            let mut idle = as_designed(1.25);
+            let mut idle = as_designed(crate::reference::scale());
             idle.now = None;
             idle.volume = idle.volume.map(|v| Volume { muted: true, ..v });
             idle.focus = Some(FocusState::On);
@@ -3508,7 +3509,7 @@ mod tests {
             idle.keyed = Some(Target::Volume);
             idle.lay_out();
             show("control-idle", "", &idle);
-            let mut system = as_designed(1.25);
+            let mut system = as_designed(crate::reference::scale());
             system.show_system(true);
             show("control-system", "", &system);
         }

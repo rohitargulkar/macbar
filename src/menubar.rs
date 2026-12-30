@@ -3645,9 +3645,11 @@ mod hiding_tests {
     #[ignore = "writes target/coast/bar-*.png"]
     fn preview_design() {
         crate::glass::set_on(true);
+        use crate::reference::{at, scale};
         for dark in [false, true] {
             crate::theme::set_dark(dark);
-            let mut bar = MenuBar::new(HWND::default(), 1.25);
+            let mut bar = MenuBar::new(HWND::default(), scale());
+            bar.parts.background = true;
             bar.app_name = "File Pilot".to_owned();
             bar.clock = "Tue Dec 29  9:41 PM".to_owned();
             bar.status = Some(Status {
@@ -3661,20 +3663,22 @@ mod hiding_tests {
                     charging: false,
                 }),
             });
-            let mut canvas = Pixmap::new(1600, 35).unwrap();
+            let mut canvas = Pixmap::new(at(1600) as u32, at(35) as u32).unwrap();
             bar.paint(&mut canvas);
             let place = crate::glass::Bar {
                 left: 0.0,
                 top: 0.0,
-                width: 1600.0,
-                height: 35.0,
+                width: at(1600) as f32,
+                height: at(35) as f32,
                 radius: 0.0,
             };
             let sheets = [(place, crate::glass::MENU_BAR)];
-            for (name, at, wide) in [("bar-left", 0, 420), ("bar-right", 1130, 470)] {
-                let part = tiny_skia::IntRect::from_xywh(at, 0, wide, 35).unwrap();
+            for (name, from, wide) in [("bar-left", 0, 420), ("bar-right", 1130, 470)] {
+                let part =
+                    tiny_skia::IntRect::from_xywh(at(from), 0, at(wide) as u32, at(35) as u32)
+                        .unwrap();
                 let part = canvas.clone_rect(part).unwrap();
-                crate::reference::compare(name, "widgets", &part, (at, 0), &sheets);
+                crate::reference::compare(name, "widgets", &part, (at(from), 0), &sheets);
             }
         }
         crate::glass::set_on(false);

@@ -4617,7 +4617,7 @@ impl Window {
                 let shadow = Color::from_rgba8(0, 0, 0, 26);
                 let r = 6.5 * s;
                 crate::render::fill_rounded(canvas, x, y + s, w, h, r, fade(shadow));
-                let paper = crate::theme::rgba([99, 101, 110, 255], [255, 255, 255, 255]);
+                let paper = crate::theme::rgba([48, 49, 55, 255], [255, 255, 255, 255]);
                 crate::render::fill_rounded(canvas, x, y, w, h, r, fade(paper));
             }
             if let Some((glyphs, used)) = render(name, &style, each as u32) {
@@ -6934,10 +6934,11 @@ mod tests {
     fn preview_design() {
         crate::glass::set_on(true);
         let mut w = window();
-        w.scale = 1.25;
+        let scale = crate::reference::scale();
+        w.scale = scale;
         w.search.caret_on = false;
-        w.width = WIDTH * 1.25;
-        w.height = HEIGHT * 1.25;
+        w.width = WIDTH * scale;
+        w.height = HEIGHT * scale;
         w.values.settings.icon_size = 40.0;
         w.page = page("Desktop & Dock");
         for dark in [false, true] {
@@ -6955,17 +6956,12 @@ mod tests {
                 ..crate::glass::PANEL
             };
             let picture = w.draw().unwrap();
-            crate::reference::compare(
-                "settings",
-                "settings",
-                &picture,
-                (285, 124),
-                &[(bar, clear)],
-            );
+            let at = (crate::reference::at(285), crate::reference::at(124));
+            crate::reference::compare("settings", "settings", &picture, at, &[(bar, clear)]);
             w.scroll = 100_000.0;
             w.clamp_scroll();
             let picture = w.draw().unwrap();
-            crate::reference::compare("settings-end", "", &picture, (285, 124), &[(bar, clear)]);
+            crate::reference::compare("settings-end", "", &picture, at, &[(bar, clear)]);
             w.scroll = 0.0;
         }
     }

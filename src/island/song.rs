@@ -1686,7 +1686,7 @@ pub(super) mod tests {
     #[ignore = "writes target/coast/island-*.png"]
     fn preview_design() {
         crate::theme::set_dark(false);
-        let s = 1.25;
+        let s = crate::reference::scale();
         let art = crate::reference::part("island-light", (606, 21, 68, 68));
         let playing = NowPlaying {
             title: "Afterglow".to_owned(),

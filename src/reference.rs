@@ -6,9 +6,22 @@ use tiny_skia::{Color, FillRule, Mask, Pixmap, Transform};
 
 use crate::glass::Bar;
 
-/// Shows `panel`, whose window's top left is at `(x, y)` on a screen at 125 %, over the desktop
-/// with its glass at each of `sheets`, and saves the part of the screen round it to
-/// `target/coast/<name>-<look>.png`, with the design's picture `reference` at the left.
+/// The scale of the screen drawn: 1.25 as Rohit's, or what `MACBAR_REFERENCE_SCALE` says. The
+/// design's pictures in `MACBAR_REFERENCE` have to be at the same.
+pub fn scale() -> f32 {
+    let asked = std::env::var("MACBAR_REFERENCE_SCALE").ok();
+    asked.and_then(|scale| scale.parse().ok()).unwrap_or(1.25)
+}
+
+/// `px`, measured at 125 %, on the screen drawn.
+pub fn at(px: i32) -> i32 {
+    (px as f32 * scale() / 1.25).round() as i32
+}
+
+/// Shows `panel`, whose window's top left is at `(x, y)` on the screen, over the desktop with
+/// its glass at each of `sheets`, and saves the part of the screen round it to
+/// `target/coast/<name>-<look>.png`, with the design's picture `reference` at the left. At
+/// another scale than 125 % the name has that too.
 pub fn compare(
     name: &str,
     reference: &str,
@@ -24,7 +37,7 @@ pub fn compare(
     let folder = std::env::var("MACBAR_REFERENCE").unwrap_or_default();
     let read = |name: &str| Pixmap::load_png(format!("{folder}/{name}-{look}.png")).ok();
     let mut screen = read("desk").unwrap_or_else(|| {
-        let mut plain = Pixmap::new(1600, 1000).unwrap();
+        let mut plain = Pixmap::new(at(1600) as u32, at(1000) as u32).unwrap();
         plain.fill(Color::from_rgba8(96, 132, 160, 255));
         plain
     });
@@ -67,16 +80,21 @@ pub fn compare(
     }
     put(&ours, ours.width() as i32 + 12);
     std::fs::create_dir_all("target/coast").unwrap();
+    let percent = match (scale() * 100.0) as i32 {
+        125 => String::new(),
+        percent => format!("-{percent}"),
+    };
     sheet
-        .save_png(format!("target/coast/{name}-{look}.png"))
+        .save_png(format!("target/coast/{name}-{look}{percent}.png"))
         .unwrap();
 }
 
-/// The part `(x, y, width, height)` of the design's picture `name`.
+/// The part `(x, y, width, height)`, measured at 125 %, of the design's picture `name`.
 pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
     let folder = std::env::var("MACBAR_REFERENCE").ok()?;
     let picture = Pixmap::load_png(format!("{folder}/{name}.png")).ok()?;
-    picture.clone_rect(tiny_skia::IntRect::from_xywh(x, y, w, h)?)
+    let (w, h) = (at(w as i32) as u32, at(h as i32) as u32);
+    picture.clone_rect(tiny_skia::IntRect::from_xywh(at(x), at(y), w, h)?)
 }
 
 /// Draws on `screen` what Windows does for a panel's glass: a shadow, what's behind blurred with
@@ -117,16 +135,16 @@ fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass:
     }
 }
 
-/// `picture` blurred as CSS's `blur(25px)` does at 125 %, its colours `saturation` times as strong.
+/// `picture` blurred as CSS's `blur(25px)` does, its colours `saturation` times as strong.
 fn blur(picture: &Pixmap, saturation: f32) -> Pixmap {
     let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let reach = (24.8 * scale()).round() as usize;
     let mut from: Vec<[f32; 3]> = picture
         .data()
         .chunks_exact(4)
         .map(|px| [px[0], px[1], px[2]].map(f32::from))
         .collect();
     // Three passes of an even blur come close to a round one.
-    const REACH: usize = 31;
     for _ in 0..3 {
         for along in [true, false] {
             let (lines, long) = if along { (h, w) } else { (w, h) };
@@ -135,14 +153,14 @@ fn blur(picture: &Pixmap, saturation: f32) -> Pixmap {
             for line in 0..lines {
                 let mut sum = [0.0; 3];
                 let clamp = |i: isize| i.clamp(0, long as isize - 1) as usize;
-                for i in -(REACH as isize)..=REACH as isize {
+                for i in -(reach as isize)..=reach as isize {
                     let px = from[at(line, clamp(i))];
                     (0..3).for_each(|c| sum[c] += px[c]);
                 }
                 for i in 0..long {
-                    to[at(line, i)] = sum.map(|v| v / (2 * REACH + 1) as f32);
-                    let come = from[at(line, clamp(i as isize + REACH as isize + 1))];
-                    let gone = from[at(line, clamp(i as isize - REACH as isize))];
+                    to[at(line, i)] = sum.map(|v| v / (2 * reach + 1) as f32);
+                    let come = from[at(line, clamp(i as isize + reach as isize + 1))];
+                    let gone = from[at(line, clamp(i as isize - reach as isize))];
                     (0..3).for_each(|c| sum[c] += come[c] - gone[c]);
                 }
             }

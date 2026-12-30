@@ -1036,7 +1036,7 @@ mod tests {
                 [("widgets", "widgets", false), ("widgets-edit", "", true)]
             {
                 let mut state = panel();
-                state.scale = 1.25;
+                state.scale = crate::reference::scale();
                 state.stats = stats;
                 state.options.hour24 = false;
                 state.monitor.bottom = 2000;
@@ -1071,7 +1071,8 @@ mod tests {
                         (bar, crate::glass::CARD)
                     })
                     .collect();
-                let at = (1165 - m as i32, 45 - m as i32);
+                let at = |px| crate::reference::at(px) - m as i32;
+                let at = (at(1165), at(45));
                 crate::reference::compare(name, reference, &picture, at, &sheets);
             }
         }

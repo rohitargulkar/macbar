@@ -1818,6 +1818,7 @@ mod tests {
     #[test]
     #[ignore = "writes target/coast/menu-*.png"]
     fn preview() {
+        use crate::reference::{at, scale};
         register_class();
         crate::glass::set_on(true);
         let sign = |sign| Icon::Sign(sign);
@@ -1851,10 +1852,10 @@ mod tests {
         for dark in [false, true] {
             crate::theme::set_dark(dark);
             for (name, reference, menu, at) in [
-                ("menu-system", "menu", &system, (10, 43)),
-                ("menu-dock", "dock", &dock, (629, 613)),
+                ("menu-system", "menu", &system, (at(10), at(43))),
+                ("menu-dock", "dock", &dock, (at(629), at(613))),
             ] {
-                let level = Level::open(menu, 1.25, None).unwrap();
+                let level = Level::open(menu, scale(), None).unwrap();
                 let m = level.margin();
                 let (w, h) = level.size;
                 let bar = crate::glass::Bar {
@@ -1862,7 +1863,7 @@ mod tests {
                     top: m as f32,
                     width: w as f32,
                     height: h as f32,
-                    radius: RADIUS * 1.25,
+                    radius: RADIUS * scale(),
                 };
                 let picture = level.paint((w + 2 * m) as u32, (h + 2 * m) as u32).unwrap();
                 let at = (at.0 - m, at.1 - m);

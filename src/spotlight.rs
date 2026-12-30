@@ -1982,7 +1982,7 @@ mod tests {
         for dark in [false, true] {
             crate::theme::set_dark(dark);
             for (name, reference, query, lines, marked) in &sheets {
-                let mut spot = spot(query, 1.25);
+                let mut spot = spot(query, crate::reference::scale());
                 spot.clipboard = *name == "clips";
                 spot.lines = lines.clone();
                 // Nothing is asked of the shell.
@@ -2011,7 +2011,8 @@ mod tests {
                     radius: spot.radius(),
                 };
                 // Where the design has it on its screen.
-                let at = (388 - m as i32, 218 - m as i32);
+                let at = |px| crate::reference::at(px) - m as i32;
+                let at = (at(388), at(218));
                 let picture = spot.paint().unwrap();
                 let sheets = [(bar, crate::glass::PANEL)];
                 let name = format!("spotlight-{name}");
