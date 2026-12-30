@@ -161,6 +161,21 @@ pub fn progress(owned: impl Fn(&running::Window) -> bool) -> Option<Progress> {
     })
 }
 
+/// The newest progress bar that says how much is done, with its window: a download or a copy
+/// under way. One that's still at nothing, or done, isn't.
+pub fn under_way() -> Option<(running::Window, Progress)> {
+    PROGRESS.with_borrow(|all| {
+        let mut newest = all.iter().rev();
+        let found = newest.find(|(w, p)| {
+            p.state != State::Busy
+                && p.done > 0.0
+                && p.done < 1.0
+                && unsafe { IsWindow(Some(w.hwnd)) }.as_bool()
+        });
+        found.cloned()
+    })
+}
+
 /// Forgets the progress bars of closed windows. Returns whether any of the rest is busy, which
 /// takes drawing again and again.
 pub fn any_busy() -> bool {

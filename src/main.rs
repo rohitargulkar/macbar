@@ -263,6 +263,8 @@ const WM_WINDOWS_CHANGED: u32 = WM_APP + 2;
 /// A window started to minimize, however it was (wParam: the window).
 const WM_WINDOW_MINIMIZED: u32 = WM_APP + 18;
 const WM_FOCUS_CHANGED: u32 = WM_APP + 3;
+/// How long an app has been busy before the island says so.
+const BUSY_FOR: std::time::Duration = std::time::Duration::from_secs(1);
 /// An app's badge or progress bar changed.
 const WM_BADGES: u32 = WM_APP + 19;
 /// A check for updates, or the download of one, ended.
@@ -553,6 +555,8 @@ struct Dock {
     launches: HashMap<String, Launch>,
     /// Apps asking for attention, by key, and when their current round of bounces began.
     attention: HashMap<String, Instant>,
+    /// The window with the newest progress bar, and since when it has one.
+    busy_since: Option<(HWND, Instant)>,
     /// Those that brought a hidden Dock up, and until when it stays; None is until the user has
     /// seen to it, as something waits for their permission.
     calling: HashMap<String, Option<Instant>>,
@@ -1662,6 +1666,8 @@ impl Dock {
             playing = false;
             place = self.island_place(playing, timing);
         }
+        let task = self.task();
+        self.island.set_task(task);
         self.island.tell(call, timer, playing, place);
         // Behind an open menu or panel no frames are drawn.
         if win::held_up() {
@@ -1678,6 +1684,30 @@ impl Dock {
             }
         }
         self.start_animating();
+    }
+
+    /// The window of an app that is busy with something that says how much is done, once it has
+    /// been for a moment: many things are over before anyone could read it.
+    fn busy_window(&mut self) -> Option<(running::Window, badges::Progress)> {
+        let found = badges::under_way();
+        let hwnd = found.as_ref().map(|(window, _)| window.hwnd);
+        if self.busy_since.map(|(hwnd, _)| hwnd) != hwnd {
+            self.busy_since = hwnd.map(|hwnd| (hwnd, Instant::now()));
+        }
+        let lasts = |(_, since): (HWND, Instant)| since.elapsed() >= BUSY_FOR;
+        found.filter(|_| self.busy_since.is_some_and(lasts))
+    }
+
+    /// What the island says of that.
+    fn task(&mut self) -> Option<island::Task> {
+        let (window, progress) = self.busy_window()?;
+        let index = self.apps.iter().position(|app| app.owns(&window))?;
+        Some(island::Task {
+            name: self.apps[index].name.clone(),
+            icon: self.icons.get(index).cloned(),
+            done: (progress.done * 100.0) as u8,
+            state: progress.state,
+        })
     }
 
     /// Where the island is to be, with what's `playing` or a `timer` to show.
@@ -3979,6 +4009,7 @@ fn main() -> windows::core::Result<()> {
                 animating: false,
                 launches: HashMap::new(),
                 attention: HashMap::new(),
+                busy_since: None,
                 calling: HashMap::new(),
 
                 zoom: zoom::Zoom::new(zoom_window),
@@ -6379,6 +6410,7 @@ unsafe extern "system" fn window_proc(
         WM_BADGES => {
             with_dock(|d| {
                 d.dirty = true;
+                d.island_sync();
                 d.start_animating();
             });
             if badges::any_busy() {
@@ -6788,7 +6820,7 @@ fn island_action(action: island::Action) {
         d.menubar.point_at(bar);
         // They run their own message loop, so the island is small again before they do.
         match action {
-            Action::Show => d.island.shrink(false),
+            Action::Show | Action::ShowTask => d.island.shrink(false),
             Action::Open(_) => {
                 d.island.drop_notice();
                 d.island_sync();
@@ -6814,6 +6846,11 @@ fn island_action(action: island::Action) {
             let window = with_dock(|d| d.caller().map(|(_, window, _)| window)).flatten();
             if let Some(window) = window {
                 running::activate(window);
+            }
+        }
+        Action::ShowTask => {
+            if let Some((window, _)) = badges::under_way() {
+                running::activate(window.hwnd);
             }
         }
         Action::Open(opens) => {

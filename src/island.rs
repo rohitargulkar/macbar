@@ -66,6 +66,9 @@ const TURN_SECONDS: f32 = 0.25;
 /// How long a paused song stays before the menu bar has it back.
 pub const LINGER: Duration = Duration::from_secs(8);
 
+/// The radius of the ring that says how much of a task is done, at rest.
+const RING: f32 = 6.6;
+
 const WHITE: Color = Color::WHITE;
 const ORANGE: (u8, u8, u8) = (255, 159, 10);
 const BLUE: (u8, u8, u8) = crate::theme::BLUE;
@@ -77,6 +80,28 @@ pub enum Kind {
     Notice,
     Timer,
     Song,
+    Task,
+}
+
+/// Something an app is busy with that says how much is done, as a download or a copy.
+#[derive(Clone)]
+pub struct Task {
+    /// The app's name.
+    pub name: String,
+    pub icon: Option<Rc<Icon>>,
+    /// How much is done, in hundredths.
+    pub done: u8,
+    pub state: crate::badges::State,
+}
+
+impl PartialEq for Task {
+    fn eq(&self, other: &Self) -> bool {
+        let icon = |task: &Task| task.icon.as_ref().map(Rc::as_ptr);
+        self.name == other.name
+            && self.done == other.done
+            && self.state == other.state
+            && icon(self) == icon(other)
+    }
 }
 
 /// Something that waits for the user.
@@ -102,6 +127,7 @@ enum Content {
     Notice(notice::Notice),
     Timer { left: String, paused: bool },
     Song(Song),
+    Task(Task),
 }
 
 impl PartialEq for Content {
@@ -123,6 +149,7 @@ impl PartialEq for Content {
                     paused: other_paused,
                 },
             ) => left == other_left && paused == other_paused,
+            (Content::Task(a), Content::Task(b)) => a == b,
             (Content::Song(a), Content::Song(b)) => {
                 let art = |song: &Song| song.now.art.as_ref().map(std::sync::Arc::as_ptr);
                 a.now.title == b.now.title
@@ -142,6 +169,7 @@ impl Content {
             Content::Notice(_) => Kind::Notice,
             Content::Timer { .. } => Kind::Timer,
             Content::Song(_) => Kind::Song,
+            Content::Task(_) => Kind::Task,
         }
     }
 
@@ -168,6 +196,8 @@ fn call_text(call: &Call) -> String {
 pub enum Action {
     /// Bring what waits for the user to the front.
     Show,
+    /// Bring the app with the task to the front.
+    ShowTask,
     /// What a notice is about.
     Open(notice::Opens),
     /// What the menu bar's timer item opens.
@@ -388,6 +418,8 @@ pub struct Island {
     over: Option<Kind>,
     /// A click keeps what's playing open, wherever the pointer goes.
     kept: bool,
+    /// What an app is busy with.
+    task: Option<Task>,
     /// A click was carried out: it stays small until the pointer has left.
     quiet: bool,
     /// The button under the pointer, and the one that's pressed.
@@ -433,6 +465,7 @@ impl Island {
             over: None,
             quiet: false,
             kept: false,
+            task: None,
             hovered: None,
             pressed: None,
             picture: None,
@@ -444,6 +477,11 @@ impl Island {
 
     pub fn set_on(&mut self, on: bool) {
         self.on = on;
+    }
+
+    /// What an app is busy with, shown the next time it's told anything.
+    pub fn set_task(&mut self, task: Option<Task>) {
+        self.task = task;
     }
 
     /// Where it was last told to be, with whether it has a song and a timer to show; None while
@@ -526,6 +564,7 @@ impl Island {
             .chain(notice.map(Content::Notice))
             .chain(timer.map(|(left, paused)| Content::Timer { left, paused }))
             .chain(song.map(Content::Song))
+            .chain(self.task.clone().filter(|_| self.on).map(Content::Task))
             // Over a film only what can't wait.
             .filter(|content| {
                 place.room.is_some() || matches!(content, Content::Call(call) if call.prompt)
@@ -579,6 +618,10 @@ impl Island {
             }
             Content::Notice(notice) => self.notice_wants(notice),
             Content::Song(song) => self.song_wants(song),
+            Content::Task(_) => {
+                let least = ART_INSET + ART + 8.0 + 2.0 * RING + 6.0;
+                (least + 26.0, least)
+            }
         }
     }
 
@@ -891,6 +934,7 @@ impl Island {
             },
             Kind::Timer => Some(Action::TimerMenu),
             Kind::Song => Some(Action::Player),
+            Kind::Task => Some(Action::ShowTask),
         }
     }
 
@@ -1034,7 +1078,23 @@ impl Island {
             height: side,
             growth: 0.0,
         };
-        self.paint_picture(&mut bubble, content, &pill);
+        match content {
+            // Its ring goes round it, which says more than the app's icon.
+            Content::Task(task) => {
+                let r = middle - 3.2 * self.scale;
+                draw_ring(&mut bubble, (middle, middle), r, 2.4 * self.scale, task);
+                if let Some(icon) = task.icon.as_deref() {
+                    let side = (1.15 * r).round();
+                    if let Some(icon) = fitting(icon, side)
+                        .and_then(|icon| crate::render::shrink(icon, side as u32, side as u32))
+                    {
+                        let at = middle - side / 2.0;
+                        blit(&mut bubble, &icon, at, at, 1.0);
+                    }
+                }
+            }
+            _ => self.paint_picture(&mut bubble, content, &pill),
+        }
         // It comes out of the pill's end, growing as it goes.
         let out = self.bubble.at.clamp(0.0, 1.0 + OVERSHOOT);
         let (left, top) = (x - (1.0 - out) * side, middle * (1.0 - out));
@@ -1131,6 +1191,14 @@ impl Island {
                     None => draw_lock(canvas, x + side / 2.0, y + side / 2.0, side / 16.0),
                 }
             }
+            Content::Task(task) => {
+                let (x, y, side) = place(APP, APP_INSET);
+                let icon = task.icon.as_deref().and_then(|icon| fitting(icon, side));
+                let side = side.round() as u32;
+                if let Some(icon) = icon.and_then(|i| crate::render::shrink(i, side, side)) {
+                    blit(canvas, &icon, x, y, 1.0);
+                }
+            }
             Content::Notice(notice) => self.paint_notice_sign(canvas, notice, pill),
             // It has none when grown: the time itself is big enough.
             Content::Timer { paused, .. } => {
@@ -1189,6 +1257,10 @@ impl Island {
             }
             Content::Notice(notice) => self.paint_notice_rest(canvas, notice, pill),
             Content::Song(song) => self.paint_said(canvas, song, pill),
+            Content::Task(task) => {
+                let at = (right - (RING + 7.0) * s, middle);
+                draw_ring(canvas, at, RING * s, 2.4 * s, task);
+            }
         }
     }
 
@@ -1247,6 +1319,18 @@ impl Island {
         match content {
             Content::Notice(notice) => self.paint_notice_grown(canvas, notice, pill),
             Content::Song(_) => {}
+            Content::Task(task) => {
+                use crate::badges::State;
+                let does = match task.state {
+                    State::Paused => "Paused at",
+                    State::Failed => "Stopped at",
+                    _ => "Working…",
+                };
+                let share = format!("{does} {}%", task.done);
+                two_lines(canvas, 78.0, 74.0, &task.name, &share);
+                let at = (right - 40.0 * s, middle * s);
+                draw_ring(canvas, at, 16.0 * s, 4.0 * s, task);
+            }
             Content::Call(call) => {
                 let (name, wants) = if call.prompt {
                     ("Windows", "Needs your permission")
@@ -1302,7 +1386,7 @@ fn buttons(kind: Kind, width: f32) -> Vec<(Action, f32, f32, f32)> {
     let middle = GROWN.1 / 2.0;
     match kind {
         // The whole pill is one button.
-        Kind::Call | Kind::Notice => Vec::new(),
+        Kind::Call | Kind::Notice | Kind::Task => Vec::new(),
         Kind::Timer => vec![
             (Action::PauseTimer, 42.0, middle, 22.0),
             (Action::CancelTimer, 95.0, middle, 22.0),
@@ -1322,8 +1406,30 @@ fn buttons(kind: Kind, width: f32) -> Vec<(Action, f32, f32, f32)> {
 fn is_button(action: Action) -> bool {
     !matches!(
         action,
-        Action::Show | Action::Open(_) | Action::TimerMenu | Action::Player
+        Action::Show | Action::ShowTask | Action::Open(_) | Action::TimerMenu | Action::Player
     )
+}
+
+/// How much of `task` is done, as a ring `wide` across its line that fills from the top.
+fn draw_ring(canvas: &mut Pixmap, (cx, cy): (f32, f32), r: f32, wide: f32, task: &Task) {
+    use crate::badges::State;
+    let ink = match task.state {
+        State::Paused => (255, 214, 10),
+        State::Failed => (255, 69, 58),
+        _ => BLUE,
+    };
+    let share = f32::from(task.done.min(100)) / 100.0;
+    for (share, ink) in [(1.0, colour(ink, 0.32)), (share, colour(ink, 1.0))] {
+        let mut path = PathBuilder::new();
+        crate::render::arc(&mut path, cx, cy, r, 90.0, 90.0 - 360.0 * share, 48);
+        let Some(path) = path.finish() else { continue };
+        let pen = Stroke {
+            width: wide,
+            line_cap: tiny_skia::LineCap::Round,
+            ..Stroke::default()
+        };
+        canvas.stroke_shape(&path, &crate::render::paint(ink), &pen);
+    }
 }
 
 /// `share` of the way from `from` to `to`.
@@ -1915,6 +2021,43 @@ mod tests {
     }
 
     #[test]
+    fn a_download_shows_how_far_it_is_beside_the_song_or_alone() {
+        let task = |done| {
+            Some(Task {
+                name: "Google Chrome".into(),
+                icon: None,
+                done,
+                state: crate::badges::State::Normal,
+            })
+        };
+        let mut island = island(1.0);
+        island.set_task(task(40));
+        tell(&mut island, None, None, open());
+        settle(&mut island);
+        assert_eq!(shown(&island), (Some(Kind::Task), None));
+        let small = island.picture.as_ref().unwrap().0.clone();
+        // Further on, only the ring is another.
+        island.set_task(task(41));
+        tell(&mut island, None, None, open());
+        assert!(island.settled());
+        assert_ne!(island.picture.as_ref().unwrap().0.data(), small.data());
+        point(&mut island, 0.0, 12.0);
+        assert_eq!(click(&mut island, 0.0, 40.0), Some(Action::ShowTask));
+        island.leave();
+        settle(&mut island);
+        // A song has the pill, and the download the bubble.
+        island.set_song(Some(song(true)));
+        tell(&mut island, None, None, open());
+        settle(&mut island);
+        assert_eq!(shown(&island), (Some(Kind::Song), Some(Kind::Task)));
+        island.set_song(None);
+        island.set_task(None);
+        tell(&mut island, None, None, open());
+        settle(&mut island);
+        assert_eq!(shown(&island), (None, None));
+    }
+
+    #[test]
     fn the_bubble_grows_to_what_it_shows() {
         let mut island = island(1.0);
         island.set_song(Some(song(true)));
@@ -2058,7 +2201,9 @@ mod tests {
             Option<Call>,
             Option<(String, bool)>,
         );
-        let states: [State; 8] = [
+        let states: [State; 10] = [
+            ("download", None, None, None),
+            ("download-and-music", Some(song(true)), None, None),
             ("playing", Some(song(true)), None, None),
             ("playing-long-title", Some(long), None, None),
             ("paused-no-picture", Some(bare), None, None),
@@ -2091,6 +2236,12 @@ mod tests {
                             ..now
                         }));
                         island.set_song(now.clone());
+                        island.set_task(name.starts_with("download").then(|| Task {
+                            name: "Google Chrome".to_owned(),
+                            icon: icon(yellow, blue),
+                            done: 43,
+                            state: crate::badges::State::Normal,
+                        }));
                         tell(&mut island, call.clone(), timer.clone(), free(900.0, 900.0));
                         settle(&mut island);
                         if !grown && island.rest.width > 110.0 {

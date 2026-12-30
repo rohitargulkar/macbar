@@ -534,6 +534,7 @@ fn first_app_window(on: Option<RECT>) -> Option<HWND> {
 }
 
 /// A window the taskbar would show a button for.
+#[derive(Clone)]
 pub struct Window {
     pub hwnd: HWND,
     /// Lower-case app ID the window declares, if any.
