@@ -81,8 +81,9 @@ const BUTTON_STEP: f32 = 46.0;
 const SIDE: f32 = 19.0;
 const TIME_TEXT: f32 = 11.0;
 /// The line's thickness, and the radius of the knob on it.
-const THICK: f32 = 4.0;
-const KNOB: f32 = 5.0;
+const THICK: f32 = 5.0;
+const KNOB: f32 = 5.5;
+const KNOB_WIDE: f32 = 9.0;
 /// Longer than this it's a broadcast without an end, and has no line.
 const LONGEST: f64 = 24.0 * 3600.0;
 /// How far a skip goes, in seconds.
@@ -1012,7 +1013,7 @@ impl Island {
             }
         }
         if let Some(timeline) = line {
-            self.paint_line(canvas, pill, timeline);
+            self.paint_line(canvas, pill, timeline, song.tint);
         }
         // Those beside the words keep to the pill's right end as it moves, those under the line
         // to its middle.
@@ -1024,10 +1025,10 @@ impl Island {
             let lit = match (self.pressed, self.hovered) {
                 (Some(pressed), _) if pressed == action => 0.24,
                 (_, Some(hovered)) if hovered == action => 0.17,
-                _ if matches!(action, Action::Media(Command::PlayPause)) => 0.09,
-                _ => 0.0,
+                _ if matches!(action, Action::Media(Command::PlayPause)) => 0.13,
+                _ => 0.055,
             };
-            circle(canvas, cx, cy, r * s, colour((255, 255, 255), lit));
+            super::live::button(canvas, (cx, cy), r * s, s, colour((255, 255, 255), lit));
             match action {
                 Action::Media(command) => {
                     draw_transport(canvas, cx, cy, s, command, self.play.risen());
@@ -1045,7 +1046,7 @@ impl Island {
     }
 
     /// The line, with the time gone before it and the time left after it.
-    fn paint_line(&self, canvas: &mut Pixmap, pill: &Pill, timeline: Timeline) {
+    fn paint_line(&self, canvas: &mut Pixmap, pill: &Pill, timeline: Timeline, tint: (u8, u8, u8)) {
         let s = self.scale;
         let (from, to) = self.line();
         let off = pill.left + (pill.width - self.grown * s) / 2.0;
@@ -1054,21 +1055,24 @@ impl Island {
         let share = (elapsed / timeline.length).clamp(0.0, 1.0) as f32;
         let (x, wide, thick) = (off + from * s, (to - from) * s, THICK * s);
         let place = (x, LINE * s - thick / 2.0, wide, thick);
-        let inks = (colour((255, 255, 255), 0.27), WHITE);
+        // In the song's own colour, a little lighter.
+        let light = |c: u8| c + ((255 - c) as f32 * 0.25) as u8;
+        let tint = colour((light(tint.0), light(tint.1), light(tint.2)), 1.0);
+        let inks = (colour((255, 255, 255), 0.22), tint);
         crate::player::draw_bar(canvas, place, share, inks);
         // Only a song that can be sought in has something to take hold of.
         if timeline.can_seek {
-            let r = if held { KNOB + 1.0 } else { KNOB } * s;
+            // A pill, as the sliders have; bigger while it's held.
+            let grow = if held { 1.5 * s } else { 0.0 };
+            let mut knob = |more: f32, ink| {
+                let (w, h) = (2.0 * (KNOB_WIDE * s + more), 2.0 * (KNOB * s + more));
+                let (x, y) = (x + wide * share - w / 2.0, LINE * s - h / 2.0);
+                fill_rounded(canvas, x, y, w, h, h / 2.0, ink);
+            };
             if held {
-                circle(
-                    canvas,
-                    x + wide * share,
-                    LINE * s,
-                    r + 3.0 * s,
-                    colour((255, 255, 255), 0.19),
-                );
+                knob(grow + 3.0 * s, colour((255, 255, 255), 0.19));
             }
-            circle(canvas, x + wide * share, LINE * s, r, WHITE);
+            knob(grow, WHITE);
         }
         let (gone, left) = crate::player::times(elapsed, timeline.length);
         let sides = [(gone, SIDE, false), (left, self.grown - SIDE, true)];
@@ -1827,7 +1831,7 @@ pub(super) mod tests {
         use super::super::{Icon, Task, notice};
         use std::rc::Rc;
         let s = 2.0;
-        let mut sheet = Pixmap::new(1440, 1020).unwrap();
+        let mut sheet = Pixmap::new(1440, 1140).unwrap();
         sheet.fill(Color::from_rgba8(196, 200, 204, 255));
         let mut at = 0;
         let mut put = |mut island: Island| {
@@ -1839,7 +1843,7 @@ pub(super) mod tests {
                 &mut sheet,
                 &picture,
                 20.0 + 710.0 * column as f32,
-                20.0 + 250.0 * row as f32,
+                20.0 + 296.0 * row as f32,
                 1.0,
             );
             at += 1;
@@ -1863,6 +1867,19 @@ pub(super) mod tests {
         }));
         tell(&mut copy, None, None, open());
         put(copy);
+        let art = crate::reference::part("island-light", (606, 21, 68, 68));
+        let playing = NowPlaying {
+            title: "Afterglow".to_owned(),
+            artist: "Pacific Avenue".to_owned(),
+            art: art.map(Arc::new),
+            ..super::super::tests::song(true)
+        };
+        let mut tune = island(s);
+        let line = Timeline::reported(86.0, 243.0, true, true);
+        hear(&mut tune, Some(line), ALL);
+        tune.set_song(Some(playing));
+        tell(&mut tune, None, None, open());
+        put(tune);
         let battery = |percent, power| notice::Notice::Battery { percent, power };
         for notice in [
             notice::Notice::Volume(crate::volume::Level {

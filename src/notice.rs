@@ -133,6 +133,19 @@ impl Notice {
         }
     }
 
+    /// The colour the glass takes on from it.
+    pub(super) fn glows(&self) -> Option<(u8, u8, u8)> {
+        match self {
+            Notice::Battery { power, .. } => Some(match power {
+                Power::PluggedIn => GREEN,
+                Power::Low => RED,
+                Power::Unplugged => return None,
+            }),
+            Notice::Focus(true) => Some(INDIGO),
+            _ => None,
+        }
+    }
+
     /// How full it says something is, 0 to 1, and the colour of that.
     fn fill(&self, volume: f32) -> Option<(f32, (u8, u8, u8))> {
         match self {

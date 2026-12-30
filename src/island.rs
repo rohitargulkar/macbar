@@ -63,6 +63,9 @@ const TITLE_TEXT: f32 = 15.0;
 const FIGURE: f32 = 106.0;
 /// How high a grown timer is, and where its buttons and its time stand.
 const TIMER_HIGH: f32 = 112.0;
+/// How far a colour reaches in the grown pill's glass. A song's stays clear of its bars, which
+/// are drawn on black by themselves.
+const GLOW: f32 = 215.0;
 const TIMER_ROW: f32 = 76.0;
 /// How faint the second line is.
 const SECOND: f32 = 0.73;
@@ -1135,6 +1138,16 @@ impl Island {
         };
         let radius = between(TALL / 2.0, GROWN_RADIUS, growth) * s;
         fill_rounded(&mut canvas, pill.left, 0.0, w, h, radius, black());
+        if growth > 0.0
+            && let Some(((x, y), ink)) = self.glows(main)
+        {
+            let x = if x < 0.0 {
+                pill.left + w + x * s
+            } else {
+                pill.left + x * s
+            };
+            live::glow(&mut canvas, (x, y * s), GLOW * s, ink, 0.32 * growth);
+        }
         // From one song to the next only the picture fades, over the last one's.
         let next_song = self.changes_song();
         if let Some(leaving) = &self.leaving {
@@ -1150,10 +1163,25 @@ impl Island {
             1.0
         };
         self.paint(&mut canvas, main, &pill, opacity);
+        let lit = between(0.42, 0.8, growth);
+        live::rim(&mut canvas, (pill.left, 0.0, w, h), radius, s, lit);
         if let Some(beside) = self.beside.as_ref().filter(|_| self.bubble.at > 0.0) {
             self.paint_bubble(&mut canvas, beside, pill.left + w + GAP * s);
         }
         Some((canvas, half as i32))
+    }
+
+    /// Where the grown pill's glass takes on a colour of `content`, in units from its left end,
+    /// or its right one where that's less than nothing, and which.
+    fn glows(&self, content: &Content) -> Option<((f32, f32), (u8, u8, u8))> {
+        let picture = |inset: f32, side: f32| (inset + side / 2.0, inset + side / 2.0);
+        Some(match content {
+            Content::Song(song) => (picture(COVER_INSET, COVER), song.tint),
+            Content::Timer { paused: true, .. } => return None,
+            Content::Timer { .. } => ((-70.0, TIMER_ROW + 8.0), DEEP),
+            Content::Task(_) | Content::Call(_) => (picture(APP_INSET, APP), BLUE),
+            Content::Notice(notice) => ((44.0, GROWN.1 / 2.0), notice.glows()?),
+        })
     }
 
     /// How far the pill has grown, 0 to 1.
@@ -1414,7 +1442,7 @@ impl Island {
             };
             match (action, content) {
                 (Action::PauseTimer, Content::Timer { paused, .. }) => {
-                    circle(canvas, cx, cy, r, colour(ORANGE, 0.28 + lit));
+                    live::button(canvas, (cx, cy), r, s, colour(ORANGE, 0.28 + lit));
                     let ink = colour(ORANGE, 1.0);
                     if *paused {
                         triangle(canvas, cx - 5.0 * s, cx + 8.0 * s, cy, 7.5 * s, s, ink);
@@ -1423,7 +1451,7 @@ impl Island {
                     }
                 }
                 (Action::CancelTimer, _) => {
-                    circle(canvas, cx, cy, r, colour((255, 255, 255), 0.2 + lit));
+                    live::button(canvas, (cx, cy), r, s, colour((255, 255, 255), 0.16 + lit));
                     draw_cross(canvas, cx, cy, s);
                 }
                 _ => {}

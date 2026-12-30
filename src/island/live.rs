@@ -2,7 +2,10 @@
 //! ticks for what runs down or up, and a way with a mark that travels along it. Still pictures,
 //! drawn with the rest of the pill as its figures change, so they cost nothing in between.
 
-use tiny_skia::{Color, GradientStop, LinearGradient, Paint, Pixmap, Point, SpreadMode, Transform};
+use tiny_skia::{
+    BlendMode, Color, GradientStop, LinearGradient, Paint, Pixmap, Point, RadialGradient, Rect,
+    SpreadMode, Transform,
+};
 
 use super::colour;
 use crate::render::{Canvas, circle, fill_rounded, rounded_rect};
@@ -95,6 +98,50 @@ pub(super) fn way(
         circle(canvas, x, cy, r * s, colour(ink, alpha));
     }
     circle(canvas, x, cy, 5.6 * s, Color::WHITE);
+}
+
+/// Light of colour `ink` in the glass round `(cx, cy)`, gone `reach` away. Only what's drawn on
+/// `canvas` already takes it on.
+pub(super) fn glow(canvas: &mut Pixmap, (cx, cy): (f32, f32), reach: f32, ink: Ink, strength: f32) {
+    let middle = Point::from_xy(cx, cy);
+    let stops = [(0.0, 1.0), (0.35, 0.55), (0.7, 0.15), (1.0, 0.0)]
+        .map(|(at, share)| GradientStop::new(at, colour(ink, strength * share)))
+        .to_vec();
+    let to = Transform::identity();
+    let shader = RadialGradient::new(middle, 0.0, middle, reach, stops, SpreadMode::Pad, to);
+    let whole = Rect::from_xywh(0.0, 0.0, canvas.width() as f32, canvas.height() as f32);
+    if let (Some(shader), Some(whole)) = (shader, whole) {
+        let paint = Paint {
+            shader,
+            blend_mode: BlendMode::SourceAtop,
+            ..Paint::default()
+        };
+        canvas.fill_rect(whole, &paint, to, None);
+    }
+}
+
+/// The edge of the glass at `(x, y)` with corners of `r`, lit `share` as much as a panel's.
+pub(super) fn rim(
+    canvas: &mut Pixmap,
+    (x, y, w, h): (f32, f32, f32, f32),
+    r: f32,
+    s: f32,
+    share: f32,
+) {
+    let half = s.max(1.0) / 2.0;
+    let (x, y, w, h) = (x + half, y + half, w - 2.0 * half, h - 2.0 * half);
+    if let Some(edge) = rounded_rect(x, y, w, h, r - half) {
+        // The island is black in the light look too.
+        crate::theme::in_look(true, || {
+            crate::design::lit_edge(canvas, &edge, (x, y, w, h), s, share);
+        });
+    }
+}
+
+/// A round button of glass, `fill` and an edge that catches the light.
+pub(super) fn button(canvas: &mut Pixmap, (cx, cy): (f32, f32), r: f32, s: f32, fill: Color) {
+    circle(canvas, cx, cy, r, fill);
+    rim(canvas, (cx - r, cy - r, 2.0 * r, 2.0 * r), r, s, 0.5);
 }
 
 #[cfg(test)]
