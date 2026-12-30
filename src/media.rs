@@ -248,6 +248,63 @@ struct Watched {
     session: Session,
     app: String,
     tokens: [i64; 3],
+    told: Arc<Mutex<Told>>,
+}
+
+/// What a session last said of itself.
+///
+/// Windows hands its playback state out without a lock: asked for as Windows replaces it, both
+/// free it, and that ends the whole program (it did, four times in one night, always in
+/// `GetPlaybackInfo`). So a session is asked only in its own events, which come from the very
+/// thread that has just replaced the state, and otherwise once, before it has said anything.
+#[derive(Clone, Copy, Default)]
+struct Told {
+    playback: Option<Playback>,
+    times: Option<Times>,
+}
+
+#[derive(Clone, Copy)]
+struct Playback {
+    playing: bool,
+    rate: f64,
+    can_seek: bool,
+    offers: Offers,
+}
+
+/// Where a song is, in seconds, as `Timeline` has it.
+#[derive(Clone, Copy)]
+struct Times {
+    start: f64,
+    length: f64,
+    position: f64,
+    updated: i64,
+}
+
+impl Watched {
+    fn told(&self) -> Told {
+        self.told.lock().map(|told| *told).unwrap_or_default()
+    }
+
+    fn plays(&self) -> bool {
+        self.told()
+            .playback
+            .is_some_and(|playback| playback.playing)
+    }
+}
+
+impl Told {
+    fn timeline(&self) -> Option<Timeline> {
+        let (times, playback) = (self.times?, self.playback?);
+        Some(Timeline {
+            start: times.start,
+            length: times.length,
+            position: times.position,
+            updated: times.updated,
+            rate: playback.rate,
+            playing: playback.playing,
+            can_seek: playback.can_seek,
+        })
+    }
 }
 
 /// Listens until `look_again` asks for a new `manager`. Returns whether it did.
@@ -277,13 +334,10 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
     let mut was_playing = None;
     let again = loop {
         if let Event::SessionChanged = event {
-            for old in watched.drain(..) {
-                unwatch(&old);
-            }
-            watched = sessions(manager, &events);
+            watched = sessions(manager, std::mem::take(&mut watched), &events);
             chosen = watched.iter().position(|w| w.app == chosen_app);
         }
-        let playing: Vec<bool> = watched.iter().map(|w| plays(&w.session)).collect();
+        let playing: Vec<bool> = watched.iter().map(Watched::plays).collect();
         let mut unread = false;
         // A moved position says nothing new about the song, whose picture would be decoded
         // again for nothing.
@@ -298,7 +352,7 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
                 if unread && !playing[i] {
                     break;
                 }
-                if let Some(read) = read(&watched[i].session) {
+                if let Some(read) = read(&watched[i].session, playing[i]) {
                     found = Some((i, read));
                     break;
                 }
@@ -318,7 +372,7 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
             (chosen_app, was_playing, resumed) = (app, None, 0);
             set(&TIMELINE, None);
         }
-        let mut timeline = session.and_then(|w| read_timeline(&w.session));
+        let mut timeline = session.and_then(|w| w.told().timeline());
         if let Some(timeline) = &mut timeline {
             // An app may not report afresh when it carries on, and the time it was
             // paused would then count as played.
@@ -340,7 +394,7 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
             if let Ok(mut current) = CHOSEN.lock() {
                 *current = session.map(|w| w.session.clone());
             }
-            let offers = session.and_then(|w| read_offers(&w.session));
+            let offers = session.and_then(|w| Some(w.told().playback?.offers));
             let offered = set(&OFFERS, offers);
             // The island shows it for something without a picture or a sign of its own.
             let bare = |now: &&NowPlaying| now.art.is_none() && !crate::island::has_sign(now);
@@ -457,44 +511,83 @@ fn id(session: &Session) -> String {
     id.map(|id| id.to_string_lossy()).unwrap_or_default()
 }
 
-fn plays(session: &Session) -> bool {
-    session
-        .GetPlaybackInfo()
-        .and_then(|info| info.PlaybackStatus())
-        .is_ok_and(|status| status == Status::Playing)
-}
+/// How long a new session gets to say how it stands by itself before it's asked.
+const QUIET: Duration = Duration::from_millis(150);
 
-/// Every app's session, listened to from now on.
-fn sessions(manager: &Manager, events: &Sender<Event>) -> Vec<Watched> {
+/// Every app's session, listened to from now on: those `known` already as they are, and the
+/// new ones. Those that are gone are no longer listened to.
+fn sessions(manager: &Manager, mut known: Vec<Watched>, events: &Sender<Event>) -> Vec<Watched> {
     let Ok(all) = manager.GetSessions() else {
+        known.iter().for_each(unwatch);
         return Vec::new();
     };
     let found = (0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok());
-    found
-        .map(|session| Watched {
-            tokens: watch(&session, events),
-            app: id(&session),
-            session,
+    let mut new = false;
+    let watched: Vec<Watched> = found
+        .map(|session| {
+            if let Some(i) = known.iter().position(|w| w.session == session) {
+                return known.swap_remove(i);
+            }
+            new = true;
+            let told = Arc::new(Mutex::new(Told::default()));
+            Watched {
+                tokens: watch(&session, &told, events),
+                app: id(&session),
+                session,
+                told,
+            }
         })
-        .collect()
+        .collect();
+    known.iter().for_each(unwatch);
+    if new {
+        std::thread::sleep(QUIET);
+        for w in &watched {
+            let told = w.told();
+            // Not asked while the lock is held: its events wait for that.
+            let playback = told.playback.or_else(|| read_playback(&w.session));
+            let times = told.times.or_else(|| read_times(&w.session));
+            if let Ok(mut told) = w.told.lock() {
+                // What it has said meanwhile is newer.
+                told.playback = told.playback.or(playback);
+                told.times = told.times.or(times);
+            }
+        }
+    }
+    watched
 }
 
-/// Listens to `session`'s title, playback and position changes; returns the tokens to stop.
-/// One that can't be listened to is still shown.
-fn watch(session: &Session, events: &Sender<Event>) -> [i64; 3] {
+/// Listens to `session`'s title, playback and position changes, which go to `told`; returns the
+/// tokens to stop. One that can't be listened to is still shown.
+fn watch(session: &Session, told: &Arc<Mutex<Told>>, events: &Sender<Event>) -> [i64; 3] {
     let (a, b, c) = (events.clone(), events.clone(), events.clone());
+    let (playback_told, times_told) = (told.clone(), told.clone());
     let properties = session.MediaPropertiesChanged(&TypedEventHandler::new(move |_, _| {
         let _ = a.send(Event::Changed);
         Ok(())
     }));
-    let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = b.send(Event::Changed);
-        Ok(())
-    }));
-    let moved = session.TimelinePropertiesChanged(&TypedEventHandler::new(move |_, _| {
-        let _ = c.send(Event::Moved);
-        Ok(())
-    }));
+    let playback = session.PlaybackInfoChanged(&TypedEventHandler::new(
+        move |session: windows::core::Ref<Session>, _| {
+            let read = session.as_ref().and_then(read_playback);
+            if let Ok(mut told) = playback_told.lock()
+                && read.is_some()
+            {
+                told.playback = read;
+            }
+            let _ = b.send(Event::Changed);
+            Ok(())
+        },
+    ));
+    let moved = session.TimelinePropertiesChanged(&TypedEventHandler::new(
+        move |session: windows::core::Ref<Session>, _| {
+            // None too: a song that keeps no position has none.
+            let read = session.as_ref().and_then(read_times);
+            if let Ok(mut told) = times_told.lock() {
+                told.times = read;
+            }
+            let _ = c.send(Event::Moved);
+            Ok(())
+        },
+    ));
     [properties, playback, moved].map(Result::unwrap_or_default)
 }
 
@@ -505,15 +598,25 @@ fn unwatch(watched: &Watched) {
     let _ = session.RemoveTimelinePropertiesChanged(moved);
 }
 
-fn read_offers(session: &Session) -> Option<Offers> {
-    let controls = session.GetPlaybackInfo().ok()?.Controls().ok()?;
+/// How `session` plays. The only place that asks; see `Told` for when that's safe.
+fn read_playback(session: &Session) -> Option<Playback> {
+    let info = session.GetPlaybackInfo().ok()?;
+    let controls = info.Controls().ok()?;
     let can = |enabled: windows::core::Result<bool>| enabled.unwrap_or(false);
-    Some(Offers {
-        previous: can(controls.IsPreviousEnabled()),
-        next: can(controls.IsNextEnabled()),
-        play_pause: can(controls.IsPlayPauseToggleEnabled())
-            || can(controls.IsPlayEnabled())
-            || can(controls.IsPauseEnabled()),
+    Some(Playback {
+        playing: info.PlaybackStatus().is_ok_and(|s| s == Status::Playing),
+        rate: info
+            .PlaybackRate()
+            .and_then(|rate| rate.Value())
+            .unwrap_or(1.0),
+        can_seek: can(controls.IsPlaybackPositionEnabled()),
+        offers: Offers {
+            previous: can(controls.IsPreviousEnabled()),
+            next: can(controls.IsNextEnabled()),
+            play_pause: can(controls.IsPlayPauseToggleEnabled())
+                || can(controls.IsPlayEnabled())
+                || can(controls.IsPauseEnabled()),
+        },
     })
 }
 
@@ -523,7 +626,8 @@ fn chosen() -> Option<Session> {
     chosen.or_else(|| answer!(Manager::RequestAsync())?.GetCurrentSession().ok())
 }
 
-fn read_timeline(session: &Session) -> Option<Timeline> {
+/// Where `session`'s song is. As with `read_playback`, asked only when `Told` says it's safe.
+fn read_times(session: &Session) -> Option<Times> {
     let times = session.GetTimelineProperties().ok()?;
     let seconds = |ticks: i64| ticks as f64 / TICKS;
     let start = seconds(times.StartTime().ok()?.duration);
@@ -532,21 +636,11 @@ fn read_timeline(session: &Session) -> Option<Timeline> {
     if length <= 0.0 {
         return None;
     }
-    let info = session.GetPlaybackInfo().ok()?;
-    Some(Timeline {
+    Some(Times {
         start,
         length,
         position: seconds(times.Position().ok()?.duration) - start,
         updated: times.LastUpdatedTime().map_or(0, |t| t.universal_time),
-        rate: info
-            .PlaybackRate()
-            .and_then(|rate| rate.Value())
-            .unwrap_or(1.0),
-        playing: info.PlaybackStatus().is_ok_and(|s| s == Status::Playing),
-        can_seek: info
-            .Controls()
-            .and_then(|c| c.IsPlaybackPositionEnabled())
-            .unwrap_or(false),
     })
 }
 
@@ -572,7 +666,7 @@ pub fn seek(seconds: f64) {
     });
 }
 
-fn read(session: &Session) -> Option<NowPlaying> {
+fn read(session: &Session, playing: bool) -> Option<NowPlaying> {
     let properties = answer!(session.TryGetMediaPropertiesAsync())?;
     let title = properties.Title().ok()?.to_string_lossy();
     if title.trim().is_empty() {
@@ -585,7 +679,7 @@ fn read(session: &Session) -> Option<NowPlaying> {
             .map(|a| a.to_string_lossy())
             .unwrap_or_default(),
         app: id(session),
-        playing: plays(session),
+        playing,
         art: art(&properties),
     })
 }

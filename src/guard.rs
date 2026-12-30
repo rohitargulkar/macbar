@@ -47,6 +47,9 @@ const RETRY_SLOWLY: Duration = Duration::from_secs(30);
 const QUICK_RETRIES: u32 = 12;
 /// How long a Dock that was asked to quit gets, before it's taken for hung and ended.
 const HUNG: Duration = Duration::from_secs(5);
+/// A Dock that ran this long before it crashed is started again. One that crashes sooner
+/// would only do so over and over.
+const STEADY: Duration = Duration::from_secs(20);
 
 /// Sends away the copy that waits for Alt+/ while Windows has its own look, if there is one.
 /// Returns whether there was.
@@ -209,6 +212,7 @@ pub fn run(dock: u32) {
     let Ok(process) = (unsafe { OpenProcess(access, false, dock) }) else {
         return;
     };
+    let since = Instant::now();
     let mut switch = Switch::new();
     // When Alt+/ first had the Dock asked to quit.
     let mut asked: Option<Instant> = None;
@@ -230,6 +234,7 @@ pub fn run(dock: u32) {
     }
     let switching = asked.is_some();
     let quit = ended_well(process);
+    let comes_back = !switching && crashed(process) && since.elapsed() >= STEADY;
     unsafe {
         let _ = CloseHandle(process);
     }
@@ -256,6 +261,11 @@ pub fn run(dock: u32) {
     if minimize_animation_wanted() {
         running::set_minimize_animation(true);
     }
+    // A crash isn't the end of it: the Dock comes back by itself.
+    if comes_back && let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).spawn();
+        return;
+    }
     // Alt+/ still brings the Dock back.
     wait_for_return(Switch::new());
 }
@@ -265,6 +275,13 @@ pub fn run(dock: u32) {
 fn ended_well(process: HANDLE) -> bool {
     let mut code = 1;
     unsafe { GetExitCodeProcess(process, &mut code) }.is_ok() && code == 0
+}
+
+/// Whether `process` ended by a fault of its own. Windows gives those codes from 0xC0000000 on;
+/// End task and the like give small ones, and what was ended on purpose stays away.
+fn crashed(process: HANDLE) -> bool {
+    let mut code = 0;
+    unsafe { GetExitCodeProcess(process, &mut code) }.is_ok() && code >= 0xC000_0000
 }
 
 /// Whether the user has Windows' minimize animation on. Macbar only ever turns it off without
@@ -295,7 +312,11 @@ mod tests {
     #[test]
     fn only_quitting_counts_as_quitting() {
         // Exit codes of a quit, of End task, and of an access violation.
-        for (code, quit) in [("0", true), ("1", false), ("-1073741819", false)] {
+        for (code, quit, crash) in [
+            ("0", true, false),
+            ("1", false, false),
+            ("-1073741819", false, true),
+        ] {
             let mut child = Command::new("cmd")
                 .args(["/c", "exit", code])
                 // CREATE_NO_WINDOW: a test has no console to share, so each would flash up its own.
@@ -303,11 +324,9 @@ mod tests {
                 .spawn()
                 .unwrap();
             let _ = child.wait();
-            assert_eq!(
-                ended_well(HANDLE(child.as_raw_handle())),
-                quit,
-                "exit code {code}"
-            );
+            let process = HANDLE(child.as_raw_handle());
+            assert_eq!(ended_well(process), quit, "exit code {code}");
+            assert_eq!(crashed(process), crash, "exit code {code}");
         }
     }
 }
