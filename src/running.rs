@@ -62,6 +62,9 @@ thread_local! {
     /// does: whose, which, and how long.
     static STIRRED: Cell<bool> = const { Cell::new(false) };
     static ON_STIR: Cell<Option<(HWND, usize, u32)>> = const { Cell::new(None) };
+    /// What to start when a window has its title under the menu bar, and which one last did.
+    static ON_COVERED: Cell<Option<(HWND, usize, u32)>> = const { Cell::new(None) };
+    static COVERED: Cell<isize> = const { Cell::new(0) };
     /// The message posted, with the window in wParam, when a window starts to minimize.
     static MINIMIZE_NOTIFY: Cell<Option<u32>> = const { Cell::new(None) };
     /// Where each top-level window last was on screen while not minimized, for the genie
@@ -76,6 +79,17 @@ thread_local! {
 /// once until `take_stirred`: started over each time, it'd be put off for as long as they move.
 pub fn on_stir(timer: Option<(HWND, usize, u32)>) {
     ON_STIR.set(timer);
+}
+
+/// Starts this timer (a window's, its number, and how long) whenever a window has its title
+/// under the menu bar; again with every move of it, so that it runs out once it's still.
+pub fn on_covered(timer: (HWND, usize, u32)) {
+    ON_COVERED.set(Some(timer));
+}
+
+/// The window that timer was last started for.
+pub fn last_covered() -> HWND {
+    HWND(COVERED.get() as _)
 }
 
 /// A window came, went or moved.
@@ -213,6 +227,16 @@ unsafe extern "system" fn on_window_event(
             }
         }
         _ => {}
+    }
+    // One that comes, or that the user moves, may have its title under the menu bar.
+    if !matches!(event, EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE)
+        && (window == front || event != EVENT_OBJECT_LOCATIONCHANGE)
+        && let Some((hwnd, timer, ms)) = ON_COVERED.get()
+        && is_root(window)
+        && crate::shell::is_covered(window)
+    {
+        COVERED.set(window.0 as isize);
+        crate::win::start_timer(hwnd, timer, ms);
     }
     if event == EVENT_OBJECT_LOCATIONCHANGE {
         // Windows move all the time; only the front one moving, resizing, being maximized or

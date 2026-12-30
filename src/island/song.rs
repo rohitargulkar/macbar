@@ -38,6 +38,8 @@ use crate::text;
 /// The island's timer, and how often it moves the bars: eleven times a second, which is six
 /// ticks of Windows' clock apart.
 pub const BEAT_TIMER: usize = 7;
+/// Looks for a click elsewhere while a click keeps the song open.
+pub const KEPT_TIMER: usize = 8;
 const BEAT_MS: u32 = 93;
 /// How often the time gone moves on while the bars stand still.
 const SECOND_MS: u32 = 1000;

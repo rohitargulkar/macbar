@@ -26,7 +26,7 @@ use crate::surface::Surface;
 use crate::text;
 
 pub mod song;
-pub use song::{BEAT_TIMER, has_sign, hears, listen};
+pub use song::{BEAT_TIMER, KEPT_TIMER, has_sign, hears, listen};
 
 /// How tall the pill is at rest, and how far it hangs from the top of the screen.
 const TALL: f32 = 24.0;
@@ -175,7 +175,7 @@ pub enum Action {
     /// Pauses the timer, or carries it on.
     PauseTimer,
     CancelTimer,
-    /// The panel with what's playing.
+    /// Keeps what's playing open once the pointer has left, or puts it away again.
     Player,
     Media(Command),
     /// So many seconds on in the song, or back.
@@ -386,6 +386,8 @@ pub struct Island {
     /// The pointer is on the island, and what it's over, which is what has grown.
     inside: bool,
     over: Option<Kind>,
+    /// A click keeps what's playing open, wherever the pointer goes.
+    kept: bool,
     /// A click was carried out: it stays small until the pointer has left.
     quiet: bool,
     /// The button under the pointer, and the one that's pressed.
@@ -430,6 +432,7 @@ impl Island {
             inside: false,
             over: None,
             quiet: false,
+            kept: false,
             hovered: None,
             pressed: None,
             picture: None,
@@ -450,6 +453,10 @@ impl Island {
         // Out of the way of a film it has kept nothing, but is to come back after it.
         let waits = self.place.room.is_none() && self.on;
         (waits || !self.news.is_empty()).then(|| (self.place, has(Kind::Song), has(Kind::Timer)))
+    }
+
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
     }
 
     /// Nothing moves, so it needs no frames.
@@ -581,6 +588,10 @@ impl Island {
         // What was under the pointer is gone: it's over what takes its place.
         if self.over.is_some() && !self.news.iter().any(|c| Some(c.kind()) == self.over) {
             self.over = self.news.first().map(Content::kind);
+            // Nobody asked for that one to stay open.
+            if std::mem::take(&mut self.kept) && !self.inside {
+                self.over = None;
+            }
         }
         let room = self.room(&self.place);
         let half = self.half(&self.place);
@@ -708,6 +719,7 @@ impl Island {
         (self.main, self.beside, self.leaving) = (None, None, None);
         (self.inside, self.quiet, self.over) = (false, false, None);
         (self.hovered, self.pressed) = (None, None);
+        self.kept = false;
         self.song_gone();
     }
 
@@ -759,9 +771,45 @@ impl Island {
         }
         self.notices.let_go();
         self.song_seen();
-        (self.inside, self.quiet, self.over) = (false, false, None);
-        (self.hovered, self.pressed) = (None, None);
+        (self.inside, self.quiet) = (false, false);
+        if !self.kept {
+            self.over = None;
+        }
+        let lit = self.hovered.take().is_some() || self.pressed.take().is_some();
         if self.visible {
+            self.arrange();
+            // Kept open it doesn't move, but the button the pointer was on goes out.
+            if lit && !self.moving {
+                self.draw();
+            }
+        }
+    }
+
+    /// A click on what's playing: it stays open once the pointer has left, or shrinks if it
+    /// was kept open already. Returns whether it's kept open now.
+    pub fn keep_open(&mut self) -> bool {
+        if self.kept {
+            self.shrink(false);
+            // The pointer is still on it.
+            self.inside = true;
+        } else {
+            self.kept = true;
+            self.quiet = false;
+            self.over = Some(Kind::Song);
+            self.arrange();
+        }
+        self.kept
+    }
+
+    /// Whether a click keeps it open.
+    pub fn kept(&self) -> bool {
+        self.kept
+    }
+
+    /// A click somewhere else: it shrinks, unless the pointer is back on it.
+    pub fn let_close(&mut self) {
+        if std::mem::take(&mut self.kept) && !self.inside {
+            self.over = None;
             self.arrange();
         }
     }
@@ -791,6 +839,7 @@ impl Island {
     /// to open that keeps the island from moving meanwhile.
     pub fn shrink(&mut self, at_once: bool) {
         self.quiet = true;
+        self.kept = false;
         self.over = None;
         self.hovered = None;
         // What opens may take the pointer: its leaving is asked for afresh when it's back.
@@ -841,8 +890,6 @@ impl Island {
                 _ => None,
             },
             Kind::Timer => Some(Action::TimerMenu),
-            // The click that comes as it starts to grow is what makes it grow.
-            Kind::Song if grown && self.tall.at < (TALL + self.high) / 2.0 => None,
             Kind::Song => Some(Action::Player),
         }
     }
@@ -1824,9 +1871,47 @@ mod tests {
         let (x, y) = at(&island, 0.0, 12.0);
         // As a tap on a touch screen comes: all at once.
         island.point_at(x, y);
-        assert_eq!(click(&mut island, 0.0, 12.0), None);
+        assert_eq!(click(&mut island, 0.0, 12.0), Some(Action::Player));
+        assert!(island.keep_open());
         settle(&mut island);
         assert_eq!(island.tall.at, GROWN.1);
+    }
+
+    #[test]
+    fn a_click_keeps_the_song_open_and_the_next_one_puts_it_away() {
+        let mut island = island(1.0);
+        island.set_song(Some(song(true)));
+        tell(&mut island, None, None, open());
+        settle(&mut island);
+        point(&mut island, 0.0, 12.0);
+        // The same picture as under the pointer: nothing else opens.
+        let before = island.picture.as_ref().unwrap().0.data().to_vec();
+        assert!(island.keep_open() && island.kept());
+        settle(&mut island);
+        assert_eq!(island.picture.as_ref().unwrap().0.data(), before);
+        island.leave();
+        settle(&mut island);
+        assert_eq!(island.tall.at, GROWN.1, "it stays without the pointer");
+        // A click elsewhere.
+        island.let_close();
+        settle(&mut island);
+        assert_eq!((island.tall.at, island.kept()), (TALL, false));
+        // And one on it: small until the pointer has left.
+        point(&mut island, 0.0, 12.0);
+        assert!(island.keep_open());
+        assert!(!island.keep_open());
+        settle(&mut island);
+        assert_eq!(island.tall.at, TALL);
+        // Kept open, it goes when the song does, and what comes after it is small.
+        island.leave();
+        point(&mut island, 0.0, 12.0);
+        assert!(island.keep_open());
+        island.leave();
+        island.set_song(None);
+        tell(&mut island, None, minute(), open());
+        settle(&mut island);
+        assert_eq!((island.tall.at, island.kept()), (TALL, false));
+        assert_eq!(shown(&island).0, Some(Kind::Timer));
     }
 
     #[test]

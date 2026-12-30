@@ -448,6 +448,76 @@ fn refit_others(old: &RECT, new: &RECT) {
     }
 }
 
+/// Where a window seen at `seen` goes when the menu bar, which ends where the work area `work`
+/// starts, covers its top: right under the bar. One that would then hang below the screen gets
+/// shorter instead, if it `gives`. None if it can stay.
+fn uncovered(seen: &RECT, work: &RECT, gives: bool) -> Option<RECT> {
+    if seen.top >= work.top || seen.bottom <= work.top {
+        return None;
+    }
+    let mut to = *seen;
+    to.top = work.top;
+    to.bottom += work.top - seen.top;
+    if gives && to.bottom > work.bottom {
+        to.bottom = work.bottom.max(seen.bottom);
+    }
+    Some(to)
+}
+
+/// Whether the menu bar covers the top of `hwnd`, with its title and close button, and where
+/// it goes from there. Full-screen windows cover the bar and not the other way round, and one
+/// without a title bar or a taskbar button is nobody's to move.
+fn covered(hwnd: HWND) -> Option<(RECT, RECT, RECT)> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE, GetWindowLongW, WS_CAPTION, WS_THICKFRAME,
+    };
+    let mut place = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut place) }.ok()?;
+    let screen = screen_of(hwnd);
+    // First what most windows are told apart by, as this is asked with every move of one.
+    if place.top >= screen.work.top || screen.work.top <= screen.monitor.top {
+        return None;
+    }
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    let titled = style & WS_CAPTION.0 == WS_CAPTION.0;
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool()
+        || crate::running::is_minimized(hwnd)
+        || !(titled || crate::running::is_taskbar_window(hwnd))
+    {
+        return None;
+    }
+    let seen = seen_place(hwnd).unwrap_or(place);
+    let to = if unsafe { IsZoomed(hwnd) }.as_bool() {
+        // A full-screen video may call itself maximized too, but has no title then.
+        (titled && seen.top < screen.work.top).then_some(screen.work)?
+    } else {
+        if crate::running::is_fullscreen(hwnd) {
+            return None;
+        }
+        uncovered(&seen, &screen.work, style & WS_THICKFRAME.0 != 0)?
+    };
+    Some((place, seen, to))
+}
+
+/// Whether the menu bar covers the top of `hwnd`.
+pub fn is_covered(hwnd: HWND) -> bool {
+    covered(hwnd).is_some()
+}
+
+/// Moves `hwnd` out from under the menu bar, as macOS never lets a title bar go there. Returns
+/// where it was if it had to.
+pub fn uncover(hwnd: HWND) -> Option<RECT> {
+    let (place, seen, to) = covered(hwnd)?;
+    // The window reaches past what's seen of it by an unseen border.
+    let left = to.left - (seen.left - place.left);
+    let top = to.top - (seen.top - place.top);
+    let right = to.right + (place.right - seen.right);
+    let bottom = to.bottom + (place.bottom - seen.bottom);
+    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+    unsafe { SetWindowPos(hwnd, None, left, top, right - left, bottom - top, flags) }.ok()?;
+    Some(place)
+}
+
 /// Where `hwnd` is seen, without the unseen border it's resized by.
 fn seen_place(hwnd: HWND) -> Option<RECT> {
     let mut seen = RECT::default();
@@ -1033,5 +1103,62 @@ mod login_tests {
         assert!(approved.switched_off());
         write_login_entry(HKEY_CURRENT_USER, &run.0, false);
         assert_eq!(run.command(), None);
+    }
+}
+
+#[cfg(test)]
+mod covered_tests {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn a_title_under_the_menu_bar_comes_out_from_under_it() {
+        // Rohit's screen: 1920 by 1200 with a bar of 35.
+        let work = rect(0, 35, 1920, 1200);
+        let moved = |seen, gives| uncovered(&seen, &work, gives);
+        assert_eq!(
+            moved(rect(100, 0, 900, 600), true),
+            Some(rect(100, 35, 900, 635))
+        );
+        // As tall as the screen: it keeps its foot where it is, or hangs over if it can't.
+        assert_eq!(
+            moved(rect(0, 0, 960, 1200), true),
+            Some(rect(0, 35, 960, 1200))
+        );
+        assert_eq!(
+            moved(rect(0, 0, 960, 1200), false),
+            Some(rect(0, 35, 960, 1235))
+        );
+        // Already past the foot of the screen, it isn't cut short.
+        assert_eq!(
+            moved(rect(0, 20, 960, 1400), true),
+            Some(rect(0, 35, 960, 1400))
+        );
+        // Right under the bar, lower, or altogether above it, on another screen.
+        for seen in [
+            rect(0, 35, 960, 700),
+            rect(0, 300, 960, 700),
+            rect(0, -900, 960, 0),
+        ] {
+            assert_eq!(moved(seen, true), None);
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_not_shown_is_left_where_it_is() {
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, WS_EX_TOOLWINDOW};
+        let hwnd =
+            crate::win::popup_at(WS_EX_TOOLWINDOW, w!("STATIC"), w!(""), 0, 0, 300, 200).unwrap();
+        assert!(!is_covered(hwnd));
+        assert_eq!(uncover(hwnd), None);
+        let _ = unsafe { DestroyWindow(hwnd) };
     }
 }

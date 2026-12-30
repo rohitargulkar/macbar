@@ -4024,6 +4024,7 @@ fn main() -> windows::core::Result<()> {
         shell::register_appbar(hwnd, WM_APPBAR);
         running::watch(hwnd, WM_WINDOWS_CHANGED, WM_FOCUS_CHANGED);
         running::watch_minimizes(WM_WINDOW_MINIMIZED);
+        running::on_covered((hwnd, COVERED_TIMER, COVERED_MS));
         corners::create(hwnd, WM_HOT_CORNER);
         // The shell tells hook windows when an app flashes its taskbar button.
         SHELL_HOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
@@ -6199,6 +6200,10 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == COVERED_TIMER => {
+            uncover_window(hwnd);
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == FOCUS_TIMER => {
             // Which app is in front, and whether it fills the screen, mustn't go unlooked at.
             if dock_busy() {
@@ -6684,6 +6689,8 @@ unsafe extern "system" fn island_proc(
                 // It may have been let go off the island.
                 track_leave(hwnd);
             }
+            // Kept open, it isn't to take this click for one elsewhere.
+            let _ = pressed_lately();
             if let Some(action) = action {
                 island_action(action);
             }
@@ -6702,6 +6709,23 @@ unsafe extern "system" fn island_proc(
             });
             LRESULT(0)
         }
+        // Kept open by a click, it closes at one anywhere else, as a menu does.
+        WM_TIMER if wparam.0 == island::KEPT_TIMER => {
+            let elsewhere =
+                pressed_lately() && unsafe { WindowFromPoint(crate::win::cursor()) } != hwnd;
+            let kept = with_dock(|d| {
+                if elsewhere {
+                    d.island.let_close();
+                    d.island_sync();
+                    d.start_animating();
+                }
+                d.island.kept()
+            });
+            if kept == Some(false) {
+                win::stop_timer(hwnd, island::KEPT_TIMER);
+            }
+            LRESULT(0)
+        }
         // The screen went off or on, or the PC was locked, or the like.
         _ if island::hears(message, wparam, lparam) => {
             with_dock(|d| {
@@ -6712,6 +6736,47 @@ unsafe extern "system" fn island_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
     }
+}
+
+/// A window has had its title under the menu bar for this long, and is moved out from there.
+const COVERED_TIMER: usize = 76;
+const COVERED_MS: u32 = 120;
+/// A window that goes back to where it was within this long is left there.
+const COVERED_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Moves the window whose title the menu bar covers out from under it, once the user has let go
+/// of it. `hwnd` is the Dock's window, whose timer calls this until it's done.
+fn uncover_window(hwnd: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    thread_local! {
+        /// The window last moved, where it was, and when.
+        static MOVED: Cell<Option<(isize, RECT, Instant)>> = const { Cell::new(None) };
+    }
+    if unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0 {
+        return;
+    }
+    crate::win::stop_timer(hwnd, COVERED_TIMER);
+    let window = running::last_covered();
+    let mut place = RECT::default();
+    let _ = unsafe { GetWindowRect(window, &mut place) };
+    let insists = MOVED.get().is_some_and(|(last, was, at)| {
+        last == window.0 as isize && was == place && at.elapsed() < COVERED_AGAIN
+    });
+    if !insists && let Some(was) = shell::uncover(window) {
+        MOVED.set(Some((window.0 as isize, was, Instant::now())));
+    }
+}
+
+/// How often a click elsewhere is looked for while the island is kept open.
+const KEPT_MS: u32 = 100;
+
+/// Whether a mouse button is down, or was since this was last asked.
+fn pressed_lately() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    // Both are asked, as asking is what forgets.
+    let pressed =
+        [VK_LBUTTON, VK_RBUTTON].map(|key| unsafe { GetAsyncKeyState(key.0.into()) } != 0);
+    pressed.contains(&true)
 }
 
 /// Carries out a click on the island.
@@ -6729,7 +6794,14 @@ fn island_action(action: island::Action) {
                 d.island_sync();
                 d.island.shrink(true);
             }
-            Action::TimerMenu | Action::Player => d.island.shrink(true),
+            Action::TimerMenu => d.island.shrink(true),
+            Action::Player => {
+                if d.island.keep_open() {
+                    // Asked once now, so that this click isn't taken for the next one.
+                    let _ = pressed_lately();
+                    win::start_timer(d.island.hwnd(), island::KEPT_TIMER, KEPT_MS);
+                }
+            }
             _ => {}
         }
         d.start_animating();
@@ -6756,7 +6828,7 @@ fn island_action(action: island::Action) {
         Action::TimerMenu => timer_menu(bar),
         Action::PauseTimer => set_timer(bar, TIMER.get().toggle(Instant::now())),
         Action::CancelTimer => set_timer(bar, timer::Timer::Idle),
-        Action::Player => now_playing_panel(bar),
+        Action::Player => {}
         Action::Seek(seconds) => {
             media::seek(seconds);
             with_dock(|d| d.island.sought());
