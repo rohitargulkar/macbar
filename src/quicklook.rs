@@ -1273,12 +1273,6 @@ fn draw_close(canvas: &mut Pixmap, s: f32, hovered: bool, pressed: bool) {
     }
 }
 
-thread_local! {
-    /// The window, and whether Windows' acrylic is behind it and for dark, as last set.
-    static BACKDROP: std::cell::Cell<Option<(HWND, bool, bool)>> =
-        const { std::cell::Cell::new(None) };
-}
-
 fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let dc = unsafe { BeginPaint(hwnd, &mut ps) };
@@ -1301,10 +1295,7 @@ fn paint(hwnd: HWND) {
         // With glass, Windows' acrylic shows through the title bar and around a picture or a
         // file's details, as macOS's Quick Look is see-through; pages and text stay solid.
         let glass = crate::glass::on();
-        if BACKDROP.get() != Some((hwnd, glass, crate::theme::dark())) {
-            BACKDROP.set(Some((hwnd, glass, crate::theme::dark())));
-            crate::glass::backdrop(hwnd, glass);
-        }
+        crate::glass::keep_backdrop(hwnd);
         let see_through = glass
             && with(|l| matches!(l.shown, Shown::Picture(..) | Shown::Info(..))).unwrap_or(false);
         canvas.fill(Color::from_rgba8(r, g, b, if glass { 150 } else { 255 }));

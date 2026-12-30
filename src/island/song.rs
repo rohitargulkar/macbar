@@ -914,7 +914,7 @@ impl Island {
             return;
         };
         let wide = canvas.width() as usize;
-        let black = tiny_skia::ColorU8::from_rgba(0, 0, 0, 255).premultiply();
+        let black = super::black().premultiply().to_color_u8();
         let rows = canvas.pixels_mut().chunks_exact_mut(wide);
         for row in rows.take(area.bottom as usize).skip(area.top as usize) {
             row[area.left as usize..area.right as usize].fill(black);

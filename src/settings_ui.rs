@@ -50,11 +50,12 @@ use crate::field::{Change, Field, Place};
 use crate::render::Canvas;
 use crate::render::rounded_rect;
 use crate::settings::{
-    Accent, Appearance, Chord, DELAY_RANGE, DockOn, Extra, Feature, GENIE_RANGE, HIGHLIGHTS,
-    LiquidGlass, MAGNIFY_RANGE, RECENT_COUNTS, SIZE_RANGE, SLIDE_RANGE, Settings, Shown,
-    SidebarSize, highlight_label, recent_label,
+    Accent, Appearance, Chord, DELAY_RANGE, DockOn, DockSide, Extra, Feature, GENIE_RANGE,
+    HIGHLIGHTS, LiquidGlass, MAGNIFY_RANGE, RECENT_COUNTS, SIZE_RANGE, SLIDE_RANGE, Settings,
+    Shown, SidebarSize, highlight_label, recent_label,
 };
 use crate::settings_scenes::{self, Scene};
+use crate::signs;
 use crate::text;
 use crate::traffic::{self, Light};
 
@@ -109,6 +110,8 @@ enum Control {
     /// A choice shown as small pictures of the screen: the Dock's side, how a window goes
     /// into it, when hovering shows previews, when the Dock and menu bar keep out of the way.
     Scene(Scene),
+    /// Which edge of the screen the Dock stands on, chosen from segments.
+    DockSide,
     /// Which screen the Dock stays on when it stays on one, chosen from segments.
     DockScreen,
     /// How long the pointer waits at the edge before a hidden Dock comes.
@@ -203,19 +206,10 @@ impl Control {
                 | Control::SidebarSize
                 | Control::BarExtra(_)
                 | Control::WinKey
+                | Control::DockSide
                 | Control::DockScreen
                 | Control::SeasonOver
         )
-    }
-
-    /// Size and magnification stand side by side, each over its own track, as in System
-    /// Settings: 0 is the left half of the row and 1 the right.
-    fn half(self) -> Option<usize> {
-        match self {
-            Control::Size => Some(0),
-            Control::Magnify => Some(1),
-            _ => None,
-        }
     }
 
     /// Choices laid out as pictures, each picked with one click.
@@ -304,11 +298,7 @@ enum Sign {
     Start,
     Downloads,
     RecycleBin,
-    Recent,
     Group,
-    Indicator,
-    Badge,
-    CustomIcon,
     Shortcut,
     Clipboard,
     Numbers,
@@ -460,32 +450,19 @@ const fn footer(buttons: &'static [Control]) -> Card {
     }
 }
 
-/// The white sign on a page's sidebar tile.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Glyph {
-    Dock,
-    Windows,
-    MenuBar,
-    Search,
-    Keyboard,
-    Corners,
-    Gear,
-    Appearance,
-}
-
 struct Page {
     name: &'static str,
-    glyph: Glyph,
-    /// The tile's colour at its top and bottom.
-    tile: ((u8, u8, u8), (u8, u8, u8)),
+    /// The white sign on its tile in the sidebar, and the tile's colour.
+    sign: signs::Sign,
+    tile: (u8, u8, u8),
     cards: &'static [Card],
 }
 
 const PAGES: [Page; 9] = [
     Page {
         name: "General",
-        glyph: Glyph::Gear,
-        tile: ((161, 161, 166), (110, 110, 115)),
+        sign: signs::Sign::Sliders,
+        tile: (126, 137, 150),
         cards: &[
             card(
                 "Macbar",
@@ -516,8 +493,8 @@ const PAGES: [Page; 9] = [
     },
     Page {
         name: "Appearance",
-        glyph: Glyph::Appearance,
-        tile: ((88, 88, 92), (28, 28, 30)),
+        sign: signs::Sign::Dark,
+        tile: (51, 53, 67),
         cards: &[
             untitled(&[
                 Row::new(Control::Appearance, "Appearance"),
@@ -562,8 +539,8 @@ const PAGES: [Page; 9] = [
     },
     Page {
         name: "Desktop & Dock",
-        glyph: Glyph::Dock,
-        tile: ((74, 163, 255), (10, 108, 240)),
+        sign: signs::Sign::Screen,
+        tile: (8, 114, 236),
         cards: &[
             untitled(&[Row::new(Control::DockPreview, "Dock preview")]),
             card(
@@ -571,13 +548,22 @@ const PAGES: [Page; 9] = [
                 &[
                     Row::new(Control::Size, "Size").keys("bigger smaller large small"),
                     Row::new(Control::Magnify, "Magnification").keys("zoom bigger enlarge"),
+                    Row::new(Control::DockSide, "Position")
+                        .keys("dock left right bottom side edge screen"),
                 ],
             ),
             card(
-                "Position & Minimizing",
+                "Icons",
                 &[
-                Row::new(Control::Scene(Scene::DockSide), "Dock position on screen")
-                    .keys("left right bottom side edge"),
+                    switch(Feature::ShowIndicators, "Show indicators for open applications"),
+                    switch(Feature::Badges, "Show badges on icons"),
+                    switch(Feature::RecentApps, "Show recent apps in the Dock"),
+                    switch(Feature::CustomIcons, "Show custom icons"),
+                ],
+            ),
+            card(
+                "Minimizing",
+                &[
                 Row::new(Control::Scene(Scene::Minimize), "Minimized window animation")
                     .keys("genie scale effect"),
                 Row::new(Control::GenieSpeed, "Genie duration").sub(),
@@ -603,15 +589,6 @@ const PAGES: [Page; 9] = [
                 ],
             ),
             card(
-                "Icons",
-                &[
-                    switch(Feature::ShowIndicators, "Show indicators for open applications")
-                        .icon(Sign::Indicator),
-                    switch(Feature::Badges, "Show badges on icons").icon(Sign::Badge),
-                    switch(Feature::CustomIcons, "Show custom icons").icon(Sign::CustomIcon),
-                ],
-            ),
-            card(
                 "In the Dock",
                 &[
                     switch(Feature::AllApps, "Show the Apps button").icon(Sign::Applications),
@@ -622,8 +599,6 @@ const PAGES: [Page; 9] = [
                     switch(Feature::ShowRecycleBin, "Show the Recycle Bin")
                         .keys("trash")
                         .icon(Sign::RecycleBin),
-                    switch(Feature::RecentApps, "Show recent apps in the Dock")
-                        .icon(Sign::Recent),
                     switch(Feature::AppGroups, "Group apps").icon(Sign::Group),
                 ],
             ),
@@ -632,8 +607,8 @@ const PAGES: [Page; 9] = [
     },
     Page {
         name: "Windows & Animations",
-        glyph: Glyph::Windows,
-        tile: ((181, 123, 255), (125, 63, 240)),
+        sign: signs::Sign::Mirror,
+        tile: (64, 109, 206),
         cards: &[
             card(
                 "Windows",
@@ -659,8 +634,8 @@ const PAGES: [Page; 9] = [
     },
     Page {
         name: "Menu Bar",
-        glyph: Glyph::MenuBar,
-        tile: ((255, 159, 69), (240, 100, 10)),
+        sign: signs::Sign::Task,
+        tile: (121, 133, 150),
         cards: &[
             untitled(&[
                 switch(Feature::ShowMenuBar, "Show the menu bar"),
@@ -740,8 +715,8 @@ const PAGES: [Page; 9] = [
     },
     Page {
         name: "Spotlight",
-        glyph: Glyph::Search,
-        tile: ((79, 208, 138), (23, 148, 79)),
+        sign: signs::Sign::Search,
+        tile: (86, 97, 205),
         cards: &[
             intro(
                 Sign::Spotlight,
@@ -772,8 +747,8 @@ const PAGES: [Page; 9] = [
     },
     Page {
         name: "Shortcuts & Switcher",
-        glyph: Glyph::Keyboard,
-        tile: ((125, 122, 255), (75, 71, 214)),
+        sign: signs::Sign::Keyboard,
+        tile: (120, 130, 146),
         cards: &[
             card(
                 "Launch",
@@ -827,8 +802,8 @@ const PAGES: [Page; 9] = [
     },
     Page {
         name: "Hot Corners",
-        glyph: Glyph::Corners,
-        tile: ((255, 107, 138), (224, 36, 79)),
+        sign: signs::Sign::Screenshot,
+        tile: (22, 136, 240),
         cards: &[described(
             "Corner Actions",
             "Move the pointer into a corner of the screen to do what you choose here.",
@@ -839,8 +814,8 @@ const PAGES: [Page; 9] = [
     // Not in the sidebar: the Clock Options button on Menu Bar leads here.
     Page {
         name: "Clock",
-        glyph: Glyph::MenuBar,
-        tile: ((255, 159, 69), (240, 100, 10)),
+        sign: signs::Sign::Clock,
+        tile: (241, 82, 81),
         cards: &[
             untitled(&[Row::new(Control::ClockPreview, "Preview")]),
             untitled(&[
@@ -859,39 +834,28 @@ const PAGES: [Page; 9] = [
     },
 ];
 
-/// How many of the pages the sidebar lists: the first ones.
-const LISTED: usize = 8;
 const MENU_BAR: usize = 4;
 const SHORTCUTS: usize = 6;
 const CORNERS: usize = 7;
 const CLOCK: usize = 8;
 
-/// The page the sidebar lights while `page` is shown.
-fn listed(page: usize) -> usize {
-    if page == CLOCK { MENU_BAR } else { page }
-}
-
-/// The pages that start a group in the sidebar, set apart by a gap, as System Settings' are.
-const GROUPS: [usize; 2] = [2, 6];
-
 /// The window's size at 100% scaling.
-const WIDTH: f32 = 860.0;
+const WIDTH: f32 = 824.0;
 /// The smallest the window can be made, at 100% scaling.
-const MIN_SIZE: (f32, f32) = (680.0, 480.0);
+const MIN_SIZE: (f32, f32) = (704.0, 480.0);
 /// The widest the cards grow in a wide window; past it they stay centred.
 const MAX_COLUMN: f32 = 760.0;
-const HEIGHT: f32 = 640.0;
+const HEIGHT: f32 = 560.0;
 /// The sidebar's width.
-const SIDEBAR: f32 = 200.0;
+const SIDEBAR: f32 = 220.0;
 /// The strip along the top that holds the traffic lights and the page's title, and drags
 /// the window.
-const HEADER: f32 = 52.0;
+const HEADER: f32 = 55.0;
 /// Where the traffic lights' top left is.
-const LIGHTS: (f32, f32) = (18.0, 18.0);
+const LIGHTS: (f32, f32) = (20.0, 21.0);
 /// The sidebar's pages: their height and the space beside them.
-const NAV_ROW: f32 = 32.0;
-const NAV_PAD: f32 = 10.0;
-const GROUP_GAP: f32 = 12.0;
+const NAV_ROW: f32 = 34.0;
+const NAV_PAD: f32 = 12.0;
 /// The search field's height, under the traffic lights.
 const SEARCH: f32 = 28.0;
 /// Where the list of pages starts, under the search field, and the room kept below it.
@@ -908,11 +872,14 @@ const CARET_TIMER: usize = 1;
 const CLOCK_TIMER: usize = 2;
 /// The page's margin left and right of its cards.
 const GUTTER: f32 = 24.0;
-/// How far a row's name stands in from its card's edge, and a sub row's.
-const INDENT: f32 = 12.0;
-const SUB_INDENT: f32 = 32.0;
+/// How far a row's name stands in from its card's edge, a sub row's, and a card's name.
+const INDENT: f32 = 14.0;
+const SUB_INDENT: f32 = 34.0;
+const TITLE_IN: f32 = 4.0;
+/// A card's corners.
+const CARD_RADIUS: f32 = 14.0;
 /// A row's height without a caption; its name and control sit halfway down.
-const ROW: f32 = 36.0;
+const ROW: f32 = 45.0;
 /// From one line of a caption to the next, and the caption's text size.
 const CAPTION_LINE: f32 = 15.0;
 
@@ -926,9 +893,9 @@ fn block_shift(lines: usize, scale: f32) -> f32 {
     (17.0 + CAPTION_LINE * (lines - 1) as f32) / 2.0 * scale
 }
 const CAPTION_SIZE: f32 = crate::design::NOTE_TEXT;
-/// The back and forward arrows' capsule: its top and size.
-const ARROWS_TOP: f32 = 9.0;
-const ARROWS: (f32, f32) = (64.0, 30.0);
+/// The back and forward arrows' capsule, at the end of the title's line: its top and size.
+const ARROWS_TOP: f32 = 13.5;
+const ARROWS: (f32, f32) = (60.0, 28.0);
 /// The controls' sizes.
 const SWITCH: (f32, f32) = crate::design::SWITCH;
 /// In a list of items: the checkbox's side, the icon's, and where the icon and the name
@@ -941,28 +908,19 @@ const SIGN_INDENT: f32 = INDENT + CHECK + 10.0;
 const ITEM_INDENT: f32 = SIGN_INDENT + SIGN + 8.0;
 /// A row with an icon and a switch: the icon stands at the card's edge, then the name.
 const ICON_INDENT: f32 = INDENT + SIGN + 8.0;
-const SLIDER: (f32, f32) = (256.0, 28.0);
-/// The room the slider leaves for its value at its right.
-const SLIDER_VALUE: f32 = 52.0;
-/// The row of two sliders side by side: the space between them, its height, and where in it
-/// the tracks and the marks under them are.
-const PAIR_GAP: f32 = 24.0;
-const PAIR_ROW: f32 = 68.0;
-const PAIR_TRACK: f32 = 34.0;
-const PAIR_MARKS: f32 = 54.0;
+/// A slider's track with the room for its value at its right, which the value ends.
+const SLIDER: (f32, f32) = (253.0, 28.0);
+const SLIDER_VALUE: f32 = 53.0;
 /// How far along Magnification's track the smallest size is; Off is at its start.
 const MAGNIFY_FROM: f32 = 0.2;
-/// A slider's knob, shaped as macOS's, and its track's thickness.
-const KNOB: (f32, f32) = (20.0, 14.0);
-const TRACK: f32 = 6.0;
 /// The most room a pop-up takes: its value and chevrons stand at the right of it.
-const CHOICE: (f32, f32) = (170.0, 22.0);
+const CHOICE: (f32, f32) = (170.0, 26.0);
 /// What a pop-up takes besides its value: the chevrons' disc and the space around the two.
 const CHOICE_EXTRA: f32 = 30.0;
-const BUTTON: (f32, f32) = (160.0, 22.0);
-const OPTIONS_BUTTON: (f32, f32) = (130.0, 22.0);
+const BUTTON: (f32, f32) = (160.0, 28.0);
+const OPTIONS_BUTTON: (f32, f32) = (130.0, 28.0);
 /// The buttons under a page's cards, and the space between them.
-const FOOT_BUTTON: (f32, f32) = (110.0, 22.0);
+const FOOT_BUTTON: (f32, f32) = (110.0, 28.0);
 const FOOT_GAP: f32 = 10.0;
 
 /// The width of the small picture left of a switch that shows what it does, in points, and
@@ -1070,11 +1028,6 @@ fn picker(control: Control) -> (f32, f32, f32) {
             2.0 * DOT + 4.0 + PICK_NAME,
         ),
         Control::Corners => (12.0, settings_scenes::CORNERS.0, settings_scenes::CORNERS.1),
-        Control::DockPreview => (
-            12.0,
-            settings_scenes::DOCK_PREVIEW.0,
-            settings_scenes::DOCK_PREVIEW.1,
-        ),
         Control::BarBackground => (
             12.0,
             settings_scenes::CELL * 2.0,
@@ -1125,6 +1078,7 @@ fn segments(control: Control) -> Vec<&'static str> {
             .into_iter()
             .map(crate::settings::WinTap::label)
             .collect(),
+        Control::DockSide => DockSide::ALL.into_iter().map(DockSide::label).collect(),
         Control::DockScreen => DockOn::fixed_choices(crate::shell::screens().len())
             .iter()
             .map(|screen| screen.label())
@@ -1145,8 +1099,8 @@ fn segments(control: Control) -> Vec<&'static str> {
 }
 
 /// The room a segment needs for its name, in points, and the segmented control's height.
-const SEGMENT_PAD: f32 = 12.0;
-const SEGMENT_HEIGHT: f32 = 22.0;
+const SEGMENT_PAD: f32 = 14.0;
+const SEGMENT_HEIGHT: f32 = 28.0;
 const SEGMENT_MIN: f32 = 52.0;
 
 /// Which of a picker's choices is at `(x, y)`, `target` being where the picker is.
@@ -1461,17 +1415,41 @@ fn grabs(target: &Rect, x: f32, y: f32, s: f32) -> bool {
 
 /// The page's background.
 fn content() -> (u8, u8, u8) {
-    crate::theme::window(crate::theme::pick((30, 30, 32), (242, 242, 247)))
+    crate::theme::window(crate::theme::pick((34, 35, 41), (246, 247, 251)))
 }
 
-/// The sidebar's background.
-fn sidebar_bg() -> (u8, u8, u8) {
-    crate::theme::window(crate::theme::pick((37, 37, 40), (232, 232, 237)))
+/// The sidebar's background, which lets a little through where there's glass.
+fn sidebar_bg() -> Color {
+    let (r, g, b) = crate::theme::window(crate::theme::pick((41, 43, 50), (233, 235, 241)));
+    let alpha = match crate::glass::on() {
+        true => crate::theme::pick(190, 170),
+        false => 255,
+    };
+    Color::from_rgba8(r, g, b, alpha)
 }
 
 /// A card's background: a little lighter than the page in dark, white in light.
 fn card_fill() -> Color {
-    crate::theme::pick(ink(0.06), Color::WHITE)
+    crate::theme::pick(Color::from_rgba8(48, 49, 55, 255), Color::WHITE)
+}
+
+/// A paint that takes the place of what it's drawn over.
+fn instead(colour: Color) -> Paint<'static> {
+    Paint {
+        blend_mode: tiny_skia::BlendMode::Source,
+        ..crate::render::paint(colour)
+    }
+}
+
+/// Draws with `draw` on `canvas`, all of it at `opacity`.
+fn faded(canvas: &mut Pixmap, opacity: f32, draw: impl FnOnce(&mut Pixmap)) {
+    if opacity >= 1.0 {
+        return draw(canvas);
+    }
+    if let Some(mut layer) = Pixmap::new(canvas.width(), canvas.height()) {
+        draw(&mut layer);
+        crate::render::blit(canvas, &layer, 0.0, 0.0, opacity);
+    }
 }
 
 /// Text, lines and faint fills at `alpha`: white in dark, a near-black in light.
@@ -1510,40 +1488,28 @@ struct Nav {
 
 /// The pages and settings that have every word of `query`, each page before what's found on
 /// it, the pages whose name has them all first. A setting is found by its name, explanation and section; its page's name helps, but
-/// isn't enough by itself, except for a setting on a page it leads to.
+/// isn't enough by itself.
 fn matches(query: &str) -> Vec<(Entry, &'static str)> {
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let (mut named, mut others) = (Vec::new(), Vec::new());
     if words.is_empty() {
         return named;
     }
-    for (i, page) in PAGES.iter().enumerate().take(LISTED) {
+    for (i, page) in PAGES.iter().enumerate() {
         let name = page.name.to_lowercase();
         let mut rows = Vec::new();
-        // A page's own settings, and those on a page it leads to.
-        for on in (0..PAGES.len()).filter(|&on| listed(on) == i) {
-            let under = PAGES[on].name.to_lowercase();
-            for card in PAGES[on].cards {
-                for row in card.rows {
-                    let text = [
-                        card.title.unwrap_or_default(),
-                        row.label,
-                        row.caption.unwrap_or_default(),
-                        row.keys,
-                    ]
-                    .join(" ")
-                    .to_lowercase();
-                    // The name of a page led to is enough, as a card's title is.
-                    if words
-                        .iter()
-                        .any(|w| text.contains(w) || (on != i && under.contains(w)))
-                        && words
-                            .iter()
-                            .all(|w| text.contains(w) || name.contains(w) || under.contains(w))
-                    {
-                        rows.push((Entry::Setting(on, row.control), row.label));
-                    }
-                }
+        for row in page.cards.iter().flat_map(|card| {
+            let title = card.title.unwrap_or_default();
+            card.rows.iter().map(move |row| (title, row))
+        }) {
+            let (title, row) = row;
+            let caption = row.caption.unwrap_or_default();
+            let text = [title, row.label, caption, row.keys]
+                .join(" ")
+                .to_lowercase();
+            let said = |w: &String| text.contains(w) || name.contains(w);
+            if words.iter().any(|w| text.contains(w)) && words.iter().all(said) {
+                rows.push((Entry::Setting(i, row.control), row.label));
             }
         }
         let found = if words.iter().all(|w| name.contains(w)) {
@@ -1950,7 +1916,7 @@ impl Window {
     fn layout(&self) -> Laid {
         let s = self.scale;
         let (left, right) = self.column();
-        let mut y = 4.0 * s;
+        let mut y = 0.0;
         let mut rows = Vec::new();
         let mut panels: Vec<Panel> = Vec::new();
         for card in PAGES[self.page].cards {
@@ -1961,7 +1927,7 @@ impl Window {
                     y += 6.0 * s;
                 }
                 let mid = y + 10.0 * s;
-                y += 28.0 * s;
+                y += 26.0 * s;
                 if let Some(text) = card.note {
                     let room = (right - left - 2.0 * INDENT * s).max(1.0) as u32;
                     note = self.wrapped(text, room);
@@ -2025,31 +1991,6 @@ impl Window {
                 if row.sub && lacks.is_none() && !self.enabled(row.control) {
                     continue;
                 }
-                if let Some(half) = row.control.half() {
-                    let width = (right - left - (2.0 * INDENT + PAIR_GAP) * s) / 2.0;
-                    let x = left + INDENT * s + half as f32 * (width + PAIR_GAP * s);
-                    let (h, high) = (PAIR_ROW * s, SLIDER.1 * s);
-                    let top = y + PAIR_TRACK * s - high / 2.0;
-                    rows.push(Placed {
-                        control: row.control,
-                        row: Rect::from_ltrb(left, y, right, y + h).unwrap(),
-                        target: Rect::from_xywh(x, top, width, high).unwrap(),
-                        index,
-                        indent: INDENT,
-                        sign: None,
-                        check: false,
-                        sign_at: 0.0,
-                        label: row.label,
-                        room: width as u32,
-                        lines: Vec::new(),
-                    });
-                    // The right half ends the row.
-                    if half == 1 {
-                        index += 1;
-                        y += h;
-                    }
-                    continue;
-                }
                 // The control stays level with the name, however long the caption.
                 let mid = y + ROW / 2.0 * s;
                 let end = right - INDENT * s;
@@ -2057,6 +1998,13 @@ impl Window {
                     Rect::from_xywh(end - w * s, mid - h * s / 2.0, w * s, h * s).unwrap()
                 };
                 let stacked = stacks(row.control, right - left, s);
+                let picker = |control| match control {
+                    // As wide as the card, and all there is on it.
+                    Control::DockPreview => {
+                        (0.0, (right - left) / s, settings_scenes::DOCK_PREVIEW)
+                    }
+                    control => picker(control),
+                };
                 let target = if row.control.is_picker() {
                     let (above, w, h) = picker(row.control);
                     // The hot corners' picture stands in the middle of the card, and so do
@@ -2278,7 +2226,7 @@ impl Window {
         self.dragging = None;
         self.found = None;
         self.picked = None;
-        LAST_PAGE.set(listed(page));
+        LAST_PAGE.set(page);
         if page == CLOCK {
             crate::win::start_timer(self.hwnd, CLOCK_TIMER, 1000);
         } else {
@@ -2290,8 +2238,8 @@ impl Window {
     /// The arrow at `(x, y)`: the back one (`true`) or the forward one.
     fn arrow_at(&self, x: f32, y: f32) -> Option<bool> {
         let s = self.scale;
-        let (left, _) = self.column();
         let (w, h) = (ARROWS.0 * s, ARROWS.1 * s);
+        let left = self.column().1 - w;
         let inside = x >= left && x < left + w && y >= ARROWS_TOP * s && y < ARROWS_TOP * s + h;
         inside.then(|| x < left + w / 2.0)
     }
@@ -2308,7 +2256,7 @@ impl Window {
         let entries: Vec<(Entry, &'static str)> = if searching {
             self.results.clone()
         } else {
-            (0..LISTED)
+            (0..PAGES.len())
                 .map(|i| (Entry::Page(i), PAGES[i].name))
                 .collect()
         };
@@ -2318,14 +2266,9 @@ impl Window {
             .into_iter()
             .map(|(entry, name)| {
                 let (lines, height) = match entry {
-                    Entry::Page(i) => {
-                        let apart = if searching {
-                            top > 0.0
-                        } else {
-                            GROUPS.contains(&i)
-                        };
-                        if apart {
-                            top += if searching { 6.0 } else { GROUP_GAP } * s;
+                    Entry::Page(_) => {
+                        if searching && top > 0.0 {
+                            top += 6.0 * s;
                         }
                         (Vec::new(), self.sidebar_look().0 * s)
                     }
@@ -2482,9 +2425,9 @@ impl Window {
     /// The Up or Down arrow: the page, or the thing found, before or after this one.
     fn step(&mut self, down: bool) {
         if !self.searching() {
-            let from = listed(self.page);
+            let from = self.page;
             let page = if down {
-                (from + 1).min(LISTED - 1)
+                (from + 1).min(PAGES.len() - 1)
             } else {
                 from.saturating_sub(1)
             };
@@ -2567,6 +2510,21 @@ impl Window {
         true
     }
 
+    /// Has the search field take `key`, while it has the keyboard: it moves the caret or
+    /// deletes after it. Returns whether it did.
+    fn edit(&mut self, key: u16) -> bool {
+        // An empty field leaves Home and End to the page.
+        if !self.typing || self.search.is_empty() {
+            return false;
+        }
+        match self.search.key(key) {
+            Some(Change::Text) => self.search_again(),
+            Some(_) => self.redraw(),
+            None => return false,
+        }
+        true
+    }
+
     /// A character typed or pasted while the search field has the keyboard.
     fn typed(&mut self, unit: u16, pasted: Option<String>) {
         if !self.typing {
@@ -2603,15 +2561,11 @@ impl Window {
 
     /// The row whose control is pressed at `(x, y)`, `y` counted from the top of the page.
     /// Only within its own row, so one slider's reach never covers its neighbour's.
-    /// A paired slider's name is just above its track, so its reach starts at the knob.
     fn pressed_row(&self, x: f32, y: f32) -> Option<Placed> {
-        let knob = (PAIR_TRACK - KNOB.1 / 2.0 - 1.0) * self.scale;
-        self.layout().rows.into_iter().find(|p| {
-            y >= p.row.top()
-                && y < p.row.bottom()
-                && (p.control.half().is_none() || y >= p.row.top() + knob)
-                && grabs(&p.target, x, y, self.scale)
-        })
+        self.layout()
+            .rows
+            .into_iter()
+            .find(|p| y >= p.row.top() && y < p.row.bottom() && grabs(&p.target, x, y, self.scale))
     }
 
     /// The extra menu bar item whose checkbox is at `(x, y)` in the page.
@@ -2689,6 +2643,9 @@ impl Window {
     fn slider_text(&self, control: Control) -> String {
         let s = &self.values.settings;
         match control {
+            Control::Size => format!("{:.0} px", s.icon_size),
+            Control::Magnify if !s.magnify => "Off".into(),
+            Control::Magnify => format!("{:.2}×", s.magnification),
             Control::RevealDelay if s.reveal_delay <= 0.0 => "None".into(),
             Control::RevealDelay => format!("{:.2} s", s.reveal_delay),
             Control::RevealSpeed => format!("{:.2} s", s.reveal_seconds),
@@ -2771,6 +2728,7 @@ impl Window {
             Control::DownloadsView => settings.downloads_view = crate::stack::View::ALL[i],
             Control::SidebarSize => settings.sidebar = SidebarSize::ALL[i],
             Control::WinKey => settings.win_key = crate::settings::WinTap::ALL[i],
+            Control::DockSide => settings.dock_side = DockSide::ALL[i],
             Control::DockScreen => {
                 if let Some(screen) = DockOn::fixed_choices(crate::shell::screens().len()).get(i) {
                     settings.dock_on = *screen;
@@ -3030,12 +2988,9 @@ impl Window {
         else {
             return After::Nothing;
         };
-        let inset = KNOB.0 / 2.0 * self.scale;
         let before = self.values;
-        self.set_fraction(
-            control,
-            (x - track.left() - inset) / (track.width() - 2.0 * inset),
-        );
+        let at = crate::design::slider_at(x, track.left(), track.width(), self.scale);
+        self.set_fraction(control, at);
         if self.values == before {
             return After::Nothing;
         }
@@ -3145,16 +3100,15 @@ impl Window {
             None,
         );
         self.draw_arrows(&mut canvas);
-        let title = left + (ARROWS.0 + 14.0) * s;
         write(
             &mut canvas,
             PAGES[self.page].name,
-            15.0 * s,
+            17.0 * s,
             true,
-            title,
-            (ARROWS_TOP + ARROWS.1 / 2.0) * s,
-            0.92,
-            (right - title).max(1.0) as u32,
+            left,
+            HEADER / 2.0 * s,
+            1.0,
+            (right - left - (ARROWS.0 + 14.0) * s).max(1.0) as u32,
         );
         self.draw_scroll_bar(&mut canvas);
         self.draw_sidebar(&mut canvas);
@@ -3164,8 +3118,8 @@ impl Window {
     /// Back and forward in one capsule, an arrow faded while it has nowhere to go.
     fn draw_arrows(&self, canvas: &mut Pixmap) {
         let s = self.scale;
-        let (x, y) = (self.column().0, ARROWS_TOP * s);
         let (w, h) = (ARROWS.0 * s, ARROWS.1 * s);
+        let (x, y) = (self.column().1 - w, ARROWS_TOP * s);
         let Some(capsule) = rounded_rect(x, y, w, h, h / 2.0) else {
             return;
         };
@@ -3207,7 +3161,8 @@ impl Window {
         let s = self.scale;
         let id = Transform::identity();
         if let Some(side) = Rect::from_xywh(0.0, 0.0, SIDEBAR * s, self.height) {
-            canvas.fill_rect(side, &crate::render::paint(rgb(sidebar_bg())), id, None);
+            // In place of the page, as it may be see-through.
+            canvas.fill_rect(side, &instead(sidebar_bg()), id, None);
         }
         if let Some(line) = Rect::from_xywh(SIDEBAR * s - 1.0, 0.0, 1.0, self.height) {
             canvas.fill_rect(line, &crate::render::paint(ink(0.09)), id, None);
@@ -3217,7 +3172,7 @@ impl Window {
         let list_end = LIST_TOP * s + self.list_height();
         for (top, height) in [(0.0, LIST_TOP * s), (list_end, self.height - list_end)] {
             if let Some(strip) = Rect::from_xywh(0.0, top, SIDEBAR * s - 1.0, height) {
-                canvas.fill_rect(strip, &crate::render::paint(rgb(sidebar_bg())), id, None);
+                canvas.fill_rect(strip, &instead(sidebar_bg()), id, None);
             }
         }
         traffic::draw(
@@ -3243,7 +3198,7 @@ impl Window {
             false,
             (NAV_PAD + 8.0) * s,
             foot,
-            0.55,
+            crate::theme::faint(),
             (100.0 * s) as u32,
         );
         let version = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -3259,7 +3214,7 @@ impl Window {
                 false,
                 (SIDEBAR - NAV_PAD - 8.0) * s - used as f32,
                 foot,
-                0.55,
+                crate::theme::faint(),
                 (100.0 * s) as u32,
             );
         }
@@ -3273,13 +3228,13 @@ impl Window {
         let (x, w) = (NAV_PAD * s, (SIDEBAR - 2.0 * NAV_PAD) * s);
         let (_, tile, name_size) = self.sidebar_look();
         let tile = tile * s;
-        let tx = x + 6.0 * s;
+        let tx = x + 8.0 * s;
         for (i, n) in nav.iter().enumerate() {
             let (top, h) = (LIST_TOP * s + n.top - self.nav_scroll, n.height);
             let chosen = if searching {
                 self.picked == Some(i)
             } else {
-                n.entry == Entry::Page(listed(self.page))
+                n.entry == Entry::Page(self.page)
             };
             if chosen {
                 let fill = crate::theme::accent(255);
@@ -3291,13 +3246,13 @@ impl Window {
                 Entry::Page(page) => {
                     let page = &PAGES[page];
                     draw_tile(canvas, page, tx, top + (h - tile) / 2.0, tile);
-                    let (name_x, room) = (tx + tile + 8.0 * s, (w - tile - 20.0 * s) as u32);
+                    let (name_x, room) = (tx + tile + 9.0 * s, (w - tile - 22.0 * s) as u32);
                     let mid = top + h / 2.0;
                     if chosen {
                         write_white(canvas, page.name, name_size * s, name_x, mid, room);
                     } else {
                         let size = name_size * s;
-                        write(canvas, page.name, size, false, name_x, mid, 0.92, room);
+                        write(canvas, page.name, size, false, name_x, mid, 1.0, room);
                     }
                 }
                 Entry::Setting(..) => {
@@ -3317,7 +3272,16 @@ impl Window {
         }
         if searching && nav.is_empty() {
             let (mid, room) = ((LIST_TOP + 16.0) * s, w as u32);
-            write(canvas, "No Results", 13.0 * s, false, tx, mid, 0.55, room);
+            write(
+                canvas,
+                "No Results",
+                13.0 * s,
+                false,
+                tx,
+                mid,
+                crate::theme::faint(),
+                room,
+            );
         }
         let (view, total) = (self.list_height(), self.nav_height());
         if total > view + 0.5 {
@@ -3395,7 +3359,7 @@ impl Window {
                 cross.line_to(cx + 2.5 * s, mid + side * 2.5 * s);
             }
             if let Some(cross) = cross.finish() {
-                canvas.stroke_shape(&cross, &crate::render::paint(rgb(sidebar_bg())), &pen);
+                canvas.stroke_shape(&cross, &crate::render::paint(rgb(content())), &pen);
             }
         }
     }
@@ -3413,9 +3377,9 @@ impl Window {
                     title,
                     13.0 * s,
                     true,
-                    r.left() + INDENT * s,
+                    r.left() + TITLE_IN * s,
                     top + mid,
-                    0.92,
+                    1.0,
                     (r.width()) as u32,
                 );
                 for (i, line) in panel.note.iter().enumerate() {
@@ -3424,18 +3388,22 @@ impl Window {
                         line,
                         CAPTION_SIZE * s,
                         false,
-                        r.left() + INDENT * s,
+                        r.left() + TITLE_IN * s,
                         top + mid + (16.0 + CAPTION_LINE * i as f32) * s,
-                        0.55,
+                        crate::theme::faint(),
                         (r.width() - 2.0 * INDENT * s) as u32,
                     );
                 }
             }
-            if let Some(shape) =
-                rounded_rect(r.left(), top + r.top(), r.width(), r.height(), 10.0 * s)
-            {
+            if let Some(shape) = rounded_rect(
+                r.left(),
+                top + r.top(),
+                r.width(),
+                r.height(),
+                CARD_RADIUS * s,
+            ) {
                 canvas.fill_shape(&shape, &crate::render::paint(card_fill()));
-                canvas.stroke_shape(&shape, &crate::render::paint(ink(0.09)), &Stroke::default());
+                canvas.stroke_shape(&shape, &crate::render::paint(ink(0.06)), &Stroke::default());
             }
             if let Some(intro) = &panel.intro {
                 let (x, mid) = (r.left() + INDENT * s, top + r.top() + ROW / 2.0 * s);
@@ -3460,7 +3428,7 @@ impl Window {
                         false,
                         x,
                         y,
-                        0.55,
+                        crate::theme::faint(),
                         intro.room,
                     );
                 }
@@ -3468,11 +3436,7 @@ impl Window {
         }
         for p in &laid.rows {
             let indent = p.indent * s;
-            // Half of a paired row lights and names only its own side.
-            let (from, across) = match p.control.half() {
-                Some(_) => (p.target.left() - 9.0 * s, p.target.width() + 18.0 * s),
-                None => (p.row.left(), p.row.width()),
-            };
+            let (from, across) = (p.row.left(), p.row.width());
             if self.found == Some(p.control) {
                 crate::render::fill_rounded(
                     canvas,
@@ -3498,17 +3462,14 @@ impl Window {
                     p.row.width() - from - INDENT * s,
                     1.0,
                 ) {
-                    canvas.fill_rect(line, &crate::render::paint(ink(0.09)), id, None);
+                    canvas.fill_rect(line, &crate::render::paint(crate::theme::line()), id, None);
                 }
             }
             let enabled = self.enabled(p.control);
             let dim = if enabled { 1.0 } else { 0.4 };
             // A button or choice under the pointer lights up.
             let hot = enabled && self.hover == Hover::Control(p.control);
-            let x = match p.control.half() {
-                Some(_) => p.target.left(),
-                None => p.row.left() + indent,
-            };
+            let x = p.row.left() + indent;
             let mid = top + p.row.top() + ROW / 2.0 * s;
             // Its words say what Macbar keeps, so they stay readable with nothing to delete.
             let words = if p.control == Control::DeleteHistory {
@@ -3537,7 +3498,7 @@ impl Window {
                     false,
                     x,
                     mid + (17.0 + CAPTION_LINE * i as f32) * s,
-                    0.55 * words,
+                    crate::theme::faint() * words,
                     p.room,
                 );
             }
@@ -3554,22 +3515,25 @@ impl Window {
                 draw_sign(canvas, sign, x, mid - side / 2.0, side, dim);
             }
             match p.control {
-                c if c.half().is_some() => {
-                    self.draw_slider(canvas, target, self.fraction(c), dim);
-                    self.draw_marks(canvas, c, target, top + p.row.top() + PAIR_MARKS * s);
-                }
                 c if c.is_slider() => {
-                    self.draw_slider(canvas, target, self.fraction(c), dim);
-                    write(
-                        canvas,
-                        &self.slider_text(c),
-                        12.0 * s,
-                        false,
-                        target.right() + 10.0 * s,
-                        (target.top() + target.bottom()) / 2.0,
-                        0.92 * dim,
-                        ((SLIDER_VALUE - 10.0) * s) as u32,
-                    );
+                    let place = (target.left(), target.width());
+                    let mid = (target.top() + target.bottom()) / 2.0;
+                    let at = self.fraction(c);
+                    faded(canvas, dim, |canvas| {
+                        let (left, wide) = place;
+                        crate::design::slider(canvas, (left, wide, mid), s, at);
+                    });
+                    let style = text::Style {
+                        size: crate::design::LABEL_TEXT * s,
+                        bold: false,
+                    };
+                    let room = (SLIDER_VALUE * s) as u32;
+                    if let Some((glyphs, used)) = render(&self.slider_text(c), &style, room) {
+                        let x = p.row.right() - INDENT * s - used as f32;
+                        let y = mid - glyphs.height() as f32 / 2.0 - lift(style.size);
+                        let faint = crate::theme::faint() * dim;
+                        crate::render::blit_text(canvas, &glyphs, x.floor(), y, faint);
+                    }
                 }
                 Control::Appearance => self.draw_looks(canvas, target),
                 Control::LiquidGlass => self.draw_glass_looks(canvas, target, dim),
@@ -3776,7 +3740,7 @@ impl Window {
                 cx,
                 area.bottom() - PICK_NAME / 2.0 * s,
                 area.right() + INDENT * s,
-                if chosen { 0.92 } else { 0.55 },
+                if chosen { 1.0 } else { crate::theme::faint() },
             );
         }
     }
@@ -3859,21 +3823,27 @@ impl Window {
     fn draw_dock_preview(&self, canvas: &mut Pixmap, area: Rect, dim: f32) {
         let s = self.scale;
         let settings = &self.values.settings;
-        let Some(picture) = settings_scenes::dock_preview(s, settings, crate::theme::dark()) else {
+        let dark = crate::theme::dark();
+        let wide = area.width() / s;
+        let Some(picture) = settings_scenes::dock_preview(s, wide, settings, dark) else {
             return;
         };
         let (x, y) = (area.left().round(), area.top().round());
-        crate::render::blit(canvas, &picture, x, y, dim);
-        ring(
-            canvas,
-            x,
-            y,
-            picture.width() as f32,
-            picture.height() as f32,
-            6.0 * s,
-            1.0,
-            ink(0.12 * dim),
-        );
+        let (w, h) = (picture.width() as f32, picture.height() as f32);
+        let paint = Paint {
+            shader: tiny_skia::Pattern::new(
+                picture.as_ref(),
+                SpreadMode::Pad,
+                tiny_skia::FilterQuality::Nearest,
+                dim,
+                Transform::from_translate(x, y),
+            ),
+            anti_alias: true,
+            ..Paint::default()
+        };
+        if let Some(shape) = rounded_rect(x, y, w, h, CARD_RADIUS * s) {
+            canvas.fill_shape(&shape, &paint);
+        }
     }
 
     /// A small picture left of `feature`'s switch showing what it does, drawn as it is
@@ -4308,7 +4278,7 @@ impl Window {
                 cx,
                 top + (BUDDY_SAMPLE + 6.0 + PICK_NAME / 2.0) * s,
                 area.right() + INDENT * s,
-                if chosen { 0.92 } else { 0.55 },
+                if chosen { 1.0 } else { crate::theme::faint() },
             );
         }
     }
@@ -4473,135 +4443,12 @@ impl Window {
         write_white_at(canvas, &text, 13.0 * s, x + w - 14.0 * s, mid, dim);
     }
 
-    /// A thin track filled up to a knob wider than it is tall, a dot under it for each tenth.
-    fn draw_slider(&self, canvas: &mut Pixmap, area: Rect, fraction: f32, opacity: f32) {
-        let s = self.scale;
-        let (x, w) = (area.left(), area.width());
-        let mid = (area.top() + area.bottom()) / 2.0;
-        let (kw, kh, h) = (KNOB.0 * s, KNOB.1 * s, TRACK * s);
-        // The knob's middle travels between the track's ends, half a knob in from each.
-        let travel = w - kw;
-        let at = x + kw / 2.0 + travel * fraction;
-        let fade = |mut c: Color| {
-            c.apply_opacity(opacity);
-            c
-        };
-        for i in 0..=10 {
-            let dot = x + kw / 2.0 + travel * i as f32 / 10.0;
-            let c = crate::theme::rgba([255, 255, 255, 82], [0, 0, 0, 66]);
-            crate::render::circle(canvas, dot, mid + 8.0 * s, s, fade(c));
-        }
-        let mut bar = |to: f32, colour: Color| {
-            let top = mid - h / 2.0;
-            crate::render::fill_rounded(canvas, x, top, to - x, h, h / 2.0, fade(colour));
-        };
-        bar(
-            x + w,
-            crate::theme::rgba([255, 255, 255, 51], [0, 0, 0, 16]),
-        );
-        bar(at, crate::theme::accent_switch(255));
-        let (left, top) = (at - kw / 2.0, mid - kh / 2.0);
-        let shadow = Color::from_rgba8(0, 0, 0, 40);
-        crate::render::fill_rounded(
-            canvas,
-            left - 0.6 * s,
-            top + 0.2 * s,
-            kw + 1.2 * s,
-            kh + 1.2 * s,
-            kh / 2.0 + 0.6 * s,
-            fade(shadow),
-        );
-        let knob = crate::theme::rgba([231, 232, 233, 255], [252, 253, 254, 255]);
-        crate::render::fill_rounded(canvas, left, top, kw, kh, kh / 2.0, fade(knob));
-        if let Some(rim) = rounded_rect(left + 0.5, top + 0.5, kw - 1.0, kh - 1.0, kh / 2.0) {
-            let c = crate::theme::rgba([255, 255, 255, 255], [0, 0, 0, 24]);
-            canvas.stroke_shape(&rim, &crate::render::paint(fade(c)), &Stroke::default());
-        }
-    }
-
-    /// What the ends of a paired slider stand for, under its track at `mid`; Magnification's
-    /// track starts at Off, with the smallest size a little along.
-    fn draw_marks(&self, canvas: &mut Pixmap, control: Control, track: Rect, mid: f32) {
-        let s = self.scale;
-        let (size, faint) = (11.0 * s, 0.55);
-        let (left, right) = (track.left(), track.right());
-        let style = text::Style { size, bold: false };
-        let wide =
-            |text: &str| render(text, &style, track.width() as u32).map_or(0.0, |(_, w)| w as f32);
-        let small = if control == Control::Magnify {
-            write(
-                canvas,
-                "Off",
-                size,
-                false,
-                left,
-                mid,
-                faint,
-                track.width() as u32,
-            );
-            let inset = KNOB.0 / 2.0 * s;
-            left + inset + (track.width() - 2.0 * inset) * MAGNIFY_FROM - wide("Small") / 2.0
-        } else {
-            left
-        };
-        write(
-            canvas,
-            "Small",
-            size,
-            false,
-            small,
-            mid,
-            faint,
-            track.width() as u32,
-        );
-        let large = right - wide("Large");
-        write(
-            canvas,
-            "Large",
-            size,
-            false,
-            large,
-            mid,
-            faint,
-            track.width() as u32,
-        );
-    }
-
-    /// A switch in the accent colour when on, grey when off, its white knob at the side it's set to.
+    /// A switch in the accent colour when on, grey when off.
     fn draw_switch(&self, canvas: &mut Pixmap, area: Rect, on: bool, opacity: f32) {
-        let s = self.scale;
-        let mut track = if on {
-            crate::theme::accent_switch(255)
-        } else {
-            ink(0.2)
-        };
-        track.apply_opacity(opacity);
-        crate::render::fill_rounded(
-            canvas,
-            area.left(),
-            area.top(),
-            area.width(),
-            area.height(),
-            area.height() / 2.0,
-            track,
-        );
-        // A knob wider than it is tall, as the sliders'.
-        let (w, h) = (KNOB.0 * s, KNOB.1 * s);
-        let inset = (area.height() - h) / 2.0;
-        let x = if on {
-            area.right() - inset - w
-        } else {
-            area.left() + inset
-        };
-        let y = area.top() + inset;
-        let fade = |mut c: Color| {
-            c.apply_opacity(opacity);
-            c
-        };
-        let shadow = fade(Color::from_rgba8(0, 0, 0, 60));
-        let (sx, sy) = (x - 0.5 * s, y + 0.5 * s);
-        crate::render::fill_rounded(canvas, sx, sy, w + s, h + 0.5 * s, h / 2.0, shadow);
-        crate::render::fill_rounded(canvas, x, y, w, h, h / 2.0, fade(Color::WHITE));
+        let mid = (area.top() + area.bottom()) / 2.0;
+        faded(canvas, opacity, |canvas| {
+            crate::design::switch(canvas, area.left(), mid, self.scale, on);
+        });
     }
 
     /// A checkbox: ticked on the accent colour, or an empty rounded square.
@@ -4675,7 +4522,7 @@ impl Window {
         let (x, y, w, h) = (area.left(), area.top(), area.width(), area.height());
         let mut fill = fill;
         fill.apply_opacity(opacity);
-        crate::render::fill_rounded(canvas, x, y, w, h, 6.0 * s, fill);
+        crate::render::fill_rounded(canvas, x, y, w, h, 8.0 * s, fill);
         let style = text::Style {
             size: crate::design::LABEL_TEXT * s,
             bold: false,
@@ -4725,6 +4572,7 @@ impl Window {
             Control::WinKey => crate::settings::WinTap::ALL
                 .iter()
                 .position(|v| *v == s.win_key),
+            Control::DockSide => DockSide::ALL.iter().position(|v| *v == s.dock_side),
             Control::DockScreen => DockOn::fixed_choices(crate::shell::screens().len())
                 .iter()
                 .position(|v| *v == s.dock_on),
@@ -4741,7 +4589,7 @@ impl Window {
         .unwrap_or(0)
     }
 
-    /// A row of segments in a track, the one that's on filled with the accent.
+    /// A row of segments in a track, the one that's on standing out of it.
     fn draw_segmented(&self, canvas: &mut Pixmap, area: Rect, control: Control, opacity: f32) {
         let s = self.scale;
         let names = segments(control);
@@ -4753,7 +4601,7 @@ impl Window {
             c
         };
         let (x, y, w, h) = (area.left(), area.top(), area.width(), area.height());
-        crate::render::fill_rounded(canvas, x, y, w, h, 6.0 * s, fade(ink(0.1)));
+        crate::render::fill_rounded(canvas, x, y, w, h, 8.0 * s, fade(crate::theme::hover()));
         let each = w / names.len() as f32;
         let on = self.segment_on(control);
         let style = text::Style {
@@ -4764,24 +4612,18 @@ impl Window {
             let left = x + each * i as f32;
             if i == on {
                 let inset = 2.0 * s;
-                crate::render::fill_rounded(
-                    canvas,
-                    left + inset,
-                    y + inset,
-                    each - 2.0 * inset,
-                    h - 2.0 * inset,
-                    4.5 * s,
-                    fade(crate::theme::accent_switch(255)),
-                );
+                let (x, y) = (left + inset, y + inset);
+                let (w, h) = (each - 2.0 * inset, h - 2.0 * inset);
+                let shadow = Color::from_rgba8(0, 0, 0, 26);
+                let r = 6.5 * s;
+                crate::render::fill_rounded(canvas, x, y + s, w, h, r, fade(shadow));
+                let paper = crate::theme::rgba([99, 101, 110, 255], [255, 255, 255, 255]);
+                crate::render::fill_rounded(canvas, x, y, w, h, r, fade(paper));
             }
             if let Some((glyphs, used)) = render(name, &style, each as u32) {
                 let tx = left + (each - used as f32) / 2.0;
                 let ty = y + (h - glyphs.height() as f32) / 2.0 - lift(style.size);
-                if i == on {
-                    crate::render::blit(canvas, &glyphs, tx, ty, opacity);
-                } else {
-                    crate::render::blit_text(canvas, &glyphs, tx, ty, 0.85 * opacity);
-                }
+                crate::render::blit_text(canvas, &glyphs, tx, ty, opacity);
             }
         }
     }
@@ -4818,10 +4660,12 @@ impl Window {
 
     fn paint(&self) {
         let hwnd = self.hwnd;
+        crate::glass::keep_backdrop(hwnd);
         let mut ps = PAINTSTRUCT::default();
         let dc = unsafe { BeginPaint(hwnd, &mut ps) };
         if let Some(canvas) = self.draw() {
-            // Windows wants blue, green, red; the picture is opaque, so no alpha to undo.
+            // Windows wants blue, green, red. Where the picture lets something through, its
+            // backdrop shows.
             let mut bits = canvas.data().to_vec();
             for pixel in bits.chunks_exact_mut(4) {
                 pixel.swap(0, 2);
@@ -4981,10 +4825,7 @@ fn draw_sign(canvas: &mut Pixmap, sign: Sign, x: f32, y: f32, side: f32, opacity
         Sign::Start => ((74, 163, 255), (10, 108, 240)),
         Sign::Downloads => ((99, 214, 112), (36, 168, 62)),
         Sign::RecycleBin => GREY,
-        Sign::Recent | Sign::Group => ((255, 159, 69), (240, 100, 10)),
-        Sign::Indicator => ((90, 200, 250), (30, 140, 220)),
-        Sign::Badge => ((125, 122, 255), (75, 71, 214)),
-        Sign::CustomIcon => ((255, 107, 138), (224, 36, 79)),
+        Sign::Group => ((255, 159, 69), (240, 100, 10)),
         Sign::Shortcut | Sign::Hide => GREY,
         Sign::Clipboard => ((255, 204, 0), (240, 160, 0)),
         Sign::Numbers => ((74, 163, 255), (10, 108, 240)),
@@ -5113,45 +4954,11 @@ fn draw_sign(canvas: &mut Pixmap, sign: Sign, x: f32, y: f32, side: f32, opacity
                 line(canvas, &[(px, 12.0), (px, 16.5)], 1.3, dark);
             }
         }
-        Sign::Recent => {
-            crate::render::circle(canvas, cx, cy, 8.0 * k, white);
-            line(
-                canvas,
-                &[(12.0, 7.0), (12.0, 12.0), (15.5, 14.0)],
-                1.8,
-                dark,
-            );
-        }
         Sign::Group => {
             fill(canvas, 4.5, 4.5, 15.0, 15.0, 3.6, white);
             for (px, py) in [(7.4, 7.4), (12.6, 7.4), (7.4, 12.6), (12.6, 12.6)] {
                 fill(canvas, px, py, 4.0, 4.0, 1.2, dark);
             }
-        }
-        Sign::Indicator => {
-            fill(canvas, 5.5, 4.5, 13.0, 11.5, 3.2, white);
-            crate::render::circle(canvas, cx, y + 19.5 * k, 1.9 * k, white);
-        }
-        Sign::Badge => {
-            fill(canvas, 4.5, 6.5, 13.5, 13.0, 3.4, white);
-            crate::render::circle(canvas, x + 17.0 * k, y + 7.0 * k, 4.6 * k, white);
-            crate::render::circle(canvas, x + 17.0 * k, y + 7.0 * k, 3.3 * k, rgb(RED));
-        }
-        Sign::CustomIcon => {
-            fill(canvas, 4.5, 5.5, 15.0, 13.0, 2.8, white);
-            line(
-                canvas,
-                &[
-                    (6.5, 16.5),
-                    (10.0, 12.0),
-                    (13.0, 15.0),
-                    (15.0, 13.0),
-                    (17.5, 16.5),
-                ],
-                1.5,
-                dark,
-            );
-            crate::render::circle(canvas, x + 9.0 * k, y + 9.5 * k, 1.5 * k, dark);
         }
         Sign::Shortcut => {
             fill(canvas, 3.5, 6.5, 17.0, 11.0, 2.6, white);
@@ -5312,147 +5119,12 @@ fn gear(canvas: &mut Pixmap, cx: f32, cy: f32, k: f32, ink: Color) {
 /// A page's icon: its white sign on a rounded tile shaded from one colour to another, as
 /// System Settings draws them.
 fn draw_tile(canvas: &mut Pixmap, page: &Page, x: f32, y: f32, side: f32) {
-    draw_back(canvas, page.tile, x, y, side, 1.0);
-
-    // The sign, drawn on a 24-point grid.
-    let k = side / 24.0;
-    let p = |px: f32, py: f32| (x + px * k, y + py * k);
-    let fill = |canvas: &mut Pixmap, px: f32, py: f32, w: f32, h: f32, r: f32, alpha: f32| {
-        let (fx, fy) = p(px, py);
-        crate::render::fill_rounded(canvas, fx, fy, w * k, h * k, r * k, white(alpha));
-    };
-    let pen = |width: f32| Stroke {
-        width: width * k,
-        line_cap: LineCap::Round,
-        line_join: LineJoin::Round,
-        ..Stroke::default()
-    };
-    let solid = crate::render::paint(Color::WHITE);
-    match page.glyph {
-        Glyph::Dock => {
-            // Three icons on a shelf, the middle one magnified under the pointer.
-            fill(canvas, 4.5, 11.5, 4.2, 4.2, 1.1, 0.75);
-            fill(canvas, 9.0, 7.5, 6.0, 8.2, 1.5, 1.0);
-            fill(canvas, 15.3, 11.5, 4.2, 4.2, 1.1, 0.75);
-            fill(canvas, 3.5, 17.2, 17.0, 1.8, 0.9, 1.0);
-        }
-        Glyph::Windows => {
-            // A window pouring down into the Dock, as the genie does.
-            fill(canvas, 9.5, 3.5, 11.0, 7.0, 1.6, 1.0);
-            let mut trail = PathBuilder::new();
-            let go = |points: &[(f32, f32)]| {
-                let q: Vec<(f32, f32)> = points.iter().map(|&(px, py)| p(px, py)).collect();
-                q
-            };
-            let a = go(&[(10.2, 10.0), (19.8, 10.0)]);
-            trail.move_to(a[0].0, a[0].1);
-            trail.line_to(a[1].0, a[1].1);
-            let c = go(&[(19.8, 14.5), (10.0, 13.5), (9.2, 17.8)]);
-            trail.cubic_to(c[0].0, c[0].1, c[1].0, c[1].1, c[2].0, c[2].1);
-            let d = go(&[(6.0, 17.8)]);
-            trail.line_to(d[0].0, d[0].1);
-            let e = go(&[(6.6, 13.5), (10.2, 14.0), (10.2, 10.0)]);
-            trail.cubic_to(e[0].0, e[0].1, e[1].0, e[1].1, e[2].0, e[2].1);
-            trail.close();
-            if let Some(trail) = trail.finish() {
-                canvas.fill_path(
-                    &trail,
-                    &crate::render::paint(white(0.6)),
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            }
-            fill(canvas, 3.5, 18.8, 17.0, 1.8, 0.9, 1.0);
-        }
-        Glyph::MenuBar => {
-            // The bar along the top with a menu dropped open from it.
-            fill(canvas, 3.5, 4.5, 17.0, 3.2, 1.4, 1.0);
-            fill(canvas, 6.0, 9.0, 9.5, 10.5, 1.6, 0.6);
-            for row in [11.0, 14.0, 17.0] {
-                fill(canvas, 7.6, row, 6.3, 1.3, 0.6, 1.0);
-            }
-        }
-        Glyph::Search => {
-            let mut path = PathBuilder::new();
-            let (cx, cy) = p(10.5, 10.5);
-            path.push_circle(cx, cy, 4.8 * k);
-            let (a, b) = (p(14.2, 14.2), p(18.5, 18.5));
-            path.move_to(a.0, a.1);
-            path.line_to(b.0, b.1);
-            if let Some(path) = path.finish() {
-                canvas.stroke_path(&path, &solid, &pen(2.0), Transform::identity(), None);
-            }
-        }
-        Glyph::Keyboard => {
-            if let Some(body) =
-                rounded_rect(p(3.5, 0.0).0, p(0.0, 6.5).1, 17.0 * k, 11.0 * k, 2.0 * k)
-            {
-                canvas.stroke_shape(&body, &solid, &pen(1.5));
-            }
-            for (row, keys) in [(9.0, 5), (12.0, 5)] {
-                for i in 0..keys {
-                    fill(canvas, 6.0 + i as f32 * 2.6, row, 1.6, 1.6, 0.4, 1.0);
-                }
-            }
-            fill(canvas, 8.0, 14.6, 8.0, 1.5, 0.6, 1.0);
-        }
-        Glyph::Corners => {
-            if let Some(screen) =
-                rounded_rect(p(4.0, 0.0).0, p(0.0, 5.0).1, 16.0 * k, 13.0 * k, 2.0 * k)
-            {
-                canvas.stroke_shape(&screen, &solid, &pen(1.5));
-            }
-            // The pointer pushed into the top left corner.
-            let mut path = PathBuilder::new();
-            let points = [(6.0, 7.0), (12.0, 7.0), (6.0, 13.0)];
-            let first = p(points[0].0, points[0].1);
-            path.move_to(first.0, first.1);
-            for &(px, py) in &points[1..] {
-                let q = p(px, py);
-                path.line_to(q.0, q.1);
-            }
-            path.close();
-            if let Some(path) = path.finish() {
-                canvas.fill_path(
-                    &path,
-                    &solid,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            }
-        }
-        Glyph::Gear => {
-            let (cx, cy) = p(12.0, 12.5);
-            gear(canvas, cx, cy, k, Color::WHITE);
-        }
-        Glyph::Appearance => {
-            // A disc, light on one half and dark on the other.
-            let (cx, cy) = p(12.0, 12.0);
-            let mut ring = PathBuilder::new();
-            ring.push_circle(cx, cy, 7.4 * k);
-            if let Some(ring) = ring.finish() {
-                canvas.stroke_path(&ring, &solid, &pen(1.8), Transform::identity(), None);
-            }
-            let mut half = PathBuilder::new();
-            half.move_to(cx, cy - 7.4 * k);
-            for i in 0..=24 {
-                let a = (-90.0 + 180.0 * i as f32 / 24.0).to_radians();
-                half.line_to(cx + 7.4 * k * a.cos(), cy + 7.4 * k * a.sin());
-            }
-            half.close();
-            if let Some(half) = half.finish() {
-                canvas.fill_path(
-                    &half,
-                    &solid,
-                    FillRule::Winding,
-                    Transform::identity(),
-                    None,
-                );
-            }
-        }
-    }
+    // A little lighter at its top.
+    let (r, g, b) = page.tile;
+    let up = |c: u8| c + ((255 - u16::from(c)) * 21 / 100) as u8;
+    draw_back(canvas, ((up(r), up(g), up(b)), (r, g, b)), x, y, side, 1.0);
+    let (cx, cy) = (x + side / 2.0, y + side / 2.0);
+    signs::draw(canvas, page.sign, cx, cy, side * 15.0 / 22.0, Color::WHITE);
 }
 
 unsafe extern "system" fn settings_proc(
@@ -5865,6 +5537,8 @@ unsafe extern "system" fn settings_proc(
                 with(&Window::enter);
             } else if key == VK_UP.0 || key == VK_DOWN.0 {
                 with(&|w| w.step(key == VK_DOWN.0));
+            } else if WINDOW.with_borrow_mut(|w| w.as_mut().is_some_and(|w| w.edit(key))) {
+                // The field took it.
             } else if [VK_PRIOR.0, VK_NEXT.0, VK_HOME.0, VK_END.0].contains(&key) {
                 with(&|w| w.scroll_page(key));
             }
@@ -5876,11 +5550,20 @@ unsafe extern "system" fn settings_proc(
             let pasted = (unit == crate::field::PASTE)
                 .then(|| crate::field::clipboard_text(hwnd))
                 .flatten();
-            WINDOW.with_borrow_mut(|w| {
-                if let Some(w) = w.as_mut() {
+            let copied = WINDOW.with_borrow_mut(|w| {
+                let w = w.as_mut()?;
+                let (text, change) = w.search.copied(unit).filter(|_| w.typing).or_else(|| {
                     w.typed(unit, pasted);
+                    None
+                })?;
+                if change == Change::Text {
+                    w.search_again();
                 }
+                Some(text)
             });
+            if let Some(text) = copied {
+                crate::clipboard::set_text(hwnd, &text);
+            }
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == CLOCK_TIMER => {
@@ -6410,44 +6093,18 @@ mod tests {
         assert!(!w.values.settings.magnify);
         assert_eq!(w.values.settings.magnification, MAGNIFY_RANGE.1);
         w.dragging = None;
-        // The left half is Size's alone, up to where Magnification's track starts.
+        // Size is moved on its own.
         let magnification = w.values.settings.magnification;
-        w.press(size.right(), y);
+        w.press(size.right(), HEADER + (size.top() + size.bottom()) / 2.0);
         assert_eq!(w.dragging, Some(Control::Size));
         assert_eq!(w.values.settings.magnification, magnification);
         assert!(!w.values.settings.magnify);
     }
 
     #[test]
-    fn a_click_on_a_paired_slider_name_moves_nothing() {
-        let mut w = window();
-        w.page = page("Desktop & Dock");
-        for scale in [1.0, 1.5] {
-            w.scale = scale;
-            w.width = WIDTH * scale;
-            w.height = HEIGHT * scale;
-            let before = w.values;
-            for p in w.layout().rows {
-                if p.control.half().is_none() {
-                    continue;
-                }
-                // The name's lines, from its top to under its descenders.
-                for down in [11.0, 18.0, 25.0] {
-                    let x = p.target.left() + 2.0 * scale;
-                    let y = HEADER * scale + p.row.top() + down * scale;
-                    assert!(!w.clickable_at(x, y));
-                    w.press(x, y);
-                    assert!(w.dragging.is_none() && w.values == before);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn a_click_on_a_picture_of_the_screen_picks_it() {
         let mut w = window();
         for (name, scene) in [
-            ("Desktop & Dock", Scene::DockSide),
             ("Desktop & Dock", Scene::Minimize),
             ("Windows & Animations", Scene::Previews),
             ("Desktop & Dock", Scene::DockHiding),
@@ -6852,7 +6509,7 @@ mod tests {
     }
 
     #[test]
-    fn clock_options_is_a_page_under_menu_bar() {
+    fn clock_options_leads_to_the_clocks_page() {
         let mut w = window();
         w.show_page(MENU_BAR);
         let row = w.layout().rows.into_iter();
@@ -6865,21 +6522,16 @@ mod tests {
         w.press(target.left() + 2.0, y);
         assert_eq!((w.page, PAGES[w.page].name), (CLOCK, "Clock"));
         assert_eq!(PAGES[MENU_BAR].name, "Menu Bar");
-        assert!(w.choice_menu.is_none() && w.nav().len() == LISTED);
-        // The sidebar's keys start from Menu Bar, and the back arrow returns to it.
-        w.step(true);
-        assert_eq!(w.page, MENU_BAR + 1);
-        w.go(true);
+        assert!(w.choice_menu.is_none() && w.nav().len() == PAGES.len());
+        // The back arrow returns, and the sidebar's keys stop at the last page.
         w.go(true);
         assert_eq!(w.page, MENU_BAR);
-        w.page = LISTED - 1;
+        w.page = PAGES.len() - 1;
         w.step(true);
-        assert_eq!(w.page, LISTED - 1);
-        // A search finds what's there, listed under Menu Bar, by the page's name too.
-        let found: Vec<&str> = matches("clock").into_iter().map(|m| m.1).collect();
-        assert!(found.contains(&"Show the date") && found.contains(&"Show seconds"));
+        assert_eq!(w.page, PAGES.len() - 1);
+        // A search finds what's there.
         type_in(&mut w, "show seconds");
-        assert_eq!(w.results[0].0, Entry::Page(MENU_BAR));
+        assert_eq!(w.results[0].0, Entry::Page(CLOCK));
         w.enter();
         assert_eq!(w.page, CLOCK);
         assert_eq!(w.found, Some(Control::Feature(Feature::ClockSeconds)));
@@ -6963,7 +6615,7 @@ mod tests {
             for p in &laid.rows {
                 assert!(p.row.bottom() <= laid.bottom);
                 assert!(p.target.right() <= (WIDTH - GUTTER) * w.scale);
-                assert!(p.target.left() > SIDEBAR + GUTTER);
+                assert!(p.target.left() >= SIDEBAR + GUTTER);
             }
         }
     }
@@ -7080,7 +6732,7 @@ mod tests {
         }
         assert!(stacked >= 7);
         // With room they stay beside their names.
-        w.width = WIDTH;
+        w.width = 1000.0;
         w.page = PAGES
             .iter()
             .position(|p| p.name == "Desktop & Dock")
@@ -7088,7 +6740,7 @@ mod tests {
         let rows = w.layout().rows;
         let side = rows
             .iter()
-            .find(|p| p.control == Control::Scene(Scene::DockSide))
+            .find(|p| p.control == Control::Scene(Scene::Minimize))
             .unwrap();
         assert!(side.target.top() < side.row.top() + ROW * w.scale);
     }
@@ -7170,7 +6822,7 @@ mod tests {
         w.go(true);
         assert_eq!(w.page, 2);
         // They are buttons, not part of the strip that drags the window.
-        let (x, y) = (w.column().0 + 5.0, ARROWS_TOP + 5.0);
+        let (x, y) = (w.column().1 - ARROWS.0 + 5.0, ARROWS_TOP + 5.0);
         assert_eq!(w.arrow_at(x, y), Some(true));
         assert_eq!(w.arrow_at(x + ARROWS.0 / 2.0, y), Some(false));
         assert_eq!(
@@ -7220,13 +6872,8 @@ mod tests {
         assert!(w.in_search(60.0, HEADER + 1.0));
         assert_eq!(w.hit_test(60.0, HEADER + 1.0, true), HTCLIENT);
         assert_eq!(w.entry_at(60.0, LIST_TOP + 1.0), Some(0));
-        // The gap between two groups is nobody's.
         assert_eq!(w.entry_at(60.0, LIST_TOP + NAV_ROW + 1.0), Some(1));
-        assert_eq!(w.entry_at(60.0, LIST_TOP + 2.0 * NAV_ROW + 1.0), None);
-        assert_eq!(
-            w.entry_at(60.0, LIST_TOP + 2.0 * NAV_ROW + GROUP_GAP + 1.0),
-            Some(2)
-        );
+        assert_eq!(w.entry_at(60.0, LIST_TOP + 8.0 * NAV_ROW + 1.0), Some(8));
         // Every page is in view in the smallest window.
         assert!(w.nav_height() <= MIN_SIZE.1 - LIST_TOP - FOOT);
     }
@@ -7279,6 +6926,48 @@ mod tests {
                 .unwrap();
         }
         crate::theme::set_dark(true);
+    }
+
+    /// Draws the Dock's page beside the design's.
+    #[test]
+    #[ignore = "writes target/coast/settings-*.png"]
+    fn preview_design() {
+        crate::glass::set_on(true);
+        let mut w = window();
+        w.scale = 1.25;
+        w.search.caret_on = false;
+        w.width = WIDTH * 1.25;
+        w.height = HEIGHT * 1.25;
+        w.values.settings.icon_size = 40.0;
+        w.page = page("Desktop & Dock");
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            let bar = crate::glass::Bar {
+                left: 0.0,
+                top: 0.0,
+                width: w.width.round(),
+                height: w.height.round(),
+                radius: 10.0,
+            };
+            // Windows draws the glass itself here.
+            let clear = crate::glass::Look {
+                tint: ([0; 4], [255, 255, 255, 0]),
+                ..crate::glass::PANEL
+            };
+            let picture = w.draw().unwrap();
+            crate::reference::compare(
+                "settings",
+                "settings",
+                &picture,
+                (285, 124),
+                &[(bar, clear)],
+            );
+            w.scroll = 100_000.0;
+            w.clamp_scroll();
+            let picture = w.draw().unwrap();
+            crate::reference::compare("settings-end", "", &picture, (285, 124), &[(bar, clear)]);
+            w.scroll = 0.0;
+        }
     }
 
     /// Renders every page to `settings-<n>.png`, to look at without opening the window.

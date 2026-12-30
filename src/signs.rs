@@ -53,6 +53,10 @@ pub enum Sign {
     Task,
     Timer,
     Wifi,
+    /// Its parts: the dot with the lowest arc, the one over that, and the highest.
+    WifiLow,
+    WifiMiddle,
+    WifiHigh,
     Wired,
 }
 
@@ -120,6 +124,9 @@ impl Sign {
             Sign::Task => "M2 5h12v10H2Zm16 4h4v10H8v-1",
             Sign::Timer => "M20 14a8 8 0 1 1-16 0 8 8 0 0 1 16 0M10 2h4m-2 4V2m6 6 2-2m-8 8 3-4",
             Sign::Wifi => "M2 8Q12-1 22 8M5.5 12Q12 6 18.5 12M9 16q3-3 6 0M12 19h.1",
+            Sign::WifiLow => "M9 16q3-3 6 0M12 19h.1",
+            Sign::WifiMiddle => "M5.5 12Q12 6 18.5 12",
+            Sign::WifiHigh => "M2 8Q12-1 22 8",
             Sign::Wired => "M9 3h6v5H9ZM3 16h6v5H3ZM15 16h6v5h-6ZM12 8v4M6 16v-4h12v4",
         }
     }
@@ -149,7 +156,7 @@ pub fn draw(canvas: &mut Pixmap, sign: Sign, cx: f32, cy: f32, size: f32, ink: C
     let stroke = Stroke {
         width: match sign {
             _ if sign.solid() => 1.0,
-            Sign::Wifi => 2.6,
+            Sign::Wifi | Sign::WifiLow | Sign::WifiMiddle | Sign::WifiHigh => 2.6,
             _ => 1.9,
         },
         line_cap: LineCap::Round,
@@ -300,7 +307,10 @@ fn arc(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), r: f32, large: 
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 46] = [
+    const ALL: [Sign; 49] = [
+        Sign::WifiLow,
+        Sign::WifiMiddle,
+        Sign::WifiHigh,
         Sign::Calculator,
         Sign::Code,
         Sign::Film,

@@ -581,9 +581,9 @@ mod tests {
         let gone_and_left = |elapsed| times(elapsed, 1499.0);
         assert_eq!(
             gone_and_left(1462.4),
-            ("24:22".to_owned(), "-0:37".to_owned())
+            ("24:22".to_owned(), "\u{2212}0:37".to_owned())
         );
-        assert_eq!(gone_and_left(1600.0).1, "-0:00");
+        assert_eq!(gone_and_left(1600.0).1, "\u{2212}0:00");
     }
 
     #[test]

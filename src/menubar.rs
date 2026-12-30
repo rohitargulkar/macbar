@@ -22,6 +22,7 @@ use crate::devices::Kind;
 use crate::render::Canvas;
 use crate::render::rounded_rect;
 use crate::settings::Extra;
+use crate::signs::Sign;
 use crate::stats::{Usage, speed_text};
 use crate::status::{Battery, Network, Status, Volume};
 use crate::surface::Surface;
@@ -1414,7 +1415,7 @@ impl MenuBar {
             if self.glass.shows() && !self.lens.solid() {
                 paint.set_color(Color::from_rgba8(0, 0, 0, 1));
             } else {
-                paint.set_color(crate::theme::rgba([22, 22, 26, 238], [246, 246, 248, 240]));
+                paint.set_color(crate::theme::sheet());
             }
             if let Some(bar) = Rect::from_xywh(0.0, 0.0, width, height) {
                 canvas.fill_rect(bar, &paint, Transform::identity(), None);
@@ -1424,37 +1425,32 @@ impl MenuBar {
         self.items.clear();
         self.pieces.clear();
         let s = self.scale;
-        let pad = 10.0 * s;
+        let pad = 8.0 * s;
         let edge = 8.0 * s;
 
         // Left: the system mark, then the app name.
-        let mark = 14.0 * s;
+        let mark = 17.0 * s;
         let mut x = edge;
         self.add_item(canvas, Item::System, x, x + mark + 2.0 * pad);
         // The mark has a little of the room beside it, over the same middle.
         let middle = x + pad + mark / 2.0;
         match &self.mark {
             Some(own) => own.draw(canvas, middle, height / 2.0, PICTURE * s),
-            None => crate::glyphs::anchor(
-                canvas,
-                middle,
-                height / 2.0,
-                PICTURE * s,
-                crate::theme::ink(235),
-            ),
+            None => {
+                let ink = crate::theme::ink(255);
+                crate::signs::draw(canvas, Sign::Anchor, middle, height / 2.0, mark, ink);
+            }
         }
         x += mark + 2.0 * pad;
-        if let Some((text, used)) = self.text(&self.app_name.clone(), true) {
-            self.add_item(canvas, Item::App, x, x + used + 2.0 * pad);
-            draw_text(canvas, &text, x + pad, height);
-        }
-        let name = self.items.last().map_or(0.0, |&(.., right)| right);
+        // The name is drawn last, in the room that's left.
+        let app = self.text(&self.app_name.clone(), true);
+        let name = x + app.as_ref().map_or(0.0, |(_, used)| used + 2.0 * pad);
 
         // Right: the clock, then the status icons to its left.
         let mut right = width - edge;
         let mid = height / 2.0;
         let spacing = SPACING * s;
-        if let Some((text, used)) = self.text(&self.clock.clone(), false) {
+        if let Some((text, used)) = self.text(&self.clock.clone(), true) {
             let x = self.slot(canvas, Item::Clock, &mut right, used);
             draw_text(canvas, &text, x, height);
         }
@@ -1483,20 +1479,20 @@ impl MenuBar {
         }
         // Control Center, left of the clock and its dots as on macOS.
         if self.parts.control_center {
-            let wide = crate::glyphs::SWITCHES * s;
+            let wide = 18.0 * s;
             let x = self.slot(canvas, Item::ControlCenter, &mut right, wide);
-            let ink = crate::theme::ink(235);
-            crate::glyphs::switches(canvas, x + wide / 2.0, mid, s, ink);
+            let ink = crate::theme::ink(255);
+            crate::signs::draw(canvas, Sign::Sliders, x + wide / 2.0, mid, wide, ink);
         }
         // From here on the items can be dragged. They are drawn in the bar's own order, and
         // put in the user's at the end.
         let fixed = self.items.len();
         right = self.whole(right);
         if self.parts.spotlight {
-            let wide = crate::glyphs::MAGNIFIER * s;
+            let wide = 17.0 * s;
             let x = self.slot(canvas, Item::Spotlight, &mut right, wide);
-            let ink = crate::theme::ink(235);
-            crate::glyphs::magnifier(canvas, x + wide / 2.0, mid, s, ink);
+            let ink = crate::theme::ink(255);
+            crate::signs::draw(canvas, Sign::Search, x + wide / 2.0, mid, wide, ink);
         }
         if let Some(status) = self.status.filter(|_| self.parts.status) {
             if let Some(volume) = status.volume.filter(|_| self.parts.volume) {
@@ -1646,7 +1642,28 @@ impl MenuBar {
         }
         self.tray = tray;
         self.rearrange(canvas, fixed);
+        if let Some((text, used)) =
+            app.and_then(|whole| self.name_within(whole, right - x - 2.0 * pad))
+        {
+            self.add_item(canvas, Item::App, x, x + used + 2.0 * pad);
+            draw_text(canvas, &text, x + pad, height);
+            // Left to right, as they stand.
+            self.items[1..].rotate_right(1);
+        }
         self.words.get_mut().retain(|words| words.used);
+    }
+
+    /// The app's name, `whole` as drawn, or as much of it as goes in `room` on a bar so full
+    /// that its other items need the rest.
+    fn name_within(&self, whole: (Rc<Pixmap>, f32), room: f32) -> Option<(Rc<Pixmap>, f32)> {
+        if whole.1 <= room {
+            return Some(whole);
+        }
+        let most = (self.app_name.chars().count() as f32 * room / whole.1) as usize;
+        (2..=most).rev().find_map(|most| {
+            let cut = self.text(&shorten(&self.app_name, most), true)?;
+            (cut.1 <= room).then_some(cut)
+        })
     }
 
     /// Puts the pieces, all drawn by now, in the user's order: each one's strip of the bar
@@ -1721,24 +1738,21 @@ impl MenuBar {
             })
     }
 
-    /// The charge: the battery, with the percentage inside it if that's asked for.
+    /// The charge: the battery, after the percentage if that's asked for.
     fn paint_battery(&mut self, canvas: &mut Pixmap, right: &mut f32, battery: Battery) {
         let s = self.scale;
         let height = canvas.height() as f32;
-        if self.parts.battery_percent {
-            let number = self.text_at(&battery.percent.to_string(), 10.0, true);
-            let Some((number, used)) = number else {
-                return;
-            };
-            let wide = crate::glyphs::BATTERY * s;
-            let x = self.slot(canvas, Item::Battery, right, wide);
-            let level = battery.percent as f32 / 100.0;
-            let colours = (charge_colour(battery), crate::theme::ink(110));
-            crate::glyphs::battery(canvas, x, s, level, colours, (&*number, used));
-        } else {
-            let x = self.slot(canvas, Item::Battery, right, 24.0 * s);
-            draw_battery(canvas, x, height / 2.0, s, battery);
+        let words = format!("{}%", battery.percent);
+        let words = match self.parts.battery_percent {
+            true => self.text(&words, true),
+            false => None,
+        };
+        let before = words.as_ref().map_or(0.0, |(_, used)| used + 6.0 * s);
+        let x = self.slot(canvas, Item::Battery, right, before + 24.0 * s);
+        if let Some((words, _)) = words {
+            draw_text(canvas, &words, x, height);
         }
+        draw_battery(canvas, x + before, height / 2.0, s, battery);
     }
 
     /// The processor, memory and network, each as two small lines: its name over its share,
@@ -1784,26 +1798,18 @@ impl MenuBar {
     /// Records `item`'s place and highlights it if its menu is open.
     fn add_item(&mut self, canvas: &mut Pixmap, item: Item, left: f32, right: f32) {
         self.items.push((item, left, right));
-        let alpha = if self.open == Some(item) {
-            50
-        } else if self.lit(item) {
-            28
+        // Under the pointer, and more so while its menu is open or it's dragged.
+        let colour = if self.open == Some(item) || self.lit(item) {
+            crate::theme::pressed()
+        } else if self.hovered == Some(item) {
+            crate::theme::hover()
         } else {
             return;
         };
-        let inset = 3.0 * self.scale;
-        let height = canvas.height() as f32;
-        if let Some(shape) = rounded_rect(
-            left,
-            inset,
-            right - left,
-            height - 2.0 * inset,
-            5.0 * self.scale,
-        ) {
-            let mut paint = Paint::default();
-            paint.set_color(crate::theme::ink(crate::theme::pick(alpha, alpha * 3 / 4)));
-            canvas.fill_shape(&shape, &paint);
-        }
+        let inset = 2.0 * self.scale;
+        let height = canvas.height() as f32 - 2.0 * inset;
+        let r = 7.0 * self.scale;
+        crate::render::fill_rounded(canvas, left, inset, right - left, height, r, colour);
     }
 
     /// Takes room left of `right` for an item at the bar's right that draws `width` pixels
@@ -2229,7 +2235,7 @@ pub fn wifi_bars(quality: u32) -> usize {
 
 /// Wi-Fi lit by signal strength, or the mark for a cable; all dimmed when offline.
 fn draw_network(canvas: &mut Pixmap, cx: f32, mid: f32, s: f32, network: Network) {
-    let (lit, dim) = (crate::theme::ink(235), crate::theme::ink(70));
+    let (lit, dim) = (crate::theme::ink(255), crate::theme::ink(70));
     let bars = match network {
         Network::Wired => return crate::glyphs::wired(canvas, cx, mid, s, lit),
         Network::WiFi(q) => wifi_bars(q),
@@ -2707,7 +2713,7 @@ mod hiding_tests {
     /// icons to drag.
     fn bar_to_drag(scale: f32) -> MenuBar {
         let mut bar = MenuBar::new(HWND::default(), scale);
-        bar.monitor = area(0, 0, 1200, 800);
+        bar.monitor = area(0, 0, (1200.0 * scale) as i32, 800);
         (bar.parts.volume, bar.parts.language) = (true, true);
         bar.language = "EN".to_owned();
         bar.clock = "Fri 4 Dec 23:45".to_owned();
@@ -3416,7 +3422,7 @@ mod hiding_tests {
     }
 
     #[test]
-    fn the_percentage_goes_inside_the_battery_or_is_left_out() {
+    fn the_percentage_stands_before_the_battery_or_is_left_out() {
         let scale = 2.0;
         let mut bar = MenuBar::new(HWND::default(), scale);
         let wide = |bar: &mut MenuBar| {
@@ -3435,10 +3441,11 @@ mod hiding_tests {
                 charging: false,
             }),
         });
-        let inside = wide(&mut bar);
-        assert_eq!(inside, (crate::glyphs::BATTERY + SPACING) * scale);
+        let both = wide(&mut bar);
         bar.parts.battery_percent = false;
-        assert_eq!(wide(&mut bar), (24.0 + SPACING) * scale);
+        let alone = wide(&mut bar);
+        assert_eq!(alone, (24.0 + SPACING) * scale);
+        assert!(both > alone + 24.0 * scale);
     }
 
     /// Draws the battery at several charges, at 100% and 200% in the dark and light looks, to
@@ -3633,6 +3640,46 @@ mod hiding_tests {
         sheet.save_png("target/own-bar.png").unwrap();
     }
 
+    /// Draws the bar beside the design's.
+    #[test]
+    #[ignore = "writes target/coast/bar-*.png"]
+    fn preview_design() {
+        crate::glass::set_on(true);
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            let mut bar = MenuBar::new(HWND::default(), 1.25);
+            bar.app_name = "File Pilot".to_owned();
+            bar.clock = "Tue Dec 29  9:41 PM".to_owned();
+            bar.status = Some(Status {
+                network: crate::status::Network::WiFi(90),
+                wifi: None,
+                wired: false,
+                volume: None,
+                headphones: false,
+                battery: Some(Battery {
+                    percent: 82,
+                    charging: false,
+                }),
+            });
+            let mut canvas = Pixmap::new(1600, 35).unwrap();
+            bar.paint(&mut canvas);
+            let place = crate::glass::Bar {
+                left: 0.0,
+                top: 0.0,
+                width: 1600.0,
+                height: 35.0,
+                radius: 0.0,
+            };
+            let sheets = [(place, crate::glass::MENU_BAR)];
+            for (name, at, wide) in [("bar-left", 0, 420), ("bar-right", 1130, 470)] {
+                let part = tiny_skia::IntRect::from_xywh(at, 0, wide, 35).unwrap();
+                let part = canvas.clone_rect(part).unwrap();
+                crate::reference::compare(name, "widgets", &part, (at, 0), &sheets);
+            }
+        }
+        crate::glass::set_on(false);
+    }
+
     /// Steps the bar with the pointer at `(x, y)` until it stops sliding.
     fn settle(bar: &mut MenuBar, x: i32, y: i32) {
         for _ in 0..40 {
@@ -3805,6 +3852,11 @@ mod hiding_tests {
                     let before = bar.middle_room(true, true);
                     bar.set_island(true, true, Some((0.0, 10.0)));
                     let after = bar.middle_room(true, true);
+                    if before.1 < 0.0 {
+                        // So full that the app's name is cut short: no island either way.
+                        assert!(after.1 < 0.0, "{before:?} {after:?}");
+                        continue;
+                    }
                     assert!((before.0 - after.0).abs() < 1.0);
                     assert!((before.1 - after.1).abs() < 1.0, "{before:?} {after:?}");
                     // And it's the room there is in the bar as drawn without them.

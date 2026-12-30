@@ -2,12 +2,13 @@
 //! `s` is the screen's scale, and each is sized for a menu bar at 100%.
 
 use tiny_skia::{
-    BlendMode, Color, FillRule, LineCap, LineJoin, Mask, Paint, PathBuilder, Pixmap, PixmapPaint,
-    Rect, Stroke, Transform,
+    BlendMode, Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, Rect,
+    Stroke, Transform,
 };
 
 use crate::devices::Kind;
 use crate::render::{circle, rounded_rect};
+use crate::signs::Sign;
 
 fn paint(ink: Color) -> Paint<'static> {
     let mut paint = Paint {
@@ -58,55 +59,6 @@ pub const HEADPHONES: f32 = 14.4;
 pub const MOUSE: f32 = 10.0;
 pub const DISPLAY: f32 = 16.0;
 pub const TIMER: f32 = 14.0;
-pub const BATTERY: f32 = 27.5;
-
-/// Macbar's mark: the anchor of its icon, `size` pixels square around `(cx, cy)`.
-pub fn anchor(canvas: &mut Pixmap, cx: f32, cy: f32, size: f32, ink: Color) {
-    // Drawn on a grid of 16 by 16.
-    let k = size / 16.0;
-    let at = Transform::from_scale(k, k).post_translate(cx - 8.0 * k, cy - 8.0 * k);
-    let paint = paint(ink);
-    let line = |canvas: &mut Pixmap, path: PathBuilder, width: f32| {
-        let round = Stroke {
-            width,
-            line_cap: LineCap::Round,
-            line_join: LineJoin::Round,
-            ..Stroke::default()
-        };
-        if let Some(path) = path.finish() {
-            canvas.stroke_path(&path, &paint, &round, at, None);
-        }
-    };
-    // The ring, the shank and the crossbar.
-    let mut ring = PathBuilder::new();
-    ring.push_circle(8.0, 2.7, 1.8);
-    line(canvas, ring, 1.4);
-    let mut shank = PathBuilder::new();
-    shank.move_to(8.0, 4.8);
-    shank.line_to(8.0, 14.2);
-    line(canvas, shank, 2.0);
-    let mut crossbar = PathBuilder::new();
-    crossbar.move_to(5.0, 7.0);
-    crossbar.line_to(11.0, 7.0);
-    line(canvas, crossbar, 1.6);
-    let mut arms = PathBuilder::new();
-    arms.move_to(2.6, 10.0);
-    arms.cubic_to(2.9, 12.7, 5.3, 14.3, 8.0, 14.3);
-    arms.cubic_to(10.7, 14.3, 13.1, 12.7, 13.4, 10.0);
-    line(canvas, arms, 1.8);
-    // A barb at the end of each arm, filled and then outlined to round its corners.
-    for (tip, side) in [(2.6, -1.0), (13.4, 1.0)] {
-        let mut barb = PathBuilder::new();
-        barb.move_to(tip, 8.2);
-        barb.line_to(tip + side * 1.7, 11.0);
-        barb.line_to(tip - side * 1.9, 11.0);
-        barb.close();
-        line(canvas, barb.clone(), 0.8);
-        if let Some(barb) = barb.finish() {
-            canvas.fill_path(&barb, &paint, FillRule::Winding, at, None);
-        }
-    }
-}
 
 /// A thin arrowhead around `(cx, cy)`, pointing left or right.
 pub fn chevron(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color, left: bool) {
@@ -129,26 +81,15 @@ pub fn magnifier(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     stroke(canvas, glass, ink, LINE * s);
 }
 
-/// Wi-Fi as a solid fan: a wedge and two thick arcs above it, `bars` of the three lit from the
-/// bottom up and the rest dim. 17.5 wide and 12.5 tall around `(cx, cy)`.
+/// Wi-Fi: a dot under three arcs, the lowest with it, `bars` of the three lit from the bottom up
+/// and the rest dim. 18 square around `(cx, cy)`.
 pub fn wifi(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, bars: usize, lit: Color, dim: Color) {
-    let apex = cy + 6.25 * s;
-    let shade = |part: usize| if part < bars { lit } else { dim };
-
-    let mut wedge = PathBuilder::new();
-    wedge.move_to(cx, apex);
-    for i in 0..=12 {
-        let angle = (47.0 + 86.0 * i as f32 / 12.0f32).to_radians();
-        let r = 4.2 * s;
-        wedge.line_to(cx + r * angle.cos(), apex - r * angle.sin());
-    }
-    wedge.close();
-    fill(canvas, wedge, shade(0));
-
-    for (part, radius) in [(1, 7.1), (2, 11.2)] {
-        let mut arc = PathBuilder::new();
-        crate::render::arc(&mut arc, cx, apex, radius * s, 49.0, 131.0, 24);
-        stroke(canvas, arc, shade(part), 2.4 * s);
+    for (part, sign) in [Sign::WifiLow, Sign::WifiMiddle, Sign::WifiHigh]
+        .into_iter()
+        .enumerate()
+    {
+        let ink = if part < bars { lit } else { dim };
+        crate::signs::draw(canvas, sign, cx, cy, 18.0 * s, ink);
     }
 }
 
@@ -613,80 +554,6 @@ pub fn switches(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     place(canvas, &picture, x, y);
 }
 
-/// The battery as macOS shows its percentage: a solid pill lit as far as `level`, from 0 to 1,
-/// and dim beyond, with the number cut out of it. `number` is a mask of the text and how wide
-/// the text is within it. The pill's left edge is at `left`.
-pub fn battery(
-    canvas: &mut Pixmap,
-    left: f32,
-    s: f32,
-    level: f32,
-    (lit, dim): (Color, Color),
-    (number, used): (&Pixmap, f32),
-) {
-    let (body, h) = (25.0 * s, 12.0 * s);
-    let w = BATTERY * s;
-    let middle = canvas.height() as f32 / 2.0;
-    let Some((mut picture, x, y)) = scratch(w, h, left + w / 2.0, middle) else {
-        return;
-    };
-    let (start, top) = (left - x, middle - y - h / 2.0);
-    let Some(shape) = rounded_rect(start, top, body, h, 4.0 * s) else {
-        return;
-    };
-    picture.fill_path(
-        &shape,
-        &paint(dim),
-        FillRule::Winding,
-        Transform::identity(),
-        None,
-    );
-    // The same shape again, showing only as far as the charge reaches.
-    let charged = Rect::from_xywh(start, top, body * level.clamp(0.1, 1.0), h);
-    if let (Some(charged), Some(mut mask)) = (charged, Mask::new(picture.width(), picture.height()))
-    {
-        let area = PathBuilder::from_rect(charged);
-        mask.fill_path(&area, FillRule::Winding, true, Transform::identity());
-        picture.fill_path(
-            &shape,
-            &paint(lit),
-            FillRule::Winding,
-            Transform::identity(),
-            Some(&mask),
-        );
-    }
-    if let Some(nub) = rounded_rect(
-        start + body + s,
-        top + h / 2.0 - 2.0 * s,
-        1.5 * s,
-        4.0 * s,
-        0.7 * s,
-    ) {
-        let ink = if level >= 1.0 { lit } else { dim };
-        picture.fill_path(
-            &nub,
-            &paint(ink),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-    let text_x = (left + (body - used) / 2.0).round() - x;
-    let text_y = ((canvas.height() as f32 - number.height() as f32) / 2.0).floor() - y;
-    picture.draw_pixmap(
-        text_x as i32,
-        text_y as i32,
-        number.as_ref(),
-        &PixmapPaint {
-            blend_mode: BlendMode::DestinationOut,
-            ..PixmapPaint::default()
-        },
-        Transform::identity(),
-        None,
-    );
-    place(canvas, &picture, x, y);
-}
-
 /// How wide the language's box is: 21, or wider for a code of three letters or more.
 pub fn input_box_width(used: f32, s: f32) -> f32 {
     (used + 5.0 * s).max(21.0 * s)
@@ -816,7 +683,9 @@ mod tests {
             let (wide, tall) = ((right - left) as f32 / 8.0, (bottom - top) as f32 / 8.0);
             let off = (top + bottom) as f32 / 16.0 - 16.0;
             assert!((10.0..=14.5).contains(&tall), "{name} is {tall} tall");
-            assert!(off.abs() < 0.2, "{name} is {off} below the middle");
+            // Wi-Fi stands where the design has it: its waves above the middle, its dot below.
+            let most = if name == "wifi" { 0.6 } else { 0.2 };
+            assert!(off.abs() < most, "{name} is {off} below the middle");
             // The menu bar leaves each as much room as it draws.
             let room = match name {
                 "magnifier" => MAGNIFIER,

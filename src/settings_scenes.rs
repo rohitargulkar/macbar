@@ -27,8 +27,6 @@ pub const CELL: f32 = 120.0;
 /// What a row of pictures chooses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
-    /// Which edge of the screen the Dock stands on.
-    DockSide,
     /// How a window goes into the Dock.
     Minimize,
     /// When pointing at an app shows its windows.
@@ -46,7 +44,6 @@ impl Scene {
 
     pub fn label(self, i: usize) -> &'static str {
         match self {
-            Scene::DockSide => DockSide::ALL[i].label(),
             Scene::Minimize => MinimizeEffect::ALL[i].label(),
             Scene::Previews => PreviewWhen::ALL[i].label(),
             Scene::DockHiding | Scene::BarHiding => Hiding::ALL[i].label(),
@@ -58,7 +55,6 @@ impl Scene {
     /// the Dock always.
     pub fn picked(self, settings: &Settings, dock_hides: bool) -> usize {
         match self {
-            Scene::DockSide => DockSide::ALL.iter().position(|s| *s == settings.dock_side),
             Scene::Minimize => {
                 let now = MinimizeEffect::of(&settings.features);
                 MinimizeEffect::ALL.iter().position(|e| *e == now)
@@ -86,7 +82,6 @@ impl Scene {
 
     pub fn set(self, settings: &mut Settings, dock_hides: &mut bool, i: usize) {
         match self {
-            Scene::DockSide => settings.dock_side = DockSide::ALL[i],
             Scene::Minimize => MinimizeEffect::ALL[i].set(&mut settings.features),
             Scene::Previews => PreviewWhen::ALL[i].set(&mut settings.features),
             Scene::DockHiding => {
@@ -211,7 +206,8 @@ pub fn bar_background(s: f32, blurred: bool, dark: bool) -> Option<Pixmap> {
 }
 
 /// The Dock preview's size in points: a screen with a Dock standing as the settings say.
-pub const DOCK_PREVIEW: (f32, f32) = (420.0, 150.0);
+/// It's as wide as the page, and this tall.
+pub const DOCK_PREVIEW: f32 = 120.0;
 /// How deep, in points, the Dock's own picture is: its bar and the icons that grow out of it.
 const DOCK_DEPTH: f32 = 112.0;
 /// A preview icon is this part of a real one's size.
@@ -242,8 +238,8 @@ const APP_COLOURS: [(u8, u8, u8); 9] = [
 
 /// A screen with the Dock as it is set up: its side, the size of its icons, how much the one
 /// under the pointer grows, and the indicators, badges, recent apps and other items it has.
-pub fn dock_preview(s: f32, settings: &Settings, dark: bool) -> Option<Pixmap> {
-    let (w, h) = DOCK_PREVIEW;
+pub fn dock_preview(s: f32, w: f32, settings: &Settings, dark: bool) -> Option<Pixmap> {
+    let h = DOCK_PREVIEW;
     let mut canvas = Pixmap::new((w * s).round() as u32, (h * s).round() as u32)?;
     wallpaper(&mut canvas, s, dark)?;
     if settings.has(Feature::ShowMenuBar) {
@@ -253,10 +249,10 @@ pub fn dock_preview(s: f32, settings: &Settings, dark: bool) -> Option<Pixmap> {
     let pane = if dark { grey(18, 150) } else { grey(255, 170) };
     fill_rounded(
         &mut canvas,
-        150.0 * s,
-        26.0 * s,
+        (w / 2.0 - 60.0) * s,
+        18.0 * s,
         120.0 * s,
-        62.0 * s,
+        48.0 * s,
         7.0 * s,
         pane,
     );
@@ -586,16 +582,8 @@ pub fn picture(s: f32, scene: Scene, i: usize, dark: bool) -> Option<Pixmap> {
     fill(&mut canvas, w - 11.0, 3.0, 7.0, 3.0, 1.5, bar);
     let window = if dark { grey(66, 255) } else { grey(252, 255) };
     let line = if dark { grey(255, 60) } else { grey(0, 45) };
-    let side = match scene {
-        Scene::DockSide => DockSide::ALL[i],
-        _ => DockSide::Bottom,
-    };
     // A window, with its three lights and a couple of lines in it.
-    let (wx, wy, ww, wh) = match side {
-        DockSide::Left => (22.0, 12.0, 62.0, 34.0),
-        DockSide::Bottom => (22.0, 10.0, 64.0, 28.0),
-        DockSide::Right => (24.0, 12.0, 62.0, 34.0),
-    };
+    let (wx, wy, ww, wh) = (22.0, 10.0, 64.0, 28.0);
     let draw_window = |canvas: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, alpha: f32| {
         let mut c = window;
         c.apply_opacity(alpha);
@@ -622,9 +610,8 @@ pub fn picture(s: f32, scene: Scene, i: usize, dark: bool) -> Option<Pixmap> {
         }
     };
     // The Dock and the middle icon, which the choice is about.
-    let dock = dock(&mut canvas, s, side, dark);
+    let dock = dock(&mut canvas, s, DockSide::Bottom, dark);
     match scene {
-        Scene::DockSide => draw_window(&mut canvas, wx, wy, ww, wh, 1.0),
         Scene::Minimize => {
             let (tx, ty) = dock.middle;
             match MinimizeEffect::ALL[i] {
@@ -1250,9 +1237,9 @@ mod tests {
                     settings.features.set(feature, on);
                 }
                 for dark in [false, true] {
-                    let picture = dock_preview(1.5, &settings, dark).unwrap();
-                    assert_eq!(picture.width(), (DOCK_PREVIEW.0 * 1.5).round() as u32);
-                    assert_eq!(picture.height(), (DOCK_PREVIEW.1 * 1.5).round() as u32);
+                    let picture = dock_preview(1.5, 500.0, &settings, dark).unwrap();
+                    assert_eq!(picture.width(), (500.0f32 * 1.5).round() as u32);
+                    assert_eq!(picture.height(), (DOCK_PREVIEW * 1.5).round() as u32);
                 }
             }
         }
@@ -1267,7 +1254,7 @@ mod tests {
         large.icon_size = 80.0;
         // Count the pixels in the bottom rows that aren't the wallpaper's own.
         let lit = |settings: &Settings| {
-            let picture = dock_preview(1.0, settings, true).unwrap();
+            let picture = dock_preview(1.0, 500.0, settings, true).unwrap();
             let (w, h) = (picture.width() as usize, picture.height() as usize);
             let data = picture.data();
             (0..h)
@@ -1304,8 +1291,7 @@ mod tests {
         }
     }
 
-    const ALL: [Scene; 6] = [
-        Scene::DockSide,
+    const ALL: [Scene; 5] = [
         Scene::Minimize,
         Scene::Previews,
         Scene::DockHiding,

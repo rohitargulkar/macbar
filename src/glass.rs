@@ -90,7 +90,7 @@ pub const DOCK: Look = Look {
 /// The menu bar: thin too, but for its words, with no edge, which would run along the
 /// screen's own.
 pub const MENU_BAR: Look = Look {
-    tint: ([11, 16, 37, 120], [250, 250, 255, 120]),
+    tint: ([11, 16, 37, 100], [250, 250, 255, 84]),
     rim: false,
     shadow: None,
     saturation: 1.45,
@@ -627,10 +627,33 @@ impl IGraphicsEffectD2D1Interop_Impl for ColourMatrix_Impl {
     }
 }
 
+thread_local! {
+    /// The windows that have been given a backdrop, and whether each has it now and for dark.
+    static BACKDROPS: std::cell::RefCell<Vec<(isize, bool, bool)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Sees to it that an ordinary window has Windows' acrylic behind it while there's glass, in the
+/// look there is. For its painting to call: it does something only when that has changed.
+pub fn keep_backdrop(window: HWND) {
+    let wanted = (window.0 as isize, on(), crate::theme::dark());
+    let kept = BACKDROPS.with_borrow_mut(|all| {
+        let kept = all.contains(&wanted);
+        all.retain(|(other, ..)| *other != wanted.0);
+        // A few at most, and a number may be another window's by then.
+        all.truncate(3);
+        all.insert(0, wanted);
+        kept
+    });
+    if !kept {
+        backdrop(window, wanted.1);
+    }
+}
+
 /// Gives an ordinary window, such as Settings, Windows 11's own acrylic behind everything it
 /// draws see-through, in Macbar's light or dark; with `on` false, puts it back as it was:
 /// solid, with dark edges.
-pub fn backdrop(window: HWND, on: bool) {
+fn backdrop(window: HWND, on: bool) {
     use windows::Win32::Graphics::Dwm::{
         DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
         DWMWA_USE_IMMERSIVE_DARK_MODE, DwmExtendFrameIntoClientArea,
