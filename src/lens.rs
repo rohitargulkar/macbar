@@ -637,7 +637,7 @@ fn paint(canvas: &mut Pixmap, picture: &Picture, origin: POINT, bar: &Bar, style
     if picture.outdated() || !picture.holds(origin, bar) {
         return;
     }
-    let (on_dark, on_light) = crate::glass::RIM;
+    let (on_dark, on_light) = (70u8, 191u8);
     let rim = match (style.rim, picture.dark) {
         (false, _) => 0.0,
         (true, true) => f32::from(on_dark) / 255.0,

@@ -127,11 +127,8 @@ fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass:
     crate::render::fill_rounded(screen, left, top, w, h, r, tint);
     if look.rim {
         let edge = crate::render::rounded_rect(left + 0.5, top + 0.5, w - 1.0, h - 1.0, r).unwrap();
-        let (on_dark, on_light) = crate::glass::RIM;
-        let rim = crate::theme::rgba([255, 255, 255, on_dark], [255, 255, 255, on_light]);
-        let line = tiny_skia::Stroke::default();
-        let paint = crate::render::paint(rim);
-        screen.stroke_path(&edge, &paint, &line, Transform::identity(), None);
+        crate::design::sheen(screen, &shape, (top, h), 1.0);
+        crate::design::lit_edge(screen, &edge, (left, top, w, h), 1.0, 1.0);
     }
 }
 

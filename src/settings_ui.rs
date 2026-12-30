@@ -877,7 +877,7 @@ const INDENT: f32 = 14.0;
 const SUB_INDENT: f32 = 34.0;
 const TITLE_IN: f32 = 4.0;
 /// A card's corners.
-const CARD_RADIUS: f32 = 14.0;
+const CARD_RADIUS: f32 = 20.0;
 /// A row's height without a caption; its name and control sit halfway down.
 const ROW: f32 = 45.0;
 /// From one line of a caption to the next, and the caption's text size.

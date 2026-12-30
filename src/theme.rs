@@ -315,7 +315,7 @@ pub fn line() -> Color {
 
 /// Behind what the pointer is on, and what it presses.
 pub fn hover() -> Color {
-    rgba([255, 255, 255, 25], [11, 22, 52, 18])
+    rgba([255, 255, 255, 18], [11, 22, 52, 18])
 }
 
 pub fn pressed() -> Color {

@@ -1468,13 +1468,13 @@ impl State {
 
         // The cards, and the buttons, which are one each.
         for mark in &self.cards {
-            fill_mark(c, mark, crate::theme::group());
+            glass_mark(c, mark, s, crate::theme::group());
         }
         for mark in &self.marks {
             let target = mark.target.unwrap_or(Target::Back);
             match target {
-                Target::Done => fill_mark(c, mark, crate::theme::accent(255)),
-                _ if is_button(target) => fill_mark(c, mark, crate::theme::group()),
+                Target::Done => glass_mark(c, mark, s, crate::theme::accent(255)),
+                _ if is_button(target) => glass_mark(c, mark, s, crate::theme::group()),
                 // The switches light up themselves, and a slider has its knob.
                 _ if is_switch(target) || is_slider(target) => continue,
                 _ => {}
@@ -2039,6 +2039,12 @@ fn is_switch(target: Target) -> bool {
 
 fn is_slider(target: Target) -> bool {
     matches!(target, Target::Brightness(_) | Target::Volume)
+}
+
+/// `mark` as a piece of glass of its own.
+fn glass_mark(canvas: &mut Pixmap, mark: &Mark, s: f32, colour: Color) {
+    let [x, y, w, h] = mark.area;
+    crate::design::piece(canvas, (x, y, w, h), mark.corners[0], s, colour);
 }
 
 fn fill_mark(canvas: &mut Pixmap, mark: &Mark, colour: Color) {

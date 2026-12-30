@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use tiny_skia::{Color, PathBuilder, Pixmap};
 
 use super::{
-    Action, Content, GROWN, Island, Kind, Pill, SECOND, SMALL_TEXT, Spring, TALL, TEXT, between,
-    colour, rest, round_line,
+    Action, Content, GROWN, Island, Kind, Pill, SECOND, SMALL_TEXT, Spring, TALL, TEXT, TITLE_TEXT,
+    between, colour, rest, round_line,
 };
 use crate::devices;
 use crate::render::{Canvas, fill_rounded, paint};
@@ -452,29 +452,63 @@ impl Island {
                     self.write(canvas, &words, at, true, None, opacity);
                 }
                 let across = (pill.left + GROWN_FROM * s, right - (GROWN_END + 62.0) * s);
-                return self.paint_level_line(canvas, notice, across, middle, 8.0 * s);
+                let share = self.notices.line.at / 100.0;
+                let ink = if level.muted { GREY } else { PLAIN };
+                return super::live::gauge(canvas, across, (middle, 26.0), s, share, ink);
             }
             Notice::Battery { percent, power } => {
-                let (first, second) = match power {
-                    Power::PluggedIn => ("Plugged In", format!("{percent}%")),
-                    Power::Unplugged => ("On Battery", format!("{percent}%")),
-                    Power::Low => ("Low Battery", format!("{percent}% left")),
+                let (first, ink) = match power {
+                    Power::PluggedIn => ("Plugged In", GREEN),
+                    Power::Unplugged => ("On Battery", power.colour(*percent)),
+                    Power::Low => ("Low Battery", RED),
                 };
-                (first, second, power.colour(*percent))
+                if let Some(words) = self.words(first, TITLE_TEXT, true, 160.0) {
+                    let at = (pill.left + GROWN_FROM * s, middle - 14.0 * s);
+                    self.write(canvas, &words, at, false, None, 1.0);
+                }
+                if let Some(words) = self.words(&format!("{percent}%"), 20.0, true, 80.0) {
+                    let at = (right - GROWN_END * s, middle - 14.0 * s);
+                    self.write(canvas, &words, at, true, Some(ink), 1.0);
+                }
+                let across = (pill.left + GROWN_FROM * s, right - GROWN_END * s);
+                let share = f32::from(*percent) / 100.0;
+                return super::live::gauge(
+                    canvas,
+                    across,
+                    (middle + 14.0 * s, 18.0),
+                    s,
+                    share,
+                    ink,
+                );
             }
             Notice::Connected { name, charge, .. } => {
-                let charge = charge.map(|charge| format!(", {charge}%"));
-                let second = format!("Connected{}", charge.unwrap_or_default());
-                (name.as_str(), second, PLAIN)
+                // Its charge in a ring at the end.
+                if let Some(charge) = charge {
+                    let at = (right - 42.0 * s, middle);
+                    let ink = if *charge <= LOW[0] { RED } else { GREEN };
+                    charge_ring(canvas, at, s, f32::from(*charge) / 100.0, ink);
+                    if let Some(words) = self.words(&charge.to_string(), TEXT, true, 40.0) {
+                        let x = at.0 - words.1 / 2.0;
+                        self.write(canvas, &words, (x, middle), false, None, 1.0);
+                    }
+                }
+                (name.as_str(), "Connected".to_owned(), PLAIN)
             }
             Notice::Focus(on) => {
                 let second = if *on { "On" } else { "Off" };
                 ("Do Not Disturb", second.to_owned(), PLAIN)
             }
         };
-        let most = self.grown - GROWN_FROM - GROWN_END;
+        let ring = matches!(
+            notice,
+            Notice::Connected {
+                charge: Some(_),
+                ..
+            }
+        );
+        let most = self.grown - GROWN_FROM - if ring { 74.0 } else { GROWN_END };
         let x = pill.left + GROWN_FROM * s;
-        if let Some(words) = self.words(first, TEXT, true, most) {
+        if let Some(words) = self.words(first, TITLE_TEXT, true, most) {
             self.write(canvas, &words, (x, middle - 9.0 * s), false, None, 1.0);
         }
         let opacity = if ink == PLAIN { SECOND } else { 1.0 };
@@ -570,6 +604,17 @@ fn draw_sign(canvas: &mut Pixmap, notice: &Notice, cx: f32, cy: f32, s: f32) {
             crate::control::draw_moon(canvas, cx, cy, s, ink);
         }
     });
+}
+
+/// A device's charge as a ring, bigger than those round a sign.
+fn charge_ring(canvas: &mut Pixmap, (cx, cy): (f32, f32), s: f32, share: f32, ink: (u8, u8, u8)) {
+    for (share, ink) in [(1.0, colour(ink, 0.26)), (share, colour(ink, 1.0))] {
+        let mut path = PathBuilder::new();
+        crate::render::arc(&mut path, cx, cy, 20.0 * s, 90.0, 90.0 - 360.0 * share, 64);
+        if let Some(path) = path.finish() {
+            canvas.stroke_shape(&path, &paint(ink), &round_line(4.6 * s));
+        }
+    }
 }
 
 /// A ring round a circle's sign, lit clockwise from the top as far as `share`.

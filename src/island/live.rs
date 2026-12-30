@@ -1,0 +1,134 @@
+//! What the open island draws of something under way, after Apple's Live Activities: a gauge of
+//! ticks for what runs down or up, and a way with a mark that travels along it. Still pictures,
+//! drawn with the rest of the pill as its figures change, so they cost nothing in between.
+
+use tiny_skia::{Color, GradientStop, LinearGradient, Paint, Pixmap, Point, SpreadMode, Transform};
+
+use super::colour;
+use crate::render::{Canvas, circle, fill_rounded, rounded_rect};
+
+type Ink = (u8, u8, u8);
+
+/// A tick's thickness and the room to the next one, in units.
+const TICK: f32 = 4.0;
+const APART: f32 = 3.6;
+
+/// Seconds in a time left as "4:59" or "1:02:03".
+pub(super) fn seconds(left: &str) -> Option<u32> {
+    left.split(':')
+        .try_fold(0, |sum, part| Some(sum * 60 + part.parse::<u32>().ok()?))
+}
+
+/// Ticks from `from` to `to`, `tall` high round `cy`, lit in `ink` as far as `share`: dimmer at
+/// the start and brightest at the end that moves.
+pub(super) fn gauge(
+    canvas: &mut Pixmap,
+    (from, to): (f32, f32),
+    (cy, tall): (f32, f32),
+    s: f32,
+    share: f32,
+    ink: Ink,
+) {
+    let room = (to - from) / s;
+    let count = ((room + APART) / (TICK + APART)).floor().max(1.0) as usize;
+    // Spread to the very ends.
+    let step = match count {
+        1 => 0.0,
+        _ => (room - TICK) / (count - 1) as f32,
+    };
+    let share = share.clamp(0.0, 1.0);
+    let lit = share * count as f32;
+    for i in 0..count {
+        let x = from + i as f32 * step * s;
+        // The tick that's passing is lit in part.
+        let on = (lit - i as f32).clamp(0.0, 1.0);
+        let near = if lit > 0.0 {
+            (i as f32 + 1.0) / lit.max(1.0)
+        } else {
+            0.0
+        };
+        let glow = 0.42 + 0.58 * near.min(1.0);
+        // As tall at the middle of the gauge as at its ends: only the light tells.
+        let (w, h) = (TICK * s, tall * s);
+        let y = cy - h / 2.0;
+        fill_rounded(canvas, x, y, w, h, w / 2.0, colour((255, 255, 255), 0.17));
+        if on > 0.0 {
+            fill_rounded(canvas, x, y, w, h, w / 2.0, colour(ink, glow * on));
+        }
+    }
+}
+
+/// A way from `from` to `to` along `cy`, gone as far as `share`, from `start` to `ink` in
+/// colour, with a bright mark where it has got to.
+pub(super) fn way(
+    canvas: &mut Pixmap,
+    (from, to): (f32, f32),
+    cy: f32,
+    s: f32,
+    share: f32,
+    (start, ink): (Ink, Ink),
+) {
+    let thick = 8.0 * s;
+    let (y, wide) = (cy - thick / 2.0, to - from);
+    fill_rounded(canvas, from, y, wide, thick, thick / 2.0, colour(ink, 0.26));
+    let gone = (wide * share.clamp(0.0, 1.0)).max(thick);
+    let whole = |ink| colour(ink, 1.0);
+    let shader = LinearGradient::new(
+        Point::from_xy(from, 0.0),
+        Point::from_xy(from + gone, 0.0),
+        vec![
+            GradientStop::new(0.0, whole(start)),
+            GradientStop::new(1.0, whole(ink)),
+        ],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    if let (Some(shader), Some(line)) = (shader, rounded_rect(from, y, gone, thick, thick / 2.0)) {
+        let paint = Paint {
+            shader,
+            ..Paint::default()
+        };
+        canvas.fill_shape(&line, &paint);
+    }
+    let x = from + gone - thick / 2.0;
+    for (r, alpha) in [(11.0, 0.14), (8.6, 0.3)] {
+        circle(canvas, x, cy, r * s, colour(ink, alpha));
+    }
+    circle(canvas, x, cy, 5.6 * s, Color::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_left_is_read_back() {
+        assert_eq!(seconds("0:07"), Some(7));
+        assert_eq!(seconds("12:08"), Some(728));
+        assert_eq!(seconds("1:02:03"), Some(3723));
+        assert_eq!(seconds("Done"), None);
+    }
+
+    #[test]
+    fn a_gauge_is_lit_as_far_as_it_is_full() {
+        let lit = |share: f32| {
+            let mut canvas = Pixmap::new(300, 30).unwrap();
+            gauge(
+                &mut canvas,
+                (0.0, 300.0),
+                (15.0, 20.0),
+                1.0,
+                share,
+                (255, 0, 0),
+            );
+            let row = &canvas.pixels()[15 * 300..16 * 300];
+            row.iter().filter(|p| p.red() > p.green() + 60).count()
+        };
+        assert_eq!(lit(0.0), 0);
+        let (half, full) = (lit(0.5), lit(1.0));
+        assert!(
+            (full as f32 / half as f32 - 2.0).abs() < 0.15,
+            "{half} {full}"
+        );
+    }
+}

@@ -26,6 +26,7 @@ use crate::signs::Sign;
 use crate::surface::Surface;
 use crate::text;
 
+mod live;
 pub mod song;
 pub use song::{BEAT_TIMER, KEPT_TIMER, has_sign, hears, listen};
 
@@ -60,6 +61,9 @@ const SMALL_TEXT: f32 = 12.0;
 const TITLE_TEXT: f32 = 15.0;
 /// How wide a pill with only a sign and a figure is.
 const FIGURE: f32 = 106.0;
+/// How high a grown timer is, and where its buttons and its time stand.
+const TIMER_HIGH: f32 = 112.0;
+const TIMER_ROW: f32 = 76.0;
 /// How faint the second line is.
 const SECOND: f32 = 0.73;
 /// How far the pill overshoots at most, as a share of its size: the picture has room for it.
@@ -83,6 +87,8 @@ const RING: f32 = 6.0;
 
 const WHITE: Color = Color::WHITE;
 const ORANGE: (u8, u8, u8) = (255, 182, 93);
+/// The same where there's a lot of it.
+const DEEP: (u8, u8, u8) = (255, 159, 54);
 const BLUE: (u8, u8, u8) = (116, 185, 255);
 
 /// What the island can show, most important first.
@@ -416,6 +422,8 @@ pub struct Island {
     notices: notice::Notices,
     /// What there is to tell, most important first.
     news: Vec<Content>,
+    /// The most seconds the timer had left since it was first seen: how long it is.
+    timed: u32,
     place: Place,
     /// What the pill shows, what's in the bubble beside it, and what the pill showed before,
     /// while that fades away.
@@ -475,6 +483,7 @@ impl Island {
             paused_at: None,
             notices: notice::Notices::new(),
             news: Vec::new(),
+            timed: 0,
             place: Place::default(),
             main: None,
             beside: None,
@@ -610,6 +619,12 @@ impl Island {
         if news == self.news && place == self.place && !self.song_reshapes() {
             return;
         }
+        // A timer has at least as long as it was first seen with; more is another one.
+        let left = news.iter().find_map(|content| match content {
+            Content::Timer { left, .. } => live::seconds(left),
+            _ => None,
+        });
+        self.timed = left.map_or(0, |left| left.max(self.timed));
         let elsewhere = place.monitor != self.place.monitor;
         self.news = news;
         self.place = place;
@@ -712,6 +727,7 @@ impl Island {
         self.song_comes(&main, rest);
         let high = match main {
             Content::Song(_) => self.song_high(),
+            Content::Timer { .. } => TIMER_HIGH,
             _ => GROWN.1,
         };
         self.main = Some(main);
@@ -1365,6 +1381,10 @@ impl Island {
         let s = self.scale;
         // Everything keeps to the middle of the pill's height as it moves.
         let middle = pill.height / 2.0 / s;
+        let row = match content {
+            Content::Timer { .. } => TIMER_ROW,
+            _ => middle,
+        };
         // The right-hand things keep to the pill's right end as it moves.
         let right = pill.left + pill.width;
         let two_lines = |canvas: &mut Pixmap, from: f32, to: f32, first: &str, second: &str| {
@@ -1386,7 +1406,7 @@ impl Island {
         };
         for (action, cx, _, r) in buttons(content.kind(), self.grown) {
             let cx = pill.left + cx * s;
-            let (cy, r) = (middle * s, r * s);
+            let (cy, r) = (row * s, r * s);
             let lit = match (self.pressed, self.hovered) {
                 (Some(pressed), _) if pressed == action => 0.24,
                 (_, Some(hovered)) if hovered == action => 0.14,
@@ -1414,15 +1434,27 @@ impl Island {
             Content::Song(_) => {}
             Content::Task(task) => {
                 use crate::badges::State;
-                let does = match task.state {
-                    State::Paused => "Paused at",
-                    State::Failed => "Stopped at",
-                    _ => "Working…",
+                let (does, inks) = match task.state {
+                    State::Paused => (" · Paused", ((255, 170, 0), (255, 214, 10))),
+                    State::Failed => (" · Stopped", ((200, 40, 60), (255, 69, 58))),
+                    _ => ("", ((64, 200, 224), (120, 226, 255))),
                 };
-                let share = format!("{does} {}%", task.done);
-                two_lines(canvas, 78.0, 74.0, &task.name, &share);
-                let at = (right - 40.0 * s, middle * s);
-                draw_ring(canvas, at, 16.0 * s, 4.0 * s, task);
+                let line = (middle - 14.0) * s;
+                let figure = self.words(&format!("{}%", task.done), 20.0, true, 80.0);
+                let mut most = self.grown - 78.0 - 24.0;
+                if let Some(figure) = figure {
+                    most -= figure.1 / s + 10.0;
+                    let at = (right - 24.0 * s, line);
+                    self.write(canvas, &figure, at, true, Some(inks.1), 1.0);
+                }
+                let name = format!("{}{does}", task.name);
+                if let Some(name) = self.words(&name, TITLE_TEXT, true, most) {
+                    let at = (pill.left + 78.0 * s, line);
+                    self.write(canvas, &name, at, false, None, 1.0);
+                }
+                let across = (pill.left + 80.0 * s, right - 26.0 * s);
+                let share = f32::from(task.done.min(100)) / 100.0;
+                live::way(canvas, across, (middle + 14.0) * s, s, share, inks);
             }
             Content::Call(call) => {
                 let (name, wants) = if call.prompt {
@@ -1448,17 +1480,26 @@ impl Island {
                 }
             }
             Content::Timer { left, paused } => {
-                let opacity = if *paused { 0.55 } else { 1.0 };
-                let Some(time) = self.words(left, 36.0, false, 200.0) else {
+                let opacity = if *paused { 0.72 } else { 1.0 };
+                let gone =
+                    live::seconds(left).map_or(1.0, |left| left as f32 / self.timed.max(1) as f32);
+                let across = (pill.left + 24.0 * s, right - 24.0 * s);
+                let ink = if *paused { (150, 118, 80) } else { DEEP };
+                live::gauge(canvas, across, (31.0 * s, 22.0), s, gone, ink);
+                let Some(time) = self.words(left, 38.0, false, 200.0) else {
                     return;
                 };
-                let end = right - 22.0 * s;
-                let at = (end, middle * s);
-                self.write(canvas, &time, at, true, Some(ORANGE), opacity);
-                // On the same line as the time stands on.
-                if let Some(name) = self.words("Timer", TEXT, true, 80.0) {
-                    let at = (end - time.1 - 8.0 * s, (middle + 9.0) * s);
-                    self.write(canvas, &name, at, true, Some(ORANGE), opacity);
+                let end = right - 23.0 * s;
+                let at = (end, row * s);
+                self.write(canvas, &time, at, true, Some(DEEP), opacity);
+                // Between the buttons and the time, on the line that stands on.
+                let what = if *paused { "Paused" } else { "Timer" };
+                let room = (end - time.1 - pill.left) / s - 118.0;
+                if let Some(name) = self.words(what, TEXT, true, 80.0)
+                    && name.1 / s <= room
+                {
+                    let at = (end - time.1 - 9.0 * s, (row + 9.0) * s);
+                    self.write(canvas, &name, at, true, Some(DEEP), 0.8 * opacity);
                 }
             }
         }
@@ -1481,8 +1522,8 @@ fn buttons(kind: Kind, width: f32) -> Vec<(Action, f32, f32, f32)> {
         // The whole pill is one button.
         Kind::Call | Kind::Notice | Kind::Task => Vec::new(),
         Kind::Timer => vec![
-            (Action::PauseTimer, 42.0, middle, 22.0),
-            (Action::CancelTimer, 95.0, middle, 22.0),
+            (Action::PauseTimer, 42.0, TIMER_ROW, 21.0),
+            (Action::CancelTimer, 92.0, TIMER_ROW, 21.0),
         ],
         Kind::Song => [Command::Previous, Command::PlayPause, Command::Next]
             .into_iter()
@@ -1919,7 +1960,7 @@ mod tests {
         tell(&mut island, None, minute(), free(500.0, 100.0));
         settle(&mut island);
         point(&mut island, 0.0, 10.0);
-        assert_eq!((island.wide.at, island.tall.at), GROWN);
+        assert_eq!((island.wide.at, island.tall.at), (GROWN.0, TIMER_HIGH));
         // At rest it's back between them.
         island.leave();
         settle(&mut island);
@@ -2284,7 +2325,7 @@ mod tests {
         assert_eq!(island.tall.at, TALL);
         island.leave();
         point(&mut island, 0.0, 12.0);
-        assert_eq!(island.tall.at, GROWN.1);
+        assert_eq!(island.tall.at, TIMER_HIGH);
     }
 
     #[test]

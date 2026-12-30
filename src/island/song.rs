@@ -1820,6 +1820,72 @@ pub(super) mod tests {
         show("island-volume", "islandvolume", loud);
     }
 
+    /// Draws what the open island says of a timer, a copy, the volume, the power and a device.
+    #[test]
+    #[ignore = "writes target/coast/live.png"]
+    fn preview_live() {
+        use super::super::{Icon, Task, notice};
+        use std::rc::Rc;
+        let s = 2.0;
+        let mut sheet = Pixmap::new(1440, 1020).unwrap();
+        sheet.fill(Color::from_rgba8(196, 200, 204, 255));
+        let mut at = 0;
+        let mut put = |mut island: Island| {
+            settle(&mut island);
+            point(&mut island, 0.0, 12.0);
+            let (picture, ..) = island.landed().unwrap();
+            let (column, row) = (at % 2, at / 2);
+            crate::render::blit(
+                &mut sheet,
+                &picture,
+                20.0 + 710.0 * column as f32,
+                20.0 + 250.0 * row as f32,
+                1.0,
+            );
+            at += 1;
+        };
+        for (time, paused) in [("7:24", false), ("1:02:03", true)] {
+            let mut timer = island(s);
+            let first = if paused { "1:30:00" } else { "12:00" };
+            tell(&mut timer, None, Some((first.to_owned(), false)), open());
+            tell(&mut timer, None, Some((time.to_owned(), paused)), open());
+            put(timer);
+        }
+        let mut copy = island(s);
+        copy.set_task(Some(Task {
+            name: "File Explorer".to_owned(),
+            icon: Some(Rc::new(Icon {
+                small: crate::apps_view::dock_icon(96),
+                large: None,
+            })),
+            done: 62,
+            state: crate::badges::State::Normal,
+        }));
+        tell(&mut copy, None, None, open());
+        put(copy);
+        let battery = |percent, power| notice::Notice::Battery { percent, power };
+        for notice in [
+            notice::Notice::Volume(crate::volume::Level {
+                percent: 42,
+                muted: false,
+            }),
+            battery(64, notice::Power::PluggedIn),
+            battery(18, notice::Power::Low),
+            notice::Notice::Connected {
+                name: "AirPods Pro".to_owned(),
+                kind: crate::devices::Kind::Headphones,
+                charge: Some(82),
+            },
+        ] {
+            let mut told = island(s);
+            told.show_notice(notice);
+            tell(&mut told, None, None, open());
+            put(told);
+        }
+        std::fs::create_dir_all("target/coast").unwrap();
+        sheet.save_png("target/coast/live.png").unwrap();
+    }
+
     /// Draws every form a song has, over a dark menu bar and a light one.
     #[test]
     #[ignore = "writes island-song.png"]

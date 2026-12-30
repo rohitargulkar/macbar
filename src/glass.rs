@@ -54,7 +54,7 @@ pub struct Bar {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     pub tint: ([u8; 4], [u8; 4]),
-    /// A plain fine edge, the same all round.
+    /// A fine edge that catches the light at two of its corners, and a little light on its face.
     pub rim: bool,
     /// A soft shadow under it: blur radius, how far down, and how dark (alpha).
     pub shadow: Option<(f32, f32, u8)>,
@@ -99,7 +99,7 @@ pub const MENU_BAR: Look = Look {
 /// Panels, all of them full of words: dense enough to read over a window as well as over the
 /// wallpaper.
 pub const PANEL: Look = Look {
-    tint: ([27, 29, 36, 217], [244, 246, 250, 204]),
+    tint: ([24, 26, 33, 206], [244, 246, 250, 182]),
     rim: true,
     shadow: Some((34.0, 14.0, 52)),
     saturation: 1.45,
@@ -118,8 +118,24 @@ pub const LABEL: Look = Look {
     ..PANEL
 };
 
-/// How bright the edge is, in dark and in light.
-pub const RIM: (u8, u8) = (70, 191);
+/// White light along `stops` (see `design::EDGE`) from the corner at `(0, 0)` to `end`, in
+/// shares of what it's put on.
+fn light(
+    c: &Compositor,
+    stops: &[(f32, u8, u8)],
+    dark: bool,
+    end: Vector2,
+) -> windows::core::Result<CompositionBrush> {
+    let brush = c.CreateLinearGradientBrush()?;
+    brush.SetStartPoint(v2(0.0, 0.0))?;
+    brush.SetEndPoint(end)?;
+    for &(at, on_dark, on_light) in stops {
+        let white = rgba(255, 255, 255, if dark { on_dark } else { on_light });
+        let stop = c.CreateColorGradientStopWithOffsetAndColor(at, white)?;
+        brush.ColorStops()?.Append(&stop)?;
+    }
+    brush.cast()
+}
 
 /// The Glass setting is on. Off until Macbar reads its settings, and so in tests' pictures.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -451,7 +467,11 @@ impl Scene {
             saturated_backdrop(&c, look.saturation)?.cast()?,
             c.CreateColorBrushWithColor(rgba(r, g, b, a))?.cast()?,
         ];
-        for brush in fills {
+        let sheen = match look.rim {
+            true => Some(light(&c, &crate::design::SHEEN, dark, v2(0.0, 1.0))?),
+            false => None,
+        };
+        for brush in fills.into_iter().chain(sheen) {
             let fill = c.CreateSpriteVisual()?;
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(&brush)?;
@@ -462,9 +482,8 @@ impl Scene {
         let rim_outline = c.CreateRoundedRectangleGeometry()?;
         let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_outline)?;
         if look.rim {
-            let alpha = if dark { RIM.0 } else { RIM.1 };
-            let white = rgba(255, 255, 255, alpha);
-            rim_shape.SetStrokeBrush(&c.CreateColorBrushWithColor(white)?)?;
+            let edge = light(&c, &crate::design::EDGE, dark, v2(1.0, 1.0))?;
+            rim_shape.SetStrokeBrush(&edge)?;
         }
         rim_shape.SetStrokeThickness(1.0)?;
         let rim = c.CreateShapeVisual()?;
