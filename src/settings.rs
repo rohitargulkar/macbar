@@ -2134,9 +2134,9 @@ mod tests {
             [
                 Kind::Wifi,
                 Kind::Sound,
+                Kind::Timer,
                 Kind::Battery,
                 Kind::System,
-                Kind::Timer,
                 Kind::Search
             ]
         );

@@ -110,6 +110,7 @@ pub const MENU_BAR: Look = Look {
 /// so they read over a window as well as over the wallpaper.
 pub const PANEL: Look = Look {
     tint: ([40, 40, 44, 88], [246, 246, 248, 112]),
+    shadow: Some((34.0, 14.0, 52)),
     ..DOCK
 };
 
@@ -128,10 +129,10 @@ pub const LABEL: Look = Look {
     ..PANEL
 };
 
-/// A panel's glass over an app, as macOS's: its tint in dark and in light, nearly solid, and
-/// a plain fine edge, brightest along the top, with no sheen or thickness.
-const FLAT_TINT: ([u8; 4], [u8; 4]) = ([46, 46, 46, 205], [246, 246, 248, 215]);
-const FLAT_RIM: ([u8; 4], [u8; 4]) = ([95, 60, 60, 75], [170, 120, 120, 150]);
+/// A panel's sheet of glass: its tint in dark and in light, dense enough for words, and a plain
+/// fine edge, the same all round, with no sheen or thickness.
+pub const FLAT_TINT: ([u8; 4], [u8; 4]) = ([27, 29, 36, 217], [244, 246, 250, 204]);
+const FLAT_RIM: ([u8; 4], [u8; 4]) = ([70; 4], [191; 4]);
 
 /// The Glass setting is on. Off until Macbar reads its settings, and so in tests' pictures.
 static ON: AtomicBool = AtomicBool::new(false);

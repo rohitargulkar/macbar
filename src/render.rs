@@ -761,6 +761,32 @@ pub fn arc(path: &mut PathBuilder, cx: f32, cy: f32, radius: f32, from: f32, to:
     }
 }
 
+/// A rectangle whose corners have a radius each: top left, top right, bottom right and bottom
+/// left. For a row that fills the end of a rounded card.
+pub fn cornered_rect([x, y, w, h]: [f32; 4], [a, b, c, d]: [f32; 4]) -> Option<Path> {
+    let (right, bottom) = (x + w, y + h);
+    let k = 0.447_715_2;
+    let mut path = PathBuilder::new();
+    path.move_to(x + a, y);
+    path.line_to(right - b, y);
+    path.cubic_to(right - b * k, y, right, y + b * k, right, y + b);
+    path.line_to(right, bottom - c);
+    path.cubic_to(
+        right,
+        bottom - c * k,
+        right - c * k,
+        bottom,
+        right - c,
+        bottom,
+    );
+    path.line_to(x + d, bottom);
+    path.cubic_to(x + d * k, bottom, x, bottom - d * k, x, bottom - d);
+    path.line_to(x, y + a);
+    path.cubic_to(x, y + a * k, x + a * k, y, x + a, y);
+    path.close();
+    path.finish()
+}
+
 /// How a panel's soft shadow looks: `steps` rounded rectangles, each `spread` pixels bigger
 /// all round than the one inside it, all moved `drop` pixels down, each this see-through.
 pub struct Shadow {

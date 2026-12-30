@@ -69,6 +69,8 @@ mod quicklook_host;
 mod quicklook_load;
 mod rates;
 mod recent;
+#[cfg(test)]
+mod reference;
 mod render;
 mod running;
 mod screenshot;
@@ -84,6 +86,7 @@ mod settings_ui;
 mod setup;
 mod shake;
 mod shell;
+mod signs;
 mod sky_helper;
 mod sound;
 mod spotlight;
@@ -8122,7 +8125,16 @@ fn control_center(item: menubar::Item) {
     };
     let app = app_in_front(bar);
     // Only where there's another to switch to.
-    let language = (language::installed().len() > 1).then(|| language::code(language::of(app)));
+    let language = (language::installed().len() > 1).then(|| {
+        let layout = language::of(app);
+        // Its country is more than its button has room for.
+        let name = language::name(layout);
+        let name = name.split(" (").next().unwrap_or_default();
+        match name.is_empty() {
+            true => language::code(layout),
+            false => name.to_owned(),
+        }
+    });
     let Some((anchor, info)) = with_dock(|d| {
         d.menubar.current_mut().set_open(Some(item));
         d.center_open = true;

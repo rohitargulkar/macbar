@@ -2275,10 +2275,10 @@ fn charge_colour(battery: Battery) -> Color {
 
 /// A battery outline filled to the charge, in `charge_colour`.
 pub fn draw_battery(canvas: &mut Pixmap, x: f32, mid: f32, s: f32, battery: Battery) {
-    let (width, height) = (21.0 * s, 11.0 * s);
+    let (width, height) = (21.0 * s, 10.0 * s);
     let top = mid - height / 2.0;
     if let Some(body) = rounded_rect(x, top, width, height, 3.0 * s) {
-        canvas.stroke_shape(&body, &ink(150), &stroke(1.2 * s));
+        canvas.stroke_shape(&body, &ink(235), &stroke(1.0 * s));
     }
     if let Some(nub) = rounded_rect(
         x + width + 1.0 * s,
@@ -2287,9 +2287,9 @@ pub fn draw_battery(canvas: &mut Pixmap, x: f32, mid: f32, s: f32, battery: Batt
         4.0 * s,
         0.8 * s,
     ) {
-        canvas.fill_shape(&nub, &ink(150));
+        canvas.fill_shape(&nub, &ink(235));
     }
-    let inset = 2.0 * s;
+    let inset = 1.6 * s;
     let level = (battery.percent as f32 / 100.0).clamp(0.05, 1.0);
     let mut paint = ink(235);
     paint.set_color(charge_colour(battery));

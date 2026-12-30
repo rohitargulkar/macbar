@@ -1400,7 +1400,7 @@ impl<'a> Level<'a> {
                     let (left, right) = self.track();
                     let (left, w) = (m + left, right - left);
                     let level = slider.level.get();
-                    crate::design::slider(&mut canvas, (left, w, mid), s, level, true);
+                    crate::design::slider(&mut canvas, (left, w, mid), s, level);
                 }
                 Entry::Item(item) => {
                     let lit = self.hovered == Some(row) && item.enabled;

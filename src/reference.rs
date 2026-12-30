@@ -1,0 +1,163 @@
+//! For tests' pictures only: a panel as it looks on the desktop of the design it's made after,
+//! beside the design's own picture of it. The pictures come from the folder that
+//! `MACBAR_REFERENCE` names; without it the panel stands on a plain colour.
+
+use tiny_skia::{Color, FillRule, Mask, Pixmap, Transform};
+
+use crate::glass::Bar;
+
+/// Shows `panel`, whose window's top left is at `(x, y)` on a screen at 125 %, over the desktop
+/// with its glass at each of `sheets`, and saves the part of the screen round it to
+/// `target/coast/<name>-<look>.png`, with the design's picture `reference` at the left.
+pub fn compare(
+    name: &str,
+    reference: &str,
+    panel: &Pixmap,
+    (x, y): (i32, i32),
+    sheets: &[(Bar, crate::glass::Look, bool)],
+) {
+    let look = if crate::theme::dark() {
+        "dark"
+    } else {
+        "light"
+    };
+    let folder = std::env::var("MACBAR_REFERENCE").unwrap_or_default();
+    let read = |name: &str| Pixmap::load_png(format!("{folder}/{name}-{look}.png")).ok();
+    let mut screen = read("desk").unwrap_or_else(|| {
+        let mut plain = Pixmap::new(1600, 1000).unwrap();
+        plain.fill(Color::from_rgba8(96, 132, 160, 255));
+        plain
+    });
+    for (bar, look, flat) in sheets {
+        glass(&mut screen, (x, y), bar, *look, *flat);
+    }
+    screen.draw_pixmap(
+        x,
+        y,
+        panel.as_ref(),
+        &Default::default(),
+        Transform::identity(),
+        None,
+    );
+    // The part round the panel, a little more than its window.
+    let from = (x.max(0) as u32, y.max(0) as u32);
+    let (right, bottom) = (x + panel.width() as i32, y + panel.height() as i32);
+    let area = tiny_skia::IntRect::from_ltrb(
+        from.0 as i32,
+        from.1 as i32,
+        right.min(screen.width() as i32),
+        bottom.min(screen.height() as i32),
+    )
+    .unwrap();
+    let ours = screen.clone_rect(area).unwrap();
+    let mut sheet = Pixmap::new(2 * ours.width() + 12, ours.height()).unwrap();
+    sheet.fill(Color::WHITE);
+    let mut put = |picture: &Pixmap, x: i32| {
+        sheet.draw_pixmap(
+            x,
+            0,
+            picture.as_ref(),
+            &Default::default(),
+            Transform::identity(),
+            None,
+        );
+    };
+    if let Some(theirs) = read(reference).and_then(|picture| picture.clone_rect(area)) {
+        put(&theirs, 0);
+    }
+    put(&ours, ours.width() as i32 + 12);
+    std::fs::create_dir_all("target/coast").unwrap();
+    sheet
+        .save_png(format!("target/coast/{name}-{look}.png"))
+        .unwrap();
+}
+
+/// The part `(x, y, width, height)` of the design's picture `name`.
+pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
+    let folder = std::env::var("MACBAR_REFERENCE").ok()?;
+    let picture = Pixmap::load_png(format!("{folder}/{name}.png")).ok()?;
+    picture.clone_rect(tiny_skia::IntRect::from_xywh(x, y, w, h)?)
+}
+
+/// Draws on `screen` what Windows does for a panel's glass: a shadow, what's behind blurred with
+/// its colours lifted, the tint and the edge.
+fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass::Look, flat: bool) {
+    let (left, top) = (x as f32 + bar.left, y as f32 + bar.top);
+    let (w, h, r) = (bar.width, bar.height, bar.radius);
+    let blurred = blur(screen, look.saturation);
+    let shadow = crate::render::Shadow {
+        steps: 14,
+        spread: 2.6,
+        drop: 13.0,
+        alpha: 5,
+    };
+    crate::render::shadow(screen, left, top, w, h, r, shadow);
+    let shape = crate::render::rounded_rect(left, top, w, h, r).unwrap();
+    let mut mask = Mask::new(screen.width(), screen.height()).unwrap();
+    mask.fill_path(&shape, FillRule::Winding, true, Transform::identity());
+    let all = Default::default();
+    screen.draw_pixmap(
+        0,
+        0,
+        blurred.as_ref(),
+        &all,
+        Transform::identity(),
+        Some(&mask),
+    );
+    let tint = if flat {
+        crate::glass::FLAT_TINT
+    } else {
+        look.tint
+    };
+    let tint = crate::theme::rgba(tint.0, tint.1);
+    crate::render::fill_rounded(screen, left, top, w, h, r, tint);
+    if look.rim {
+        let edge = crate::render::rounded_rect(left + 0.5, top + 0.5, w - 1.0, h - 1.0, r).unwrap();
+        let rim = crate::theme::rgba([255, 255, 255, 70], [255, 255, 255, 191]);
+        let line = tiny_skia::Stroke::default();
+        let paint = crate::render::paint(rim);
+        screen.stroke_path(&edge, &paint, &line, Transform::identity(), None);
+    }
+}
+
+/// `picture` blurred as CSS's `blur(25px)` does at 125 %, its colours `saturation` times as strong.
+fn blur(picture: &Pixmap, saturation: f32) -> Pixmap {
+    let (w, h) = (picture.width() as usize, picture.height() as usize);
+    let mut from: Vec<[f32; 3]> = picture
+        .data()
+        .chunks_exact(4)
+        .map(|px| [px[0], px[1], px[2]].map(f32::from))
+        .collect();
+    // Three passes of an even blur come close to a round one.
+    const REACH: usize = 31;
+    for _ in 0..3 {
+        for along in [true, false] {
+            let (lines, long) = if along { (h, w) } else { (w, h) };
+            let at = |line: usize, i: usize| if along { line * w + i } else { i * w + line };
+            let mut to = vec![[0.0; 3]; from.len()];
+            for line in 0..lines {
+                let mut sum = [0.0; 3];
+                let clamp = |i: isize| i.clamp(0, long as isize - 1) as usize;
+                for i in -(REACH as isize)..=REACH as isize {
+                    let px = from[at(line, clamp(i))];
+                    (0..3).for_each(|c| sum[c] += px[c]);
+                }
+                for i in 0..long {
+                    to[at(line, i)] = sum.map(|v| v / (2 * REACH + 1) as f32);
+                    let come = from[at(line, clamp(i as isize + REACH as isize + 1))];
+                    let gone = from[at(line, clamp(i as isize - REACH as isize))];
+                    (0..3).for_each(|c| sum[c] += come[c] - gone[c]);
+                }
+            }
+            from = to;
+        }
+    }
+    let mut out = picture.clone();
+    for (px, [r, g, b]) in out.data_mut().chunks_exact_mut(4).zip(from) {
+        let grey = 0.213 * r + 0.715 * g + 0.072 * b;
+        for (to, v) in px.iter_mut().zip([r, g, b]) {
+            *to = (grey + (v - grey) * saturation).clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}

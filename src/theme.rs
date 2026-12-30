@@ -19,6 +19,8 @@ static DARK: AtomicBool = AtomicBool::new(true);
 
 /// Macbar's own accent, macOS's blue: the default.
 pub const BLUE: (u8, u8, u8) = (10, 132, 255);
+/// What stands for it wherever white is drawn on it.
+const SEA: (u8, u8, u8) = (6, 102, 213);
 
 /// The accent chosen, as 0xRRGGBB.
 static ACCENT: AtomicU32 = AtomicU32::new(pack(BLUE));
@@ -156,19 +158,19 @@ struct Shades {
 }
 
 fn shades(colour: (u8, u8, u8)) -> Shades {
-    // Blue as macOS has it, the shades Macbar was drawn with.
+    // Macbar's own blue, a shade deeper than macOS's, on which white words read.
     if colour == BLUE {
         return Shades {
-            bright: BLUE,
-            base: BLUE,
-            row: (10, 98, 230),
-            hover: (40, 150, 255),
-            pressed: (0, 100, 210),
+            bright: SEA,
+            base: SEA,
+            row: SEA,
+            hover: (30, 122, 230),
+            pressed: (4, 82, 176),
         };
     }
     let base = darkened(colour, 3.0);
     Shades {
-        bright: darkened(colour, 1.5),
+        bright: darkened(colour, 3.0),
         base,
         row: darkened(scaled(base, 0.85), 4.5),
         hover: lightened(base, 0.12),
@@ -308,12 +310,46 @@ pub fn ink(alpha: u8) -> Color {
 
 /// How strong words that stand behind the rest are drawn: a shortcut, a note, a heading.
 pub fn faint() -> f32 {
-    pick(0.66, 0.7)
+    pick(0.77, 0.79)
+}
+
+/// A panel's background where there's no glass.
+pub fn sheet() -> Color {
+    rgba([41, 43, 50, 255], [233, 235, 241, 255])
+}
+
+/// A group of rows, or a button, on a panel.
+pub fn group() -> Color {
+    rgba([255, 255, 255, 19], [255, 255, 255, 115])
+}
+
+/// The line between two rows.
+pub fn line() -> Color {
+    rgba([255, 255, 255, 44], [20, 25, 34, 34])
+}
+
+/// Behind what the pointer is on, and what it presses.
+pub fn hover() -> Color {
+    rgba([255, 255, 255, 25], [11, 22, 52, 18])
+}
+
+pub fn pressed() -> Color {
+    rgba([255, 255, 255, 46], [11, 22, 52, 36])
+}
+
+/// The part of a slider or a meter that isn't filled.
+pub fn track() -> Color {
+    rgba([255, 255, 255, 64], [18, 21, 35, 54])
+}
+
+/// Round what the keyboard is on.
+pub fn focus() -> Color {
+    rgba([101, 182, 255, 255], [0, 105, 234, 255])
 }
 
 /// The colour of text, lines and symbols, without alpha.
 pub fn ink_rgb() -> (u8, u8, u8) {
-    pick((255, 255, 255), (28, 28, 30))
+    pick((255, 255, 255), (23, 25, 30))
 }
 
 /// `dark` while Macbar looks dark, otherwise `light`, each red, green, blue and alpha.
@@ -340,7 +376,7 @@ mod tests {
         let blue = Accent::Blue;
         apply(Appearance::Light, blue, None);
         assert!(!dark());
-        assert_eq!(ink_rgb(), (28, 28, 30));
+        assert_eq!(ink_rgb(), (23, 25, 30));
         assert!(!apply(Appearance::Light, blue, None), "nothing changed");
         assert!(apply(Appearance::Dark, blue, None));
         assert!(dark());

@@ -1,5 +1,5 @@
-//! Which controls Control Center shows and in what order, as Edit Controls arranges them.
-//! The controls fill a grid four round buttons wide, each in the first place it fits.
+//! Which controls Control Center shows and in what order, as Edit Controls arranges them, and
+//! which of them share a group: neighbours of one group stand together on one card.
 
 use crate::arrangement::{Arrangement, Item};
 
@@ -25,8 +25,30 @@ pub enum Kind {
     QuickSettings,
 }
 
-/// Every control, in the order they're offered for adding.
+/// Every control, in the order they're offered for adding: connections, sliders, what's
+/// playing, the buttons, and how the computer is.
 pub const ALL: [Kind; 17] = [
+    Kind::Wifi,
+    Kind::Bluetooth,
+    Kind::Nearby,
+    Kind::Focus,
+    Kind::Display,
+    Kind::Sound,
+    Kind::Music,
+    Kind::TaskView,
+    Kind::Mirroring,
+    Kind::DarkMode,
+    Kind::Screenshot,
+    Kind::Timer,
+    Kind::Search,
+    Kind::Language,
+    Kind::Battery,
+    Kind::System,
+    Kind::QuickSettings,
+];
+
+/// The order they came in before they had groups, which settings files still have.
+const BEFORE: [Kind; 16] = [
     Kind::Wifi,
     Kind::Music,
     Kind::Bluetooth,
@@ -43,11 +65,21 @@ pub const ALL: [Kind; 17] = [
     Kind::Timer,
     Kind::Search,
     Kind::Language,
-    Kind::QuickSettings,
 ];
 
-/// How many columns the grid has.
-pub const COLUMNS: usize = 4;
+/// Controls that stand together, and how they look there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// A round switch, a name and its state, two to a row.
+    Links,
+    /// A slider a row.
+    Sliders,
+    Music,
+    /// A sign over a name, four to a row.
+    Buttons,
+    /// Figures along the bottom, two to a row.
+    Facts,
+}
 
 impl Kind {
     /// Its name in the settings file.
@@ -96,19 +128,13 @@ impl Kind {
         }
     }
 
-    /// How many columns and rows of the grid it takes; a display's slider takes one row for
-    /// each screen.
-    pub fn span(self) -> (usize, usize) {
+    pub fn group(self) -> Group {
         match self {
-            Kind::Wifi
-            | Kind::Bluetooth
-            | Kind::Nearby
-            | Kind::Focus
-            | Kind::Battery
-            | Kind::System => (2, 1),
-            Kind::Music => (2, 2),
-            Kind::Display | Kind::Sound => (COLUMNS, 1),
-            _ => (1, 1),
+            Kind::Wifi | Kind::Bluetooth | Kind::Nearby | Kind::Focus => Group::Links,
+            Kind::Display | Kind::Sound => Group::Sliders,
+            Kind::Music => Group::Music,
+            Kind::Battery | Kind::System => Group::Facts,
+            _ => Group::Buttons,
         }
     }
 }
@@ -124,39 +150,24 @@ impl Item for Kind {
 /// The controls shown, in order.
 pub type Controls = Arrangement<Kind, { ALL.len() }>;
 
-/// Everything but Windows' Quick Settings, laid out as macOS Tahoe's. The controls a PC may
-/// have nothing for come last, so without them there's no hole among the others.
+/// Everything but Windows' Quick Settings.
 pub fn default_controls() -> Controls {
     Controls::of(&ALL[..ALL.len() - 1])
 }
 
-/// Where each of `spans` (columns, rows) goes in the grid, as (column, row): in turn, the
-/// first place from the top left that is free.
-pub fn pack(spans: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut taken: Vec<[bool; COLUMNS]> = Vec::new();
-    spans
-        .iter()
-        .map(|&(wide, tall)| {
-            let free = |taken: &[[bool; COLUMNS]], column: usize, row: usize| {
-                (row..row + tall).all(|r| {
-                    taken
-                        .get(r)
-                        .is_none_or(|cells| !cells[column..column + wide].contains(&true))
-                })
-            };
-            let (column, row) = (0..)
-                .flat_map(|row| (0..=COLUMNS - wide).map(move |column| (column, row)))
-                .find(|&(column, row)| free(&taken, column, row))
-                .unwrap_or_default();
-            if taken.len() < row + tall {
-                taken.resize(row + tall, [false; COLUMNS]);
-            }
-            for cells in &mut taken[row..row + tall] {
-                cells[column..column + wide].fill(true);
-            }
-            (column, row)
-        })
-        .collect()
+/// `controls` as they're to be shown: those that still have the order they came in before
+/// there were groups go by today's, and an order of the user's own stays as it is. Of just a
+/// few there's no telling, so they stay too.
+pub fn grouped(controls: Controls) -> Controls {
+    const TELLING: usize = 8;
+    let shown = controls.shown();
+    let mut order = BEFORE.iter();
+    let untouched = shown.iter().all(|kind| order.any(|other| other == kind));
+    if !untouched || shown.len() < TELLING {
+        return controls;
+    }
+    let today: Vec<Kind> = ALL.into_iter().filter(|k| shown.contains(k)).collect();
+    Controls::of(&today)
 }
 
 #[cfg(test)]
@@ -164,31 +175,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_packs_as_macos_has_it() {
-        let shown = default_controls();
-        // Without the sliders, which have rows to themselves.
-        let spans: Vec<_> = shown.shown()[..9].iter().map(|k| k.span()).collect();
-        assert_eq!(
-            pack(&spans),
-            [
-                (0, 0),
-                (2, 0),
-                (0, 1),
-                (0, 2),
-                (2, 2),
-                (3, 2),
-                (0, 3),
-                (1, 3),
-                (2, 3)
-            ]
-        );
-        assert_eq!(shown.hidden(), [Kind::QuickSettings]);
-        // All of it, with one screen's slider: the battery and the computer share a row, and
-        // the round buttons are last.
-        let spans: Vec<_> = shown.shown().iter().map(|k| k.span()).collect();
-        let places = pack(&spans);
-        let last = [(0, 4), (0, 5), (0, 6), (2, 6), (0, 7), (1, 7), (2, 7)];
-        assert_eq!(places[9..], last);
+    fn an_order_nobody_chose_goes_by_the_groups() {
+        assert_eq!(grouped(Controls::of(&BEFORE)), default_controls());
+        // One taken out changes nothing about that.
+        let mut fewer = Controls::of(&BEFORE);
+        fewer.remove(Kind::Timer);
+        let shown = grouped(fewer);
+        assert!(!shown.shown().contains(&Kind::Timer));
+        assert_eq!(shown.shown()[..2], [Kind::Wifi, Kind::Bluetooth]);
+    }
+
+    #[test]
+    fn an_order_of_the_users_own_stays() {
+        let mut own = Controls::of(&BEFORE);
+        own.move_to(Kind::Music, Kind::Sound);
+        assert_eq!(grouped(own), own);
+        assert_eq!(grouped(default_controls()), default_controls());
+        for few in ["", "now_playing, bluetooth", "sound, wifi"] {
+            let few = Controls::parse(few);
+            assert_eq!(grouped(few), few);
+        }
     }
 
     #[test]
@@ -200,11 +206,11 @@ mod tests {
         assert_eq!(
             shown.hidden(),
             [
-                Kind::Battery,
-                Kind::System,
                 Kind::Timer,
                 Kind::Search,
                 Kind::Language,
+                Kind::Battery,
+                Kind::System,
                 Kind::QuickSettings
             ]
         );
