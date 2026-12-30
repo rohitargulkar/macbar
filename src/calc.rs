@@ -40,7 +40,7 @@ fn format_number(value: f64) -> String {
 
 /// Reads `text` as a number. Commas part the thousands, as in "1,250.50"; one that can't is a
 /// decimal comma, as in "3,5".
-fn read_number(text: &str) -> Option<f64> {
+pub fn read_number(text: &str) -> Option<f64> {
     let (whole, rest) = text.split_once('.').unwrap_or((text, ""));
     let mut groups = whole.split(',');
     let first = groups.next().is_some_and(|g| (1..=3).contains(&g.len()));

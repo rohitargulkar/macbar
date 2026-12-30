@@ -136,6 +136,13 @@ pub enum Icon {
     Wifi(usize),
     /// Two switches, for choosing the menu bar's items.
     Switches,
+    /// Lines of text, for words copied.
+    Lines,
+    /// A circle half light and half dark.
+    Halves,
+    Bin,
+    /// The corners of a frame, for a screenshot.
+    Frame,
 }
 
 impl Item {
@@ -1649,7 +1656,7 @@ fn detail_style(scale: f32) -> text::Style {
 }
 
 /// `icon` drawn in white on a small clear square, `s` being the display scale.
-fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
+pub fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
     let size = (18.0 * s).ceil() as u32;
     let mut canvas = Pixmap::new(size, size)?;
     let (cx, cy) = (size as f32 / 2.0, size as f32 / 2.0);
@@ -1675,6 +1682,37 @@ fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
     let mut width = 1.4;
     match icon {
         Icon::Device(_) => {}
+        Icon::Lines => {
+            for (y, long) in [(-4.0, 5.0), (0.0, 5.0), (4.0, 1.5)] {
+                stroke.move_to(cx - 5.0 * s, cy + y * s);
+                stroke.line_to(cx + long * s, cy + y * s);
+            }
+        }
+        Icon::Halves => crate::control::draw_dark_mode(&mut canvas, cx, cy, s, Color::WHITE),
+        Icon::Bin => {
+            // The lid with its handle, and the can narrowing down.
+            stroke.move_to(cx - 5.5 * s, cy - 3.8 * s);
+            stroke.line_to(cx + 5.5 * s, cy - 3.8 * s);
+            stroke.move_to(cx - 1.8 * s, cy - 5.8 * s);
+            stroke.line_to(cx + 1.8 * s, cy - 5.8 * s);
+            stroke.move_to(cx - 4.4 * s, cy - 3.8 * s);
+            stroke.line_to(cx - 3.6 * s, cy + 6.0 * s);
+            stroke.line_to(cx + 3.6 * s, cy + 6.0 * s);
+            stroke.line_to(cx + 4.4 * s, cy - 3.8 * s);
+            for x in [-1.3, 1.3] {
+                stroke.move_to(cx + x * s, cy - 1.0 * s);
+                stroke.line_to(cx + x * s, cy + 3.4 * s);
+            }
+            width = 1.2;
+        }
+        Icon::Frame => {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let (out, near) = (5.8 * s, 2.6 * s);
+                stroke.move_to(cx + x * out, cy + y * near);
+                stroke.line_to(cx + x * out, cy + y * out);
+                stroke.line_to(cx + x * near, cy + y * out);
+            }
+        }
         Icon::Computer => {
             if let Some(screen) =
                 rounded_rect(cx - 6.0 * s, cy - 5.5 * s, 12.0 * s, 8.5 * s, 1.8 * s)
@@ -1955,6 +1993,12 @@ mod tests {
             Icon::Power,
             Icon::Lock,
             Icon::Person,
+            Icon::Lines,
+            Icon::Halves,
+            Icon::Bin,
+            Icon::Frame,
+            Icon::Speaker,
+            Icon::Clock,
         ];
         let scale = 4.0;
         let cell = (18.0 * scale) as u32 + 8;

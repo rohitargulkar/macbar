@@ -2402,7 +2402,7 @@ impl Window {
     fn focus(&mut self, typing: bool) {
         self.typing = typing;
         if !typing {
-            self.search.all_selected = false;
+            self.search.deselect();
         }
         self.blink(typing);
         self.redraw();
@@ -6348,7 +6348,7 @@ mod tests {
         w.search.select_all();
         w.blink(false);
         w.blink(true);
-        assert!(w.search.all_selected);
+        assert!(w.search.all_selected());
         // The wheel scrolls the list only with the pointer over it.
         w.height = MIN_SIZE.1;
         w.page = page("Desktop & Dock");

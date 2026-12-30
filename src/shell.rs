@@ -20,8 +20,8 @@ use windows::Win32::System::Shutdown::{
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY,
-    VK_CONTROL, VK_ESCAPE, VK_LWIN,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput,
+    VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
     ABE_BOTTOM, ABM_GETSTATE, ABM_GETTASKBARPOS, ABM_NEW, ABM_REMOVE, ABM_SETSTATE, ABS_AUTOHIDE,
@@ -715,9 +715,8 @@ pub fn give_screen_back(took_sides: bool) {
     }
 }
 
-/// Presses Windows+`key`, as if typed: Windows+A opens Quick Settings, Windows+N the
-/// notifications and calendar.
-pub fn press_win_key(key: u8) {
+/// Presses `keys` one after the other and lets them go again, as if typed.
+fn press(keys: &[VIRTUAL_KEY]) {
     let input = |vk: VIRTUAL_KEY, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -732,14 +731,30 @@ pub fn press_win_key(key: u8) {
             },
         },
     };
-    let key = VIRTUAL_KEY(key as u16);
-    let inputs = [
-        input(VK_LWIN, false),
-        input(key, false),
-        input(key, true),
-        input(VK_LWIN, true),
-    ];
+    let down = keys.iter().map(|&key| input(key, false));
+    let inputs: Vec<INPUT> = down
+        .chain(keys.iter().rev().map(|&key| input(key, true)))
+        .collect();
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+/// Presses Windows+`key`: Windows+A opens Quick Settings, Windows+N the notifications and
+/// calendar.
+pub fn press_win_key(key: u8) {
+    press(&[VK_LWIN, VIRTUAL_KEY(key as u16)]);
+}
+
+/// Pastes into the app in front, with Ctrl+V.
+pub fn press_paste() {
+    press(&[VK_CONTROL, VIRTUAL_KEY(b'V' as u16)]);
+}
+
+/// Whether Ctrl, Shift, Alt or a Windows key is down.
+pub fn modifier_held() -> bool {
+    let down = |key: VIRTUAL_KEY| unsafe { GetAsyncKeyState(i32::from(key.0)) } < 0;
+    [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+        .into_iter()
+        .any(down)
 }
 
 /// Opens a file, program or link the way double-clicking it would.
@@ -830,27 +845,7 @@ pub fn sleep() {
 
 /// Opens the Start menu, as Ctrl+Esc does. (A tap of the Windows key may open Spotlight.)
 pub fn open_start() {
-    let input = |vk: VIRTUAL_KEY, up: bool| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: if up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    Default::default()
-                },
-                ..Default::default()
-            },
-        },
-    };
-    let inputs = [
-        input(VK_CONTROL, false),
-        input(VK_ESCAPE, false),
-        input(VK_ESCAPE, true),
-        input(VK_CONTROL, true),
-    ];
-    unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+    press(&[VK_CONTROL, VK_ESCAPE]);
 }
 
 pub fn lock() {

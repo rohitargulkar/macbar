@@ -34,8 +34,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows::Win32::UI::Shell::{
-    IFolderView2, IShellBrowser, IShellItem, IShellWindows, SID_STopLevelBrowser,
-    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY, ShellWindows,
+    IFolderView2, IShellBrowser, IShellItem, IShellWindows, SHCreateItemFromParsingName,
+    SID_STopLevelBrowser, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
+    ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GA_ROOT, GUI_INMENUMODE, GUITHREADINFO,
@@ -481,9 +482,10 @@ struct Look {
     /// The window a preview handler draws in, over the content area, so it can't cover the
     /// title bar whatever size it makes itself (Office's do). Shown only while one draws.
     pane: HWND,
-    /// The File Explorer window (or desktop) whose selection is shown.
+    /// The File Explorer window (or desktop) whose selection is shown, or Spotlight, which says
+    /// itself what to show.
     explorer: HWND,
-    view: IFolderView2,
+    view: Option<IFolderView2>,
     /// The shown item's full parsing name, to notice when the selection moves.
     key: String,
     /// The shown item, for its icon.
@@ -626,9 +628,47 @@ pub fn toggle() {
     let Some((explorer, view)) = front_view() else {
         return;
     };
-    let Some(item) = selected(&view) else {
+    if let Some(item) = selected(&view) {
+        open(explorer, Some(view), &item);
+    }
+}
+
+/// Whether Quick Look is open for `owner`, which isn't File Explorer.
+pub fn is_for(owner: HWND) -> bool {
+    with(|l| l.view.is_none() && l.explorer == owner) == Some(true)
+}
+
+/// Whether `hwnd` is Quick Look's window.
+pub fn is_window(hwnd: HWND) -> bool {
+    with(|l| l.hwnd == hwnd) == Some(true)
+}
+
+/// Shows the file or folder at `path` for `owner`, which has the keyboard and keeps it.
+pub fn show_for(owner: HWND, path: &str) {
+    let item = unsafe { SHCreateItemFromParsingName(&HSTRING::from(path), None) };
+    let Ok(item) = item else {
+        close_for(owner);
         return;
     };
+    if is_for(owner) {
+        show(&item);
+    } else {
+        close();
+        open(owner, None, &item);
+    }
+}
+
+/// Closes Quick Look if it's open for `owner`. Returns whether it was.
+pub fn close_for(owner: HWND) -> bool {
+    let open = is_for(owner);
+    if open {
+        close();
+    }
+    open
+}
+
+/// Opens Quick Look on `item`, over `explorer` and following what's selected in `view`.
+fn open(explorer: HWND, view: Option<IFolderView2>, item: &IShellItem) {
     let Some(hwnd) = create(explorer) else {
         return;
     };
@@ -660,7 +700,7 @@ pub fn toggle() {
         })
     });
     crate::hotkeys::set_quick_look_open(true);
-    show(&item);
+    show(item);
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         crate::win::start_timer(hwnd, FOLLOW_TIMER, FOLLOW_MS);
@@ -1092,6 +1132,8 @@ fn follow() {
         close();
         return;
     }
+    // Spotlight says so itself when there's something else to show.
+    let Some(view) = view else { return };
     match selected(&view) {
         None => close(),
         Some(item) => {

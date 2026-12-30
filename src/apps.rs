@@ -752,17 +752,7 @@ fn quoted(path: &str) -> String {
 /// app in the arguments. Shortcuts with no file target point at shell folders, which open in
 /// File Explorer.
 fn read_shortcut(path: &str, app: &mut App) {
-    let Ok(link) =
-        (unsafe { CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) })
-    else {
-        return;
-    };
-    let loaded = link
-        .cast::<IPersistFile>()
-        .and_then(|file| unsafe { file.Load(&HSTRING::from(path), STGM_READ) });
-    if loaded.is_err() {
-        return;
-    }
+    let Some(link) = shortcut(path) else { return };
     if let Ok(store) = link.cast::<IPropertyStore>() {
         app.aumid = string_property(&store);
     }
@@ -773,17 +763,31 @@ fn read_shortcut(path: &str, app: &mut App) {
     }
     app.exe_names.extend(process_start(&from_wide(&buffer)));
 
-    let mut buffer = [0u16; 1024];
-    unsafe {
-        let _ = link.GetPath(&mut buffer, std::ptr::null_mut(), 0);
-    }
-    let target = from_wide(&buffer);
+    let target = shortcut_target(&link);
     if target.trim().is_empty() {
         app.exe_names.push("explorer.exe".to_owned());
     } else {
         app.exe = Some(target.to_lowercase());
         app.exe_names.extend(file_name(&target));
     }
+}
+
+/// The shortcut in the file at `path`.
+pub fn shortcut(path: &str) -> Option<IShellLinkW> {
+    let link: IShellLinkW =
+        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let file: IPersistFile = link.cast().ok()?;
+    unsafe { file.Load(&HSTRING::from(path), STGM_READ) }.ok()?;
+    Some(link)
+}
+
+/// The path `link` leads to; empty if it isn't to a file or folder.
+pub fn shortcut_target(link: &IShellLinkW) -> String {
+    let mut buffer = [0u16; 1024];
+    unsafe {
+        let _ = link.GetPath(&mut buffer, std::ptr::null_mut(), 0);
+    }
+    from_wide(&buffer)
 }
 
 pub fn string_property(store: &IPropertyStore) -> Option<String> {

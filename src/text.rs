@@ -63,27 +63,29 @@ fn changes(text: &str) -> bool {
 /// The image is exactly `max_width` wide and as tall as the line; the text sits at its left.
 /// Returns the image and the width the text actually takes.
 pub fn render(text: &str, style: &Style, max_width: u32) -> Option<(Pixmap, u32)> {
-    draw(text, style, max_width, false, face(style.size, scale()))
+    draw(text, style, max_width, face(style.size, scale()))
+}
+
+/// How far into `text`, as [`render`] draws it whole, its letter at byte `at` starts, in parts
+/// of a pixel.
+pub fn place(text: &str, at: usize, style: &Style) -> f32 {
+    if at == 0 {
+        return 0.0;
+    }
+    let face = face(style.size, scale());
+    let units = text[..at].encode_utf16().count() as u32;
+    // If DirectWrite can't start, by the picture GDI makes.
+    direct::place(text, units, style, face)
+        .or_else(|| Some(draw(&text[..at], style, 4000, face)?.1 as f32))
+        .unwrap_or_default()
 }
 
 /// Renders `text` as [`render`] does, in a font whose letters are all one width, for code.
 pub fn render_mono(text: &str, style: &Style, max_width: u32) -> Option<(Pixmap, u32)> {
-    draw(text, style, max_width, false, w!("Consolas"))
+    draw(text, style, max_width, w!("Consolas"))
 }
 
-/// Renders `text` as [`render`] does, but when it's too long it keeps the end and cuts the
-/// start off at the left edge, with no ellipsis: what a text field shows while typing.
-pub fn render_end(text: &str, style: &Style, max_width: u32) -> Option<(Pixmap, u32)> {
-    draw(text, style, max_width, true, face(style.size, scale()))
-}
-
-fn draw(
-    text: &str,
-    style: &Style,
-    max_width: u32,
-    keep_end: bool,
-    face: PCWSTR,
-) -> Option<(Pixmap, u32)> {
+fn draw(text: &str, style: &Style, max_width: u32, face: PCWSTR) -> Option<(Pixmap, u32)> {
     let height = (style.size * 1.45).ceil() as i32;
     let width = max_width as i32;
     if width <= 0 || height <= 0 {
@@ -136,7 +138,7 @@ fn draw(
         let old_bitmap = SelectObject(memory, HGDIOBJ(bitmap.0));
         let old_font = SelectObject(memory, HGDIOBJ(font.0));
         // DirectWrite first; the font made above is only for GDI, if that fails.
-        if let Some(used) = direct::draw(memory, width, height, text, style, keep_end, face) {
+        if let Some(used) = direct::draw(memory, width, height, text, style, face) {
             let len = (width * height * 4) as usize;
             let source = std::slice::from_raw_parts(bits.cast::<u8>(), len);
             let mut rgba = Vec::with_capacity(len);
@@ -168,33 +170,13 @@ fn draw(
             &mut measure,
             DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_VCENTER | DT_CALCRECT,
         );
-        let mut used = measure.right.clamp(0, width) as u32;
+        let used = measure.right.clamp(0, width) as u32;
         let mut area = RECT {
             right: width,
             bottom: height,
             ..Default::default()
         };
-        let mut format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_VCENTER;
-        if keep_end {
-            // Its whole width, unshortened; when that's too wide, start it left of the image
-            // so its end lands at the right edge.
-            let mut whole = RECT {
-                right: i32::MAX / 2,
-                bottom: height,
-                ..Default::default()
-            };
-            DrawTextW(
-                memory,
-                &mut wide,
-                &mut whole,
-                DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_CALCRECT,
-            );
-            if whole.right > width {
-                area.left = width - whole.right;
-                format = DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER;
-                used = width as u32;
-            }
-        }
+        let format = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS | DT_VCENTER;
         DrawTextW(memory, &mut wide, &mut area, format);
 
         let len = (width * height * 4) as usize;
@@ -230,9 +212,10 @@ mod direct {
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
         DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS,
-        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+        DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
+        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
+        IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC;
@@ -283,27 +266,40 @@ mod direct {
         height: i32,
         text: &str,
         style: &super::Style,
-        keep_end: bool,
         face: PCWSTR,
     ) -> Option<u32> {
         ENGINE.with(|engine| {
             let engine = engine.as_ref()?;
-            unsafe { engine.draw(dc, width, height, text, style, keep_end, face) }
+            unsafe { engine.draw(dc, width, height, text, style, face) }
+        })
+    }
+
+    /// Where the UTF-16 unit `at` of `text` starts; None if DirectWrite can't start.
+    pub(super) fn place(text: &str, at: u32, style: &super::Style, face: PCWSTR) -> Option<f32> {
+        ENGINE.with(|engine| {
+            let engine = engine.as_ref()?;
+            unsafe {
+                let (layout, _) = engine.lay_out(text, style, face, 1.0e6, 100.0)?;
+                let (mut x, mut y) = (0.0, 0.0);
+                let mut letter = DWRITE_HIT_TEST_METRICS::default();
+                layout
+                    .HitTestTextPosition(at, false, &mut x, &mut y, &mut letter)
+                    .ok()?;
+                Some(x)
+            }
         })
     }
 
     impl Engine {
-        #[allow(clippy::too_many_arguments)]
-        unsafe fn draw(
+        /// `text` laid out on one line with `room` by `height` for it, and the format it's in.
+        unsafe fn lay_out(
             &self,
-            dc: HDC,
-            width: i32,
-            height: i32,
             text: &str,
             style: &super::Style,
-            keep_end: bool,
             face: PCWSTR,
-        ) -> Option<u32> {
+            room: f32,
+            height: f32,
+        ) -> Option<(IDWriteTextLayout, IDWriteTextFormat)> {
             unsafe {
                 let weight = if style.bold {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD
@@ -327,10 +323,10 @@ mod direct {
                     .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)
                     .ok()?;
                 let wide: Vec<u16> = text.encode_utf16().collect();
-                let (w, h) = (width as f32, height as f32);
-                // Kept to its end: laid out whole, and moved left when it's too wide.
-                let room = if keep_end { 1.0e6 } else { w };
-                let layout = self.write.CreateTextLayout(&wide, &format, room, h).ok()?;
+                let layout = self
+                    .write
+                    .CreateTextLayout(&wide, &format, room, height)
+                    .ok()?;
                 if super::changes(text)
                     && let Ok(figures) = self.write.CreateTypography()
                 {
@@ -345,22 +341,33 @@ mod direct {
                     let _ = figures.AddFontFeature(even);
                     let _ = layout.SetTypography(&figures, whole);
                 }
-                if !keep_end {
-                    let sign = self.write.CreateEllipsisTrimmingSign(&format).ok()?;
-                    let trimming = DWRITE_TRIMMING {
-                        granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
-                        ..Default::default()
-                    };
-                    layout.SetTrimming(&trimming, &sign).ok()?;
-                }
+                Some((layout, format))
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        unsafe fn draw(
+            &self,
+            dc: HDC,
+            width: i32,
+            height: i32,
+            text: &str,
+            style: &super::Style,
+            face: PCWSTR,
+        ) -> Option<u32> {
+            unsafe {
+                let (w, h) = (width as f32, height as f32);
+                let (layout, format) = self.lay_out(text, style, face, w, h)?;
+                let sign = self.write.CreateEllipsisTrimmingSign(&format).ok()?;
+                let trimming = DWRITE_TRIMMING {
+                    granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+                    ..Default::default()
+                };
+                layout.SetTrimming(&trimming, &sign).ok()?;
                 let mut metrics = DWRITE_TEXT_METRICS::default();
                 layout.GetMetrics(&mut metrics).ok()?;
                 let whole = metrics.widthIncludingTrailingWhitespace;
-                let (x, used) = if keep_end && whole > w {
-                    (w - whole, width as u32)
-                } else {
-                    (0.0, (whole.ceil() as i32).clamp(0, width) as u32)
-                };
+                let used = (whole.ceil() as i32).clamp(0, width) as u32;
 
                 let area = RECT {
                     left: 0,
@@ -382,7 +389,7 @@ mod direct {
                 self.target
                     .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 self.target.DrawTextLayout(
-                    windows_numerics::Vector2 { x, y: 0.0 },
+                    windows_numerics::Vector2 { x: 0.0, y: 0.0 },
                     &layout,
                     &brush,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -404,11 +411,9 @@ mod tests {
             size: 13.0,
             bold: false,
         };
-        for draw in [render, render_end] {
-            let (image, used) = draw("", &style, 100).unwrap();
-            assert_eq!((image.width(), used), (100, 0));
-            assert!(image.data().iter().all(|b| *b == 0));
-        }
+        let (image, used) = render("", &style, 100).unwrap();
+        assert_eq!((image.width(), used), (100, 0));
+        assert!(image.data().iter().all(|b| *b == 0));
     }
 
     /// What drawing the first words costs in memory, and the next ones.
@@ -472,30 +477,19 @@ mod tests {
     }
 
     #[test]
-    fn a_long_field_shows_its_end_and_a_short_one_stays_as_it_was() {
+    fn the_places_of_the_letters_run_from_the_start_to_the_end_of_a_text() {
         let style = Style {
             size: 22.0,
             bold: false,
         };
-        let short = "visual studio";
-        let (a, used_a) = render(short, &style, 600).unwrap();
-        let (b, used_b) = render_end(short, &style, 600).unwrap();
-        assert_eq!((used_a, a.data()), (used_b, b.data()));
-
-        // Too long: it fills the room, and its last letters sit at the right edge, where an
-        // ellipsis would be otherwise.
-        let long = "a much longer search ".repeat(6) + "end";
-        let (cut, used) = render_end(&long, &style, 300).unwrap();
-        assert_eq!(used, 300);
-        let (ending, end_width) = render("end", &style, 300).unwrap();
-        let column = |p: &Pixmap, x: u32| -> u32 {
-            (0..p.height())
-                .map(|y| p.pixel(x, y).unwrap().alpha() as u32)
-                .sum()
-        };
-        let lit = |p: &Pixmap, from: u32, to: u32| (from..to).map(|x| column(p, x)).sum::<u32>();
-        // The same letters, though they may start a fraction of a pixel further along.
-        let (cut, ending) = (lit(&cut, 300 - end_width, 300), lit(&ending, 0, end_width));
-        assert!(cut.abs_diff(ending) * 12 < ending, "{cut} {ending}");
+        // Digits that change take the same room wherever the text is cut.
+        for text in ["visual studio ", "timer 12:30", "naïve 🙂 dog"] {
+            let ends = text.char_indices().map(|(i, _)| i).chain([text.len()]);
+            let places: Vec<f32> = ends.map(|i| place(text, i, &style)).collect();
+            assert_eq!(places[0], 0.0);
+            assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "{text}");
+            let used = render(text, &style, 600).unwrap().1 as f32;
+            assert!((places.last().unwrap() - used).abs() <= 1.0, "{text}");
+        }
     }
 }

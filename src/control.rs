@@ -2087,7 +2087,7 @@ fn behind(mut ink: Color) -> Color {
 
 /// A circle light on one side and dark on the other, with a smaller one inside it the other
 /// way round, for Dark Mode.
-fn draw_dark_mode(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
+pub fn draw_dark_mode(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     let mut ring = PathBuilder::new();
     ring.push_circle(cx, cy, 6.6 * s);
     stroke_with(canvas, ring, ink, 1.4 * s);
@@ -2476,7 +2476,7 @@ fn set_nearby_sharing(who: u32) {
 
 /// Puts Windows, apps and taskbar alike, in its dark mode or its light one, as Settings →
 /// Personalization → Colors does, then tells the panel at `hwnd`.
-fn set_windows_dark(hwnd: HWND, dark: bool) {
+pub fn set_windows_dark(hwnd: HWND, dark: bool) {
     let hwnd = hwnd.0 as usize;
     std::thread::spawn(move || {
         let light = u32::from(!dark);

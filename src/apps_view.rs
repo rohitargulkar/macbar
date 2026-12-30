@@ -1490,7 +1490,7 @@ impl Pad {
         let (pw, _) = self.panel();
         let text_x = m + self.px(56.0);
         let room = (pw - self.px(56.0) - self.px(80.0)).max(10.0) as u32;
-        let glyphs = self.text("Search Apps", 20.0 * s, room);
+        let glyphs = self.text("Search Apps", crate::design::FIELD_TEXT * s, room);
         // The caret goes before the placeholder while empty.
         let place = Place {
             x: text_x,
@@ -2084,11 +2084,22 @@ unsafe extern "system" fn apps_proc(
             let pasted = (unit == crate::field::PASTE)
                 .then(|| crate::field::clipboard_text(hwnd))
                 .flatten();
-            with(|p| match p.field.char(unit, pasted) {
-                Change::Text => p.refilter(),
-                Change::Look => p.draw(),
-                Change::None => {}
+            let copied = with(|p| {
+                let copied = p.field.copied(unit);
+                let change = match &copied {
+                    Some((_, change)) => *change,
+                    None => p.field.char(unit, pasted),
+                };
+                match change {
+                    Change::Text => p.refilter(),
+                    Change::Look => p.draw(),
+                    Change::None => {}
+                }
+                copied
             });
+            if let Some((text, _)) = copied.flatten() {
+                crate::clipboard::set_text(hwnd, &text);
+            }
             LRESULT(0)
         }
         WM_MOUSEMOVE => {

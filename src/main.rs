@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod about;
+mod actions;
 mod alert;
 mod app_tile;
 mod apps;
@@ -66,6 +67,7 @@ mod privacy;
 mod quicklook;
 mod quicklook_host;
 mod quicklook_load;
+mod rates;
 mod recent;
 mod render;
 mod running;
@@ -97,6 +99,7 @@ mod timer;
 mod trace;
 mod traffic;
 mod tray;
+mod units;
 mod update;
 #[cfg(test)]
 mod whole_bar;
@@ -7333,16 +7336,12 @@ unsafe extern "system" fn menubar_proc(
             LRESULT(0)
         }
         WM_SPOTLIGHT => {
-            spotlight::toggle(spotlight::Host {
-                settings: open_settings,
-            });
+            spotlight::toggle(spotlight_host());
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == SPOTLIGHT_TIMER => {
             crate::win::stop_timer(hwnd, SPOTLIGHT_TIMER);
-            spotlight::toggle(spotlight::Host {
-                settings: open_settings,
-            });
+            spotlight::toggle(spotlight_host());
             LRESULT(0)
         }
         WM_TRAY_CHANGED => {
@@ -8771,8 +8770,24 @@ fn system_menu(hwnd: HWND) {
             choose_bar_items(hwnd, anchor);
         }
         MENU_TASK_MANAGER => shell::open(w!("taskmgr.exe")),
-        MENU_SLEEP => shell::sleep(),
-        MENU_RESTART => {
+        MENU_SLEEP => run_action(actions::Action::Sleep),
+        MENU_RESTART => run_action(actions::Action::Restart),
+        MENU_SHUT_DOWN => run_action(actions::Action::ShutDown),
+        MENU_LOCK => run_action(actions::Action::Lock),
+        MENU_LOG_OUT => run_action(actions::Action::LogOut),
+        _ => {}
+    }
+}
+
+/// Does what Spotlight was told to, or the system menu; restarting and the like only once the
+/// user has said yes.
+fn run_action(action: actions::Action) {
+    use actions::Action;
+    let bar = with_dock(|d| d.menubar.main().hwnd).unwrap_or_default();
+    match action {
+        Action::Sleep => shell::sleep(),
+        Action::Lock => shell::lock(),
+        Action::Restart => {
             if power_alert(
                 "Are you sure you want to restart your computer now?",
                 "Restart",
@@ -8786,7 +8801,7 @@ fn system_menu(hwnd: HWND) {
                 shell::run_hidden(w!("shutdown.exe"), w!("/r /t 0"));
             }
         }
-        MENU_SHUT_DOWN => {
+        Action::ShutDown => {
             if power_alert(
                 "Are you sure you want to shut down your computer now?",
                 "Shut Down",
@@ -8800,8 +8815,7 @@ fn system_menu(hwnd: HWND) {
                 shell::run_hidden(w!("shutdown.exe"), w!("/s /t 0"));
             }
         }
-        MENU_LOCK => shell::lock(),
-        MENU_LOG_OUT => {
+        Action::LogOut => {
             if power_alert(
                 "Are you sure you want to quit all apps and log out now?",
                 "Log Out",
@@ -8817,8 +8831,79 @@ fn system_menu(hwnd: HWND) {
                 shell::log_out();
             }
         }
-        _ => {}
+        Action::DarkMode => control::set_windows_dark(bar, !theme::windows_dark()),
+        Action::DoNotDisturb => {
+            let now = devices::seen().focus.or_else(focus::state);
+            devices::set_focus(now == Some(focus::State::Off));
+            with_dock(|d| d.show_extras());
+        }
+        Action::EmptyBin => {
+            // Windows asks first.
+            shell::empty_recycle_bin(bar);
+            with_dock(|d| status::ask(true, d.menubar.main().hwnd, WM_STATUS));
+        }
+        Action::Mute => status::change_volume(|now| status::Volume {
+            muted: !now.muted,
+            ..now
+        }),
+        Action::Volume(percent) => status::change_volume(|_| status::Volume {
+            level: f32::from(percent) / 100.0,
+            muted: percent == 0,
+        }),
+        Action::Screenshot => screenshot::take(screenshot::Kind::Screen, false),
+        Action::ScreenshotPart => screenshot::take(screenshot::Kind::Area, false),
+        Action::Timer(seconds) => {
+            let length = std::time::Duration::from_secs(seconds.into());
+            set_timer(bar, timer::Timer::start(length, Instant::now()));
+        }
+        Action::CancelTimer => set_timer(bar, timer::Timer::Idle),
     }
+}
+
+/// What Spotlight asks of the rest of Macbar.
+fn spotlight_host() -> spotlight::Host {
+    spotlight::Host {
+        settings: open_settings,
+        act: run_action,
+        recents: recent_entries,
+        windows: window_entries,
+    }
+}
+
+/// The apps and documents opened lately, for Spotlight; none if Recent Items is switched off.
+fn recent_entries() -> Vec<search::Entry> {
+    use search::{Entry, Kind};
+    let kept = with_dock(|d| {
+        let on = d.settings.recent_count > 0;
+        on.then(|| (d.recent_items.apps.clone(), d.recent_items.documents()))
+    });
+    let (apps, documents) = kept.flatten().unwrap_or_default();
+    let apps = apps
+        .into_iter()
+        .map(|app| Entry::new(app.name, Kind::App, app.target, "", ""));
+    let documents = documents.iter().filter_map(|link| recent::document(link));
+    apps.chain(
+        documents
+            .take(spotlight::RECENTS)
+            .map(|file| Entry::file(&file)),
+    )
+    .collect()
+}
+
+/// The open windows, for Spotlight.
+fn window_entries() -> Vec<search::Entry> {
+    let windows = with_dock(|d| d.windows.clone()).unwrap_or_default();
+    let apps: Vec<apps::App> = windows.iter().map(apps::App::unpinned).collect();
+    let entry = |(window, app): (&running::Window, &apps::App)| {
+        let title = preview::window_title(window.hwnd);
+        let apps::Target::Parsing(icon) = &app.target else {
+            return None;
+        };
+        let more = apps.iter().filter(|a| a.key() == app.key()).count() > 1;
+        let hwnd = window.hwnd.0 as isize;
+        (!title.is_empty()).then(|| search::Entry::window(hwnd, &title, &app.name, icon, more))
+    };
+    windows.iter().zip(&apps).filter_map(entry).collect()
 }
 
 /// Asks before restarting, shutting down or logging out, the way macOS does;

@@ -10,9 +10,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::actions::Action;
+use crate::clipboard::Clip;
+use crate::units::Answer;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     App,
+    /// A window that's open now.
+    Window,
     Setting,
     Folder,
     File,
@@ -23,19 +29,22 @@ impl Kind {
     pub fn heading(self) -> &'static str {
         match self {
             Kind::App => "Applications",
+            Kind::Window => "Open Windows",
             Kind::Setting => "System Settings",
             Kind::Folder => "Folders",
             Kind::File => "Documents",
         }
     }
 
-    /// How many results of this kind are listed, after the top hit.
-    fn limit(self) -> usize {
+    /// How many results of this kind are listed, after the top hit: few of those that others
+    /// come after. `only_files` when there's nothing else.
+    fn limit(self, only_files: bool) -> usize {
         match self {
-            Kind::App => 3,
-            Kind::Setting => 4,
-            Kind::Folder => 2,
-            Kind::File => 4,
+            Kind::App | Kind::Window | Kind::Setting => 4,
+            Kind::Folder if only_files => 12,
+            Kind::Folder => 3,
+            Kind::File if only_files => 100,
+            Kind::File => 40,
         }
     }
 
@@ -44,6 +53,7 @@ impl Kind {
         match self {
             Kind::App => 60,
             Kind::Setting => 30,
+            Kind::Window => 10,
             Kind::Folder => 5,
             Kind::File => 0,
         }
@@ -54,7 +64,8 @@ impl Kind {
 pub struct Entry {
     pub name: String,
     pub kind: Kind,
-    /// What opens it: a path, a `shell:AppsFolder\…` name or a `ms-settings:` page.
+    /// What opens it: a path, a `shell:AppsFolder\…` name or a `ms-settings:` page. For a
+    /// window its number, and after a space what its app's icon is of (see `Entry::window`).
     pub target: String,
     /// Shown dimmed beside the name: where a file is.
     pub detail: String,
@@ -86,6 +97,32 @@ impl Entry {
             detail: detail.into(),
             keywords,
         }
+    }
+
+    /// The file at `path`, with the folder it's in beside it: "Documents › Work", without the
+    /// user's own folder before it.
+    pub fn file(path: &Path) -> Self {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let folder = path.parent().unwrap_or(path);
+        let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+        let near = home.and_then(|home| folder.strip_prefix(home).ok().map(Path::to_path_buf));
+        let near = near.filter(|near| !near.as_os_str().is_empty());
+        let near = near.as_deref().unwrap_or(folder).to_string_lossy();
+        let here = near.trim_end_matches('\\').replace('\\', " › ");
+        path_entry(&name, path.to_path_buf(), false, &here)
+    }
+
+    /// The window numbered `hwnd`, called `title`, of an app whose icon is `icon`'s. The app's
+    /// name finds it if the app has `more` windows; if not, the app itself is found.
+    pub fn window(hwnd: isize, title: &str, app: &str, icon: &str, more: bool) -> Self {
+        let words = if more { app } else { "" };
+        Self::new(title, Kind::Window, format!("{hwnd} {icon}"), app, words)
+    }
+
+    /// The number of the window this is, and what its app's icon is of.
+    pub fn as_window(&self) -> Option<(isize, &str)> {
+        let (hwnd, icon) = self.target.split_once(' ')?;
+        (self.kind == Kind::Window).then_some((hwnd.parse().ok()?, icon))
     }
 }
 
@@ -244,7 +281,9 @@ pub enum Hit {
     /// Search the web for the query.
     Web(String),
     /// Something copied earlier, from the clipboard history.
-    Clip(String),
+    Clip(Clip),
+    /// Something it can do.
+    Action(Action),
 }
 
 /// The lines of the result list: headings and the hits under them.
@@ -295,9 +334,10 @@ impl Sources {
         self.folders || self.documents
     }
 
-    fn lists(self, entry: &Entry) -> bool {
+    pub fn lists(self, entry: &Entry) -> bool {
         match entry.kind {
             Kind::App => self.apps,
+            Kind::Window => !self.only_files,
             // Macbar's own settings are the way back to these switches.
             Kind::Setting => self.settings || (entry.target == MACBAR_SETTINGS && !self.only_files),
             Kind::Folder => self.folders,
@@ -306,8 +346,8 @@ impl Sources {
     }
 }
 
-/// What Spotlight shows for `query`: the best match as the Top Hit, then the rest by kind, and
-/// last a web search.
+/// What Spotlight shows for `query`: a sum's answer or what it's told to do, the best match as
+/// the Top Hit, then the rest by kind, and last a web search.
 pub fn find<'a>(
     entries: impl IntoIterator<Item = &'a Entry>,
     query: &str,
@@ -320,12 +360,25 @@ pub fn find<'a>(
     }
     let lower = query.to_lowercase();
     let mut lines = Vec::new();
-    if sources.calculator
-        && let Some(answer) = crate::calc::calculate(query)
-    {
-        lines.push(Line::Heading("Calculator"));
-        lines.push(Line::Hit(Hit::Sum(answer)));
+    if sources.calculator {
+        if let Some(answer) = crate::calc::calculate(query) {
+            lines.push(Line::Heading("Calculator"));
+            lines.push(Line::Hit(Hit::Sum(answer)));
+        } else if let Some(Answer::Is(answer)) = crate::units::convert(query, None) {
+            lines.push(Line::Heading("Conversion"));
+            lines.push(Line::Hit(Hit::Sum(answer)));
+        }
     }
+    let (mut actions, sure) = match sources.only_files {
+        true => (Vec::new(), false),
+        false => crate::actions::find(query),
+    };
+    if sure {
+        lines.push(Line::Heading(ACTIONS));
+        lines.push(Line::Hit(Hit::Action(actions.remove(0))));
+    }
+    // Those that only may be meant come after the apps.
+    actions.truncate(3);
     let mut scored: Vec<(i32, &Entry)> = entries
         .into_iter()
         .filter(|e| sources.lists(e))
@@ -343,11 +396,21 @@ pub fn find<'a>(
         lines.push(Line::Hit(Hit::Entry(top.clone())));
     }
     let rest: Vec<&Entry> = rest.collect();
-    for kind in [Kind::App, Kind::Setting, Kind::Folder, Kind::File] {
+    for kind in [
+        Kind::App,
+        Kind::Window,
+        Kind::Setting,
+        Kind::Folder,
+        Kind::File,
+    ] {
+        if kind == Kind::Setting && !actions.is_empty() {
+            lines.push(Line::Heading(ACTIONS));
+            lines.extend(actions.drain(..).map(|a| Line::Hit(Hit::Action(a))));
+        }
         let of_kind: Vec<&&Entry> = rest
             .iter()
             .filter(|e| e.kind == kind)
-            .take(kind.limit())
+            .take(kind.limit(sources.only_files))
             .collect();
         if !of_kind.is_empty() {
             lines.push(Line::Heading(kind.heading()));
@@ -367,50 +430,7 @@ pub fn find<'a>(
 
 /// The heading of the clipboard history's rows.
 pub const CLIPBOARD: &str = "Clipboard History";
-
-/// Takes rows off `lines` until they fit in `room`, `height` saying how tall a list is. The
-/// ones that go first are the least wanted: documents and copies from the clipboard, then
-/// folders, settings and apps, each from the bottom up. The top hit, the sum and the web
-/// search always stay, and so does a heading's row until it is the heading's last.
-pub fn fit(lines: &mut Vec<Line>, room: f32, height: impl Fn(&[Line]) -> f32) {
-    while height(lines) > room {
-        let Some(at) = least_wanted(lines) else { break };
-        lines.remove(at);
-        // A heading with no rows left goes with them.
-        let alone = lines.get(at).is_none_or(|l| matches!(l, Line::Heading(_)));
-        if alone && at > 0 && matches!(lines[at - 1], Line::Heading(_)) {
-            lines.remove(at - 1);
-        }
-    }
-}
-
-/// The row `fit` takes off next, if any may go.
-fn least_wanted(lines: &[Line]) -> Option<usize> {
-    let rank = |heading: &str| -> Option<u8> {
-        match heading {
-            h if h == Kind::File.heading() || h == CLIPBOARD => Some(0),
-            h if h == Kind::Folder.heading() => Some(1),
-            h if h == Kind::Setting.heading() => Some(2),
-            h if h == Kind::App.heading() => Some(3),
-            _ => None,
-        }
-    };
-    let mut under = None;
-    let mut best: Option<(u8, usize)> = None;
-    for (at, line) in lines.iter().enumerate() {
-        match line {
-            Line::Heading(h) => under = rank(h),
-            Line::Hit(_) => {
-                if let Some(r) = under
-                    && best.is_none_or(|(b, _)| r <= b)
-                {
-                    best = Some((r, at));
-                }
-            }
-        }
-    }
-    best.map(|(_, at)| at)
-}
+const ACTIONS: &str = "Actions";
 
 /// Pages of Windows Settings, with words that find them.
 const SETTINGS: &[(&str, &str, &str)] = &[
@@ -1451,94 +1471,86 @@ mod tests {
                 Line::Hit(Hit::Entry(e)) => e.name.clone(),
                 Line::Hit(Hit::Sum(s)) => format!("= {s}"),
                 Line::Hit(Hit::Web(w)) => format!("web {w}"),
-                Line::Hit(Hit::Clip(c)) => format!("clip {c}"),
+                Line::Hit(Hit::Clip(c)) => format!("clip {}", c.title()),
+                Line::Hit(Hit::Action(a)) => format!("do {}", a.title()),
             })
             .collect()
     }
 
-    /// Headings count 1, rows 10.
-    fn tall(lines: &[Line]) -> f32 {
-        lines
-            .iter()
-            .map(|l| {
-                if matches!(l, Line::Heading(_)) {
-                    1.0
-                } else {
-                    10.0
-                }
-            })
-            .sum()
-    }
-
-    fn crowded() -> Vec<Line> {
-        let mut entries = vec![entry("sound", Kind::App), entry("sound app 2", Kind::App)];
-        entries.push(entry("sound settings", Kind::Setting));
-        entries.push(entry("sound folder", Kind::Folder));
-        entries.push(entry("sound a.txt", Kind::File));
-        entries.push(entry("sound b.txt", Kind::File));
-        find(&entries, "sound", &HashMap::new(), Sources::ALL)
-    }
-
     #[test]
-    fn a_crowded_list_loses_documents_first_and_then_folders_settings_and_apps() {
-        let lines = crowded();
+    fn what_its_told_to_do_comes_first_only_when_its_said_in_full() {
+        let entries = [
+            entry("Sleep Sounds", Kind::App),
+            entry("sleep settings", Kind::Setting),
+        ];
+        let all = |query| rows(&find(&entries, query, &HashMap::new(), Sources::ALL));
         assert_eq!(
-            lines.iter().filter(|l| matches!(l, Line::Hit(_))).count(),
-            7
+            all("sleep"),
+            [
+                "# Actions",
+                "do Sleep",
+                "# Top Hit",
+                "Sleep Sounds",
+                "# System Settings",
+                "sleep settings",
+                "# Web",
+                "web sleep"
+            ]
         );
-        let mut fitted = lines.clone();
-        fit(&mut fitted, tall(&lines), tall);
-        assert_eq!(fitted, lines, "nothing goes while it fits");
-        let mut fitted = lines.clone();
-        fit(&mut fitted, tall(&lines) - 10.0, tall);
-        let shown = rows(&fitted);
-        assert!(!shown.contains(&"sound b.txt".to_owned()), "{shown:?}");
-        assert!(shown.contains(&"sound a.txt".to_owned()), "{shown:?}");
-        // Down to what must stay: the top hit and the web search.
-        let mut least = lines.clone();
-        fit(&mut least, 0.0, tall);
-        assert_eq!(rows(&least), ["# Top Hit", "sound", "# Web", "web sound"]);
-    }
-
-    #[test]
-    fn a_heading_leaves_with_its_last_row_and_fits_always_stop() {
-        let lines = crowded();
-        let mut fitted = lines.clone();
-        // Room for one row less than the documents' two.
-        fit(&mut fitted, tall(&lines) - 20.0 - 1.0, tall);
-        let shown = rows(&fitted);
-        assert!(!shown.contains(&"# Documents".to_owned()), "{shown:?}");
-        assert!(shown.contains(&"# Folders".to_owned()), "{shown:?}");
-        // No heading is ever left standing without a row.
-        for room in (0..=tall(&lines) as i32).map(|r| r as f32) {
-            let mut fitted = lines.clone();
-            fit(&mut fitted, room, tall);
-            for pair in fitted.windows(2) {
-                assert!(
-                    !(matches!(pair[0], Line::Heading(_)) && matches!(pair[1], Line::Heading(_))),
-                    "{room}: {:?}",
-                    rows(&fitted)
-                );
-            }
-            assert!(!matches!(fitted.last(), Some(Line::Heading(_))));
-        }
-    }
-
-    #[test]
-    fn a_calculator_answer_and_the_clipboard_fit_too() {
-        let mut entries = vec![entry("2 apps", Kind::App)];
-        entries.push(entry("2 b.txt", Kind::File));
-        let mut lines = find(&entries, "2*3", &HashMap::new(), Sources::ALL);
-        assert_eq!(rows(&lines)[..2], ["# Calculator", "= 6"]);
-        fit(&mut lines, 0.0, tall);
-        assert_eq!(rows(&lines), ["# Calculator", "= 6", "# Web", "web 2*3"]);
-        let mut clips = vec![Line::Heading(CLIPBOARD)];
-        clips.extend((0..6).map(|n| Line::Hit(Hit::Clip(format!("c{n}")))));
-        fit(&mut clips, 1.0 + 30.0, tall);
         assert_eq!(
-            rows(&clips),
-            ["# Clipboard History", "clip c0", "clip c1", "clip c2"]
+            all("slee"),
+            [
+                "# Top Hit",
+                "Sleep Sounds",
+                "# Actions",
+                "do Sleep",
+                "# System Settings",
+                "sleep settings",
+                "# Web",
+                "web slee"
+            ]
         );
+        assert_eq!(all("volume 40")[..2], ["# Actions", "do Set Volume to 40%"]);
+        // Ctrl+2 finds files only.
+        let files = find(
+            &entries,
+            "sleep",
+            &HashMap::new(),
+            Sources::ALL.files_only(),
+        );
+        assert!(files.is_empty(), "{files:?}");
+    }
+
+    #[test]
+    fn conversions_are_worked_out_and_sums_as_before() {
+        let all = |query| {
+            let none: [Entry; 0] = [];
+            rows(&find(&none, query, &HashMap::new(), Sources::ALL))
+        };
+        assert_eq!(all("2*3")[..2], ["# Calculator", "= 6"]);
+        assert_eq!(all("5 km in m")[..2], ["# Conversion", "= 5000 m"]);
+        // Money waits for the rates.
+        assert_eq!(all("20 usd in eur"), ["# Web", "web 20 usd in eur"]);
+    }
+
+    #[test]
+    fn open_windows_are_found_by_title_and_by_app_only_when_it_has_several() {
+        let window = |n, title: &str, app: &str, more| Entry::window(n, title, app, "icon", more);
+        let entries = [
+            entry("Chrome", Kind::App),
+            window(1, "Inbox", "Chrome", true),
+            window(2, "Maps", "Chrome", true),
+            window(3, "Song", "Spotify", false),
+        ];
+        let all = |query| rows(&find(&entries, query, &HashMap::new(), Sources::ALL));
+        assert_eq!(
+            all("chrome")[..5],
+            ["# Top Hit", "Chrome", "# Open Windows", "Inbox", "Maps"]
+        );
+        assert_eq!(all("inbox")[..2], ["# Top Hit", "Inbox"]);
+        assert_eq!(all("spotify"), ["# Web", "web spotify"]);
+        assert_eq!(entries[1].as_window(), Some((1, "icon")));
+        assert_eq!(entries[0].as_window(), None);
     }
 
     #[test]

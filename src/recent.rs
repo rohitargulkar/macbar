@@ -134,6 +134,16 @@ fn is_document_link(path: &Path) -> bool {
     is_link && inner.and_then(Path::extension).is_some()
 }
 
+/// The file that the Recent folder's shortcut `link` leads to, if it's still there. One on a
+/// drive other than Windows' own is taken to be: asking a drive that's gone can take long.
+pub fn document(link: &Path) -> Option<PathBuf> {
+    let target = crate::apps::shortcut_target(&crate::apps::shortcut(link.to_str()?)?);
+    let drive = std::env::var("SystemDrive").unwrap_or_default();
+    let near = target.get(..drive.len())?.eq_ignore_ascii_case(&drive);
+    let path = PathBuf::from(target);
+    (!path.as_os_str().is_empty() && (!near || path.is_file())).then_some(path)
+}
+
 /// The name a Recent folder shortcut stands for: "Notes.txt.lnk" is "Notes.txt".
 pub fn document_name(path: &Path) -> String {
     path.file_stem()

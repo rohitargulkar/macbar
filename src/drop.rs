@@ -279,18 +279,22 @@ pub fn files(data: &IDataObject) -> Vec<String> {
     let Ok(mut medium) = (unsafe { data.GetData(&format) }) else {
         return Vec::new();
     };
-    let drop = HDROP(unsafe { medium.u.hGlobal }.0);
+    let files = paths(HDROP(unsafe { medium.u.hGlobal }.0));
+    unsafe { ReleaseStgMedium(&mut medium) };
+    files
+}
+
+/// The paths in `drop`, as files are dragged and copied.
+pub fn paths(drop: HDROP) -> Vec<String> {
     let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
-    let files = (0..count)
+    (0..count)
         .filter_map(|i| {
             let len = unsafe { DragQueryFileW(drop, i, None) } as usize;
             let mut buffer = vec![0u16; len + 1];
             let got = unsafe { DragQueryFileW(drop, i, Some(&mut buffer)) } as usize;
             (got > 0).then(|| String::from_utf16_lossy(&buffer[..got]))
         })
-        .collect();
-    unsafe { ReleaseStgMedium(&mut medium) };
-    files
+        .collect()
 }
 
 #[cfg(test)]

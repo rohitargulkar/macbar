@@ -292,6 +292,23 @@ pub fn set_level(volume: &IAudioEndpointVolume, level: f32) {
     }
 }
 
+/// Changes the speaker's volume as another app would, so that the island shows it. `change`
+/// makes the new one from the one there is.
+pub fn change_volume(change: impl FnOnce(Volume) -> Volume) {
+    let Some(speaker) = speaker() else { return };
+    let Some(now) = volume_of(&speaker) else {
+        return;
+    };
+    let to = change(now);
+    let by = std::ptr::null();
+    unsafe {
+        if to.level != now.level {
+            let _ = speaker.SetMasterVolumeLevelScalar(to.level.clamp(0.0, 1.0), by);
+        }
+        let _ = speaker.SetMute(to.muted, by);
+    }
+}
+
 pub fn volume() -> Option<Volume> {
     volume_of(&speaker()?)
 }

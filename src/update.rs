@@ -372,6 +372,12 @@ fn get(url: &str) -> Result<Vec<u8>, String> {
     }
 }
 
+/// What's at `url`, an https one; None if it couldn't be had, or is too much.
+pub fn fetch(url: &str) -> Option<Vec<u8>> {
+    let (status, bytes) = request(url).ok()?;
+    (status == 200 && bytes.len() <= MOST_BYTES).then_some(bytes)
+}
+
 /// Asks for `url`; returns the HTTP status and what came back. WinHTTP checks the server's
 /// certificate, and never follows a redirect away from https.
 fn request(url: &str) -> windows::core::Result<(u32, Vec<u8>)> {
