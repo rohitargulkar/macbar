@@ -8,7 +8,7 @@ Dock, glass, menu bar and Spotlight for this PC. Rohit's own version of [Limani]
 - Spotlight also searches your own folders in `C:\Users\rohit` (`Projects`, `My Files`), up to 40,000 files each, but not `Backups` (`search_sources.rs`, `search.rs`), and matches faster.
 - Off: minimize effects, shake to find the pointer, the bottom-left hot corner, and Win+H (left to Windows' voice typing).
 - The wallpaper is read once a minute and when Windows says it changed, not every 5 seconds (`lens.rs`).
-- Lag: Wi-Fi, sound, battery and Recycle Bin are asked for on a background thread (`status.rs`), search icons too (`spotlight.rs`), and the bent glass is drawn a row at a time (`lens.rs`).
+- Lag: Wi-Fi, sound, battery and Recycle Bin are asked for on a background thread (`status.rs`), and search icons too (`spotlight.rs`).
 - A hidden Dock slides up when an app wants attention, and stays up for Windows' permission and password prompts (`want_attention`, `call_for_prompts` in `main.rs`; `is_prompt` in `running.rs`).
 - Alt+/ switches between this and Windows' own look. The app quits; only the small guard process stays, holding the shortcut (`guard.rs`).
 - Store apps (ChatGPT, Claude, Settings, Terminal) open from the Dock again: this Windows gives them a bare app ID (`openable` in `apps.rs`).
@@ -26,18 +26,24 @@ Dock, glass, menu bar and Spotlight for this PC. Rohit's own version of [Limani]
 - Right-click the top bar to choose what stays in it; the list stays open while you check things (`choose_bar_items` in `main.rs`, kept in `menubar.txt`). It's in the top left menu and in Settings, Menu Bar, too.
 - Unchecked apps go behind the arrow, and so do those the bar has no room for. The arrow closes 3 seconds after the pointer has left the bar (`tray_split` in `menubar.rs`, `TRAY_TIMER`).
 - Sound, Search and the keyboard language are in Control Center and no longer in the bar. An older settings file is changed once (`move_basics` in `settings.rs`; the line `basics_in_control_center` says it's done); checking them in the list puts them back.
-- Control Center looks as in macOS 27, and also has Battery, Search, Keyboard Language, muting, and the choice of speakers or headphones (`control.rs`). Its Bluetooth opens a menu with the devices and sending files.
+- Control Center also has Battery, Search, Keyboard Language, muting, and the choice of speakers or headphones (`control.rs`). Its Bluetooth opens a menu with the devices and sending files.
 - Windows' own speaker, Bluetooth, network, battery and microphone icons are left out while Macbar shows the same (`doubles` in `tray.rs`).
 - The orange microphone dot goes by Windows' own microphone icon: this Windows no longer writes down who uses the microphone. The green camera dot doesn't work for the same reason.
 - Lighter at rest: the bar keeps its texts between drawings (`words` in `menubar.rs`), windows get only the part that changed (`surface.rs`), the glass is looked at when a window moves and otherwise every 2 seconds instead of 4 times a second (`stir` in `running.rs`, `lens_wait` in `main.rs`), and the network speed asks only the real adapters (`stats.rs`).
 - Much lighter in memory (about 14 MB, not 26): app icons are made by a short-lived helper and kept in small files next to the settings (`icon_helper.rs`, `icon_store.rs`, `dock_icons.rs`: `icons-dock.bin`, `icons-apps.bin`, made anew every week), so Windows' own large icon pictures never stay in Macbar. Apps keeps nothing while it's closed.
 - The apps are looked through only when one may have come or gone, and what's known of a window or an app is remembered for five minutes (`may_change_apps`, `KNOWN` in `running.rs`, `unpinned` in `apps.rs`).
-- Processor, memory and network are in Control Center ("System"), read only while it's open; the timer is there too (`control.rs`, `move_system` in `settings.rs`). Over an app, one sheet of glass lies under all its buttons.
+- Processor, memory and network are in Control Center ("System"), read only while it's open; the timer is there too (`control.rs`, `move_system` in `settings.rs`).
 - Panels fade in and out (`fade.rs`), with the normal arrow pointer and pressed looks; sizes they share are in `design.rs`. Digits that change are all equally wide (`text.rs`). An open menu follows the pointer along the top bar (`opens_by_going_there` in `main.rs`).
 - A click on the island keeps the same player open until a click elsewhere (`keep_open`); a download or copy shows as a ring (`Task` in `island.rs`).
 - A window can't stay with its title under the top bar (`uncover` in `shell.rs`).
 - The calculator reads 1,250 as a thousand and some, 100+10% as 110, and "15% of 80" (`calc.rs`). The date goes by the region.
 - Rohit chose to keep Windows' font, Segoe, on 29 December 2026: the lightest choice.
+- Spotlight does things: sleep, lock, restart, dark mode, Do Not Disturb, volume, a screenshot, "timer 12 min" (`actions.rs`); restarting, shutting down and emptying the bin ask first. It converts units (`units.rs`) and money: the European Central Bank's rates, fetched at most once a day and only when a sum of money is typed (`rates.rs`), nothing about Rohit is sent. Recent things show when it's empty (arrow down), open windows are found too, results scroll, Space shows a Quick Look.
+- Spotlight's clipboard list also has pictures and files, 20 MB at most, in memory only; Return pastes into the app he came from (`clipboard.rs`). Copies that apps mark as private stay out.
+- The look is "Coast", the design made with GPT on 29 December 2026: `design/coast` (kept out of git, 16 MB). Its colours are in `theme.rs`, sizes in `design.rs`, icons in `signs.rs`, drawn from the design's own lines. Every panel is one plain sheet of glass, no bending and no pictures of the screen behind it (`glass.rs`); only the Dock and the bar keep the blurred wallpaper (`lens.rs`).
+- Control Center's tiles stand in groups (`control_layout.rs`). An order Rohit made himself stays as it is; the old standard order shows in the new groups without its file being changed.
+- To see a panel beside the design: the ignored tests named `preview` and `preview_design`, one at a time (`--test-threads=1`), with `MACBAR_REFERENCE` as the folder of the design's pictures. They write to `target/coast` (`reference.rs`).
+- `figures.rs` is no longer used.
 - `whole_bar.rs` is only tests: it paints the whole bar in thousands of states and looks for doubles, overlaps and icons out of reach.
 - "Check for Updates" goes nowhere, as an update would replace this build with the original (`OWN_BUILD` in `update.rs`).
 
