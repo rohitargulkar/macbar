@@ -396,10 +396,13 @@ impl<O: Outputs> Worker<O> {
         self.output = None;
         let found = self.outputs.current();
         let found = found.and_then(|output| Some((output.level()?, output)));
-        shared.ready.store(found.is_some(), SeqCst);
-        if let Some((level, output)) = found {
+        if let Some((level, _)) = &found {
+            // Before it's ready, or a key pressed right now would be lost.
             shared.wanted.store(level.bits(), SeqCst);
             shared.heard.store(SILENCE, SeqCst);
+        }
+        shared.ready.store(found.is_some(), SeqCst);
+        if let Some((level, output)) = found {
             (self.level, self.output) = (level, Some(output));
         }
     }

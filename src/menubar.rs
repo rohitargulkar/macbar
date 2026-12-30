@@ -1891,8 +1891,11 @@ impl MenuBar {
         }
         let size = size * self.scale;
         let mut kept = self.words.borrow_mut();
-        let same =
-            |words: &&mut Words| words.text == text && words.size == size && words.bold == bold;
+        // Letters are drawn a little heavier for light text than for dark.
+        let dark = crate::theme::dark();
+        let same = |words: &&mut Words| {
+            (words.text == text && words.size == size) && (words.bold == bold && words.dark == dark)
+        };
         if let Some(words) = kept.iter_mut().find(same) {
             words.used = true;
             return Some((words.picture.clone(), words.width));
@@ -1907,6 +1910,7 @@ impl MenuBar {
             text: text.to_owned(),
             size,
             bold,
+            dark,
             picture: Rc::new(picture.unwrap_or(pixmap)),
             width: width as f32,
             used: true,
@@ -1922,6 +1926,7 @@ struct Words {
     text: String,
     size: f32,
     bold: bool,
+    dark: bool,
     picture: Rc<Pixmap>,
     width: f32,
     /// It's in the drawing under way.

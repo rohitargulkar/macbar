@@ -223,10 +223,14 @@ impl Notices {
         Some(self.show(next, now))
     }
 
-    /// The pointer has left: one that only stayed for it goes.
+    /// The pointer has left: one that only stayed for it goes, and the one that waited its turn
+    /// comes. The timer that was to end the first is still running, and asks again.
     pub(super) fn let_go(&mut self) {
         if std::mem::take(&mut self.waited) {
             self.now = None;
+            if let Some(next) = self.next.take() {
+                self.show(next, Instant::now());
+            }
         }
     }
 
@@ -286,6 +290,7 @@ impl Island {
     /// Shows `notice` for its moment. Returns in how many milliseconds `notice_over` is to be
     /// asked whether that has passed.
     pub fn show_notice(&mut self, notice: Notice) -> u32 {
+        self.song_yields();
         // What's under the pointer stays, but for the volume, which the user has just asked for.
         if notice.is_volume() && matches!(self.over, Some(Kind::Timer | Kind::Song)) {
             self.over = Some(Kind::Notice);
@@ -332,6 +337,7 @@ impl Island {
         ] {
             spring.land();
         }
+        self.play.land();
         self.turn = 1.0;
         self.step(0.0);
     }
@@ -707,6 +713,14 @@ pub mod tests {
         notices.over(start + VOLUME_STAYS, true);
         notices.let_go();
         assert!(notices.showing().is_none());
+        // What waited its turn meanwhile comes now, and isn't left for some later time.
+        let now = Instant::now();
+        notices.show(volume(50), now);
+        notices.show(battery(64, Power::PluggedIn), now);
+        notices.over(now + VOLUME_STAYS, true);
+        notices.let_go();
+        assert_eq!(notices.showing(), Some(&battery(64, Power::PluggedIn)));
+        assert!(notices.next.is_none());
     }
 
     #[test]

@@ -586,6 +586,7 @@ impl Island {
         let half = self.half(&self.place);
         let (main, beside) = pick(&self.news, self.over);
         let (main, beside) = (main.cloned(), beside.cloned());
+        self.song_follows(main.as_ref());
         let rest = main.as_ref().and_then(|main| {
             let (natural, least) = self.wants(main);
             // What waits for the user is said in full, over the bar's items if need be.
@@ -795,18 +796,8 @@ impl Island {
         // What opens may take the pointer: its leaving is asked for afresh when it's back.
         self.inside = false;
         self.arrange();
-        if at_once && self.moving {
-            for spring in [
-                &mut self.wide,
-                &mut self.tall,
-                &mut self.seen,
-                &mut self.bubble,
-            ] {
-                spring.land();
-            }
-            self.play.land();
-            self.turn = 1.0;
-            self.step(0.0);
+        if at_once {
+            self.land();
         }
     }
 

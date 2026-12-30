@@ -194,9 +194,15 @@ impl Surface {
     /// Returns whether that worked.
     fn show_part(&self, hwnd: HWND, part: RECT, opacity: u8) -> bool {
         let (blend, source) = (blend(opacity), POINT::default());
-        // Without a place and a size, which stay as they are: Windows takes half as long then.
+        // The size stays as it is, but has to be said: without it Windows answers that all went
+        // well, and shows nothing of it.
+        let size = SIZE {
+            cx: self.width,
+            cy: self.height,
+        };
         let info = UPDATELAYEREDWINDOWINFO {
             cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            psize: &size,
             hdcSrc: self.memory,
             pptSrc: &source,
             pblend: &blend,
@@ -313,5 +319,63 @@ mod tests {
         canvas.fill(Color::TRANSPARENT);
         assert_eq!(surface.copy_from(&canvas), Some(part));
         assert!(surface.bytes().iter().all(|&byte| byte == 0));
+    }
+    /// What only the screen can say: that a part handed to Windows is seen. Windows answers yes
+    /// even when it shows nothing.
+    /// `cargo test --release surface::tests::a_part_that_changed_is_seen -- --exact --include-ignored`
+    #[test]
+    #[ignore = "shows a small strip near the top of the screen for a moment"]
+    fn a_part_that_changed_is_seen() {
+        use windows::Win32::Graphics::Dwm::DwmFlush;
+        use windows::Win32::Graphics::Gdi::GetPixel;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        };
+        // In the screen's own pixels, whatever its scaling.
+        let own = windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2;
+        unsafe { windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(own) };
+        let style = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
+        let window = unsafe {
+            CreateWindowExW(
+                style | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+                windows::core::w!("STATIC"),
+                None,
+                WS_POPUP,
+                200,
+                80,
+                200,
+                20,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap();
+        let seen = |x: i32| unsafe {
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            let _ = DwmFlush();
+            let _ = DwmFlush();
+            let screen = GetDC(None);
+            let colour = GetPixel(screen, x, 90).0;
+            ReleaseDC(None, screen);
+            colour
+        };
+        let surface = Surface::new(200, 20).unwrap();
+        let mut canvas = Pixmap::new(200, 20).unwrap();
+        canvas.fill(Color::from_rgba8(255, 0, 0, 255));
+        let place = POINT { x: 200, y: 80 };
+        surface.present(window, &canvas, place);
+        let first = seen(250);
+        let mut blue = Paint::default();
+        blue.set_color(Color::from_rgba8(0, 0, 255, 255));
+        let half = Rect::from_xywh(0.0, 0.0, 100.0, 20.0).unwrap();
+        canvas.fill_rect(half, &blue, Transform::identity(), None);
+        surface.present(window, &canvas, place);
+        let (changed, beside) = (seen(250), seen(350));
+        let _ = unsafe { DestroyWindow(window) };
+        // GDI's order: blue, green, red.
+        assert_eq!([first, changed, beside], [0x0000FF, 0xFF0000, 0x0000FF]);
     }
 }

@@ -573,6 +573,23 @@ impl Island {
         self.play.said_at.is_some_and(|at| at.elapsed() < SAYS)
     }
 
+    /// A notice takes the song's place. Its title has been read by then: said again for what's
+    /// left of its time, it would only twitch.
+    pub(super) fn song_yields(&mut self) {
+        if matches!(self.main, Some(Content::Song(_))) {
+            self.play.said_at = None;
+        }
+    }
+
+    /// The pill is about to show `main`: a song that began behind a notice says its title now.
+    pub(super) fn song_follows(&mut self, main: Option<&Content>) {
+        let follows =
+            matches!(main, Some(Content::Song(_))) && matches!(self.main, Some(Content::Notice(_)));
+        if follows && self.play.said_at.is_some() {
+            self.play.said_at = Some(Instant::now());
+        }
+    }
+
     /// How wide the title and the artist are.
     fn words_wide(&self, song: &Song) -> (f32, f32) {
         let wide = |text: &str, size, bold| {
@@ -1120,6 +1137,44 @@ pub(super) mod tests {
 
     fn pixels(island: &Island) -> Vec<u8> {
         island.picture.as_ref().unwrap().0.data().to_vec()
+    }
+
+    #[test]
+    fn paused_from_an_open_panel_its_bars_come_to_rest() {
+        let mut island = playing(1.0, song(true), None, NO_SKIPS);
+        island.set_song(Some(song(false)));
+        tell(&mut island, None, None, free(500.0, 500.0));
+        assert!(!island.settled());
+        // No frames are drawn while a panel is open.
+        island.land();
+        assert!(island.settled());
+    }
+
+    #[test]
+    fn a_title_is_said_once_whether_a_notice_comes_after_it_or_before() {
+        let charger = || super::super::notice::Notice::Battery {
+            percent: 64,
+            power: super::super::notice::Power::PluggedIn,
+        };
+        let place = free(500.0, 500.0);
+        let mut island = island(1.0);
+        island.set_song(Some(song(true)));
+        tell(&mut island, None, None, place);
+        assert!(island.says());
+        island.show_notice(charger());
+        tell(&mut island, None, None, place);
+        island.drop_notice();
+        tell(&mut island, None, None, place);
+        assert_eq!(island.main.as_ref().map(Content::kind), Some(Kind::Song));
+        assert!(!island.says(), "it was read by then");
+        // One that starts behind a notice has all its time once that's gone.
+        island.show_notice(charger());
+        tell(&mut island, None, None, place);
+        island.play.said_at = Instant::now().checked_sub(SAYS / 2);
+        island.drop_notice();
+        tell(&mut island, None, None, place);
+        assert_eq!(island.main.as_ref().map(Content::kind), Some(Kind::Song));
+        assert!(island.play.said_at.unwrap().elapsed() < SAYS / 4);
     }
 
     #[test]

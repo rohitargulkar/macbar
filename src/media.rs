@@ -8,7 +8,7 @@
 
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
 
@@ -273,6 +273,7 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
     let mut chosen_app = String::new();
     let mut event = Event::SessionChanged;
     let mut tries = 0;
+    let mut retry_at = Instant::now();
     // When the song was last seen to start playing again, in ticks.
     let mut resumed = 0;
     let mut was_playing = None;
@@ -353,7 +354,13 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
                 std::mem::replace(&mut *current, now.clone()) != now
             });
             told |= heard.unwrap_or(false) || offered;
-            tries = if unread { tries + 1 } else { 0 };
+            // Several events at once are one try, or a burst would use them all up.
+            if !unread {
+                tries = 0;
+            } else if tries == 0 || Instant::now() >= retry_at {
+                tries += 1;
+                retry_at = Instant::now() + Duration::from_secs(1 << (tries.min(TRIES) - 1));
+            }
         }
         if told {
             let hwnd = HWND(notify as *mut _);
@@ -362,7 +369,7 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
             }
         }
         let next = if (1..=TRIES).contains(&tries) {
-            received.recv_timeout(Duration::from_secs(1 << (tries - 1)))
+            received.recv_timeout(retry_at.saturating_duration_since(Instant::now()))
         } else {
             received.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };

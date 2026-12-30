@@ -117,7 +117,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, INFINITE, TerminatePr
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, SetProcessDpiAwarenessContext,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GA_ROOTOWNER,
@@ -6684,7 +6684,8 @@ unsafe extern "system" fn island_proc(
             let (x, y) = win::point(lparam);
             let released = with_dock(|d| (d.island.dragging(), d.island.release(x, y)));
             let (held, action) = released.unwrap_or((true, None));
-            if held {
+            // The song may have ended, and the island gone, with the line still held.
+            if held || unsafe { GetCapture() } == hwnd {
                 let _ = unsafe { ReleaseCapture() };
                 // It may have been let go off the island.
                 track_leave(hwnd);
