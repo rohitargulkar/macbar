@@ -248,11 +248,6 @@ pub fn listen(window: HWND) {
     CALM.set(calm);
 }
 
-/// Nobody can see the screen, so a move is to be over at once.
-pub(super) fn unseen() -> bool {
-    CALM.get().away()
-}
-
 /// Nothing is to move that doesn't have to: Windows' animations are off, the battery saver is
 /// on, or nobody can see the screen.
 pub fn still() -> bool {
@@ -1434,6 +1429,55 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn with_windows_animations_off_or_on_the_battery_saver_it_is_there_in_one_frame() {
+        let reasons: [fn(&mut Calm); 3] = [
+            |calm| calm.no_animations = true,
+            |calm| calm.saver[0] = true,
+            |calm| calm.saver[1] = true,
+        ];
+        for reason in reasons {
+            let mut island = playing(1.25, song(true), film_time(true), ALL);
+            calm(&mut island, reason);
+            let at_once = |island: &mut Island| {
+                assert!(settle(island) <= 1);
+                assert_eq!(island.play.swell, island.play.aim());
+                assert_ne!(island.play.pace, Some(BEAT_MS));
+            };
+            // Under the pointer, over to the next song, paused, and gone again.
+            let (x, y) = at(&island, 0.0, 12.0);
+            island.point_at(x, y);
+            island.stay();
+            at_once(&mut island);
+            assert_eq!(island.tall.at, TALL_WITH_LINE);
+            let next = NowPlaying {
+                title: "Wait".to_owned(),
+                ..song(true)
+            };
+            island.set_song(Some(next));
+            tell(&mut island, None, None, open());
+            at_once(&mut island);
+            island.set_song(Some(song(false)));
+            tell(&mut island, None, None, open());
+            at_once(&mut island);
+            island.leave();
+            at_once(&mut island);
+            assert_eq!((island.tall.at, island.play.pace), (TALL, None));
+            // The volume's line is at its level, and a timer brings the bubble.
+            for percent in [40, 90] {
+                island.show_notice(super::super::notice::tests::volume(percent));
+                tell(&mut island, None, minute(), open());
+                at_once(&mut island);
+            }
+            island.set_song(None);
+            island.drop_notice();
+            tell(&mut island, None, None, open());
+            at_once(&mut island);
+            assert!(!island.visible && island.play.pace.is_none());
+            calm(&mut island, |_| {});
+        }
+    }
+
+    #[test]
     fn windows_says_when_the_screen_goes_off_and_the_pc_is_locked() {
         let power = |setting: GUID, value: u8| {
             let told = POWERBROADCAST_SETTING {
@@ -1448,6 +1492,7 @@ pub(super) mod tests {
                 at,
             )
         };
+        let unseen = || CALM.get().away();
         let session = |what: u32| hears(WM_WTSSESSION_CHANGE, WPARAM(what as usize), LPARAM(0));
         assert!(!power(GUID_SESSION_DISPLAY_STATUS, 1), "it was on");
         assert!(power(GUID_SESSION_DISPLAY_STATUS, 0) && unseen());
@@ -1669,7 +1714,29 @@ pub(super) mod tests {
         HEARD.set((film_time(true), ALL));
         island.set_song(island.song.clone().map(|song| song.now));
         tell(&mut island, None, None, open());
-        settle(&mut island);
+        while !island.settled() {
+            assert_eq!(
+                island.growth(),
+                1.0,
+                "what's on it stays while it gets taller"
+            );
+            island.step(1.0 / 60.0);
+        }
+        assert_eq!(island.tall.at, TALL_WITH_LINE);
+        // The volume takes its place, not as tall, and gives it back: whole all the while.
+        for notice in [true, false] {
+            if notice {
+                island.show_notice(super::super::notice::tests::volume(40));
+            } else {
+                island.drop_notice();
+            }
+            tell(&mut island, None, None, open());
+            assert!(!island.settled());
+            while !island.settled() {
+                assert_eq!(island.growth(), 1.0);
+                island.step(1.0 / 60.0);
+            }
+        }
         assert_eq!(island.tall.at, TALL_WITH_LINE);
         // Between two songs there's none for a moment, which changes nothing.
         HEARD.set((None, ALL));

@@ -39,11 +39,14 @@ Dock, glass, menu bar and Spotlight for this PC. Rohit's own version of [Limani]
 - The calculator reads 1,250 as a thousand and some, 100+10% as 110, and "15% of 80" (`calc.rs`). The date goes by the region.
 - Rohit chose to keep Windows' font, Segoe, on 29 December 2026: the lightest choice.
 - Spotlight does things: sleep, lock, restart, dark mode, Do Not Disturb, volume, a screenshot, "timer 12 min" (`actions.rs`); restarting, shutting down and emptying the bin ask first. It converts units (`units.rs`) and money: the European Central Bank's rates, fetched at most once a day and only when a sum of money is typed (`rates.rs`), nothing about Rohit is sent. Recent things show when it's empty (arrow down), open windows are found too, results scroll, Space shows a Quick Look.
-- Spotlight's clipboard list also has pictures and files, 20 MB at most, in memory only; Return pastes into the app he came from (`clipboard.rs`). Copies that apps mark as private stay out.
+- Spotlight's clipboard list also has pictures and files, 6 MB of pictures at most and none larger than a 4K screen, in memory only; Return pastes into the app he came from (`clipboard.rs`). Copies that apps mark as private stay out.
 - The look is "Coast", the design made with GPT on 29 December 2026: `design/coast` (kept out of git, 16 MB). Its colours are in `theme.rs`, sizes in `design.rs`, icons in `signs.rs`, drawn from the design's own lines. Every panel is one plain sheet of glass, no bending and no pictures of the screen behind it (`glass.rs`); only the Dock and the bar keep the blurred wallpaper (`lens.rs`).
 - Control Center's tiles stand in groups (`control_layout.rs`). An order Rohit made himself stays as it is; the old standard order shows in the new groups without its file being changed.
 - To see a panel beside the design: the ignored tests named `preview` and `preview_design`, one at a time (`--test-threads=1`), with `MACBAR_REFERENCE` as the folder of the design's pictures. They write to `target/coast` (`reference.rs`).
 - `figures.rs` is no longer used.
+- Codex (GPT) gave Apps, the dialogs, the app switcher, window previews, stacks, the player, the screenshot bar and Quick Look the same look on 30 December 2026.
+- With Windows' animations off, or on battery saver, nothing moves: the Dock doesn't magnify either (`grow` in `main.rs`).
+- Known and left: whole-interface high contrast and Narrator aren't supported; a too tall Control Center shrinks instead of scrolling; "Restart?" takes a fresh press of Return as yes and goes ahead after 60 seconds, as on a Mac.
 - `whole_bar.rs` is only tests: it paints the whole bar in thousands of states and looks for doubles, overlaps and icons out of reach.
 - "Check for Updates" goes nowhere, as an update would replace this build with the original (`OWN_BUILD` in `update.rs`).
 

@@ -1441,14 +1441,22 @@ fn instead(colour: Color) -> Paint<'static> {
     }
 }
 
-/// Draws with `draw` on `canvas`, all of it at `opacity`.
-fn faded(canvas: &mut Pixmap, opacity: f32, draw: impl FnOnce(&mut Pixmap)) {
+/// Draws with `draw` on `canvas`, all of it at `opacity`: a control round the height `mid`,
+/// less than `reach` above and below it. `draw` is given the height to draw round, as a faded
+/// one is drawn on a strip of its own first.
+fn faded(
+    canvas: &mut Pixmap,
+    opacity: f32,
+    (mid, reach): (f32, f32),
+    draw: impl FnOnce(&mut Pixmap, f32),
+) {
     if opacity >= 1.0 {
-        return draw(canvas);
+        return draw(canvas, mid);
     }
-    if let Some(mut layer) = Pixmap::new(canvas.width(), canvas.height()) {
-        draw(&mut layer);
-        crate::render::blit(canvas, &layer, 0.0, 0.0, opacity);
+    let top = (mid - reach).floor();
+    if let Some(mut strip) = Pixmap::new(canvas.width(), (2.0 * reach).ceil() as u32 + 1) {
+        draw(&mut strip, mid - top);
+        crate::render::blit(canvas, &strip, 0.0, top, opacity);
     }
 }
 
@@ -3516,7 +3524,7 @@ impl Window {
                     let place = (target.left(), target.width());
                     let mid = (target.top() + target.bottom()) / 2.0;
                     let at = self.fraction(c);
-                    faded(canvas, dim, |canvas| {
+                    faded(canvas, dim, (mid, 20.0 * s), |canvas, mid| {
                         let (left, wide) = place;
                         crate::design::slider(canvas, (left, wide, mid), s, at);
                     });
@@ -4443,7 +4451,8 @@ impl Window {
     /// A switch in the accent colour when on, grey when off.
     fn draw_switch(&self, canvas: &mut Pixmap, area: Rect, on: bool, opacity: f32) {
         let mid = (area.top() + area.bottom()) / 2.0;
-        faded(canvas, opacity, |canvas| {
+        let around = (mid, 20.0 * self.scale);
+        faded(canvas, opacity, around, |canvas, mid| {
             crate::design::switch(canvas, area.left(), mid, self.scale, on);
         });
     }

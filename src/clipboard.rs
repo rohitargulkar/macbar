@@ -23,11 +23,14 @@ use windows::core::w;
 /// How many copies are kept.
 pub const MAX: usize = 50;
 /// How many bytes the pictures among them may take in all, packed.
-const PICTURES_MOST: usize = 20 << 20;
+const PICTURES_MOST: usize = 6 << 20;
 /// Longer text is cut to this many characters.
 const LONGEST: usize = 10_000;
-/// A picture with more pixels than this isn't kept: packing it would take too long.
-const MOST_PIXELS: usize = 40_000_000;
+/// A picture with more pixels than this, a 4K screen's, isn't kept: packing a photo takes a
+/// second and 200 MB.
+const MOST_PIXELS: usize = 9_000_000;
+/// How long a picture waits before it's packed. Apps often tell of one copy several times.
+const SETTLED: std::time::Duration = std::time::Duration::from_millis(120);
 /// The longest side of a picture's small copy, for the list.
 const SMALL: u32 = 72;
 
@@ -323,16 +326,27 @@ pub fn forget(goes: impl Fn(&Clip) -> bool) {
     all().retain(|clip| !goes(clip));
 }
 
+/// Whether what was read as the clipboard's change `number` is still on it after a moment.
+/// Waits, so not for the main thread.
+fn settled(number: u32) -> bool {
+    std::thread::sleep(SETTLED);
+    number == unsafe { GetClipboardSequenceNumber() }
+}
+
 /// Something was copied: notes it unless it's private.
 pub fn changed(hwnd: HWND) {
     if !on() || unsafe { GetClipboardSequenceNumber() } == OWN.get() {
         return;
     }
+    let number = unsafe { GetClipboardSequenceNumber() };
     match read(hwnd) {
         Some(Read::Whole(clip)) => add(clip),
         // Packing a big picture takes a tenth of a second or more.
         Some(Read::Bitmap(bytes)) => {
             std::thread::spawn(move || {
+                if !settled(number) {
+                    return;
+                }
                 let picture = picture_of(&bytes);
                 drop(bytes);
                 if let Some(picture) = picture.and_then(|p| pack(&p, None)) {
@@ -348,7 +362,8 @@ pub fn changed(hwnd: HWND) {
                     Some(u32::from_be_bytes(four) as usize)
                 };
                 let pixels = side(16).zip(side(20));
-                if !pixels.is_some_and(|(w, h)| w.saturating_mul(h) <= MOST_PIXELS) {
+                let small = pixels.is_some_and(|(w, h)| w.saturating_mul(h) <= MOST_PIXELS);
+                if !small || !settled(number) {
                     return;
                 }
                 let pixels = Pixmap::decode_png(&png).ok();
@@ -510,7 +525,7 @@ mod tests {
                 unreachable!()
             };
             let mut png = light.png.clone();
-            png.resize(8 << 20, shade);
+            png.resize(5 << 19, shade);
             Clip::Picture(Arc::new(Picture {
                 png,
                 width: 40,

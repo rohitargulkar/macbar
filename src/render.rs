@@ -24,7 +24,10 @@ pub struct Layout {
     /// Size of the icon right under the cursor, relative to its resting size.
     magnify: f32,
     pub gap: u32,
+    /// Between the bar's edge and the icons: at its ends and under them, and over them, where
+    /// there's no dot to make room for.
     pub pad: u32,
+    over: u32,
     /// Space between the bar and the bottom of the screen.
     pub margin: u32,
     pub count: u32,
@@ -76,19 +79,23 @@ impl Layout {
             .collect();
         breaks.sort_unstable();
         breaks.dedup();
+        let big = (icon as f32 * magnify).round() as u32;
         let mut layout = Self {
             side: DockSide::Bottom,
             icon,
-            big: (icon as f32 * magnify).round() as u32,
-            magnify,
+            big,
+            // To the whole pixel, so that the icon under the pointer is its picture as it is
+            // and not a hair smaller, which would blur it.
+            magnify: big as f32 / icon.max(1) as f32,
             // Spacing keeps the proportions it has around a 40 px icon: 8 between two, a shelf
             // 58 tall, and room for a divider.
             gap: px(icon_size * 8.0 / 40.0),
-            pad: px(icon_size * 9.0 / 40.0),
+            pad: px(icon_size * 10.0 / 40.0),
+            over: px(icon_size * 8.0 / 40.0),
             margin: px(8.0),
             count: count as u32,
             breaks,
-            divider: px(icon_size * 13.0 / 40.0),
+            divider: px(icon_size * 15.0 / 40.0),
             origin: 0,
             widths: Vec::new(),
         };
@@ -187,7 +194,7 @@ impl Layout {
 
     /// Depth of the dock itself: the bar plus room beyond it for magnified icons.
     pub fn thickness(&self) -> u32 {
-        self.big + 2 * self.pad
+        self.big + self.over + self.pad
     }
 
     /// The window reaches to the screen edge, so the dock can slide out of sight.
@@ -226,7 +233,7 @@ impl Layout {
 
     /// Space maximized windows must leave free at the Dock's edge of the screen for the bar.
     pub fn reserved(&self) -> u32 {
-        self.icon + 2 * self.pad + self.margin
+        self.icon + self.over + self.pad + self.margin
     }
 
     /// How far the dock moves towards the edge to be completely out of sight.
@@ -314,10 +321,9 @@ impl Layout {
         }
     }
 
-    /// The radius of the bar's corners, which turn round the same points as an icon's at
-    /// its end.
+    /// The radius of the bar's corners, 21 round a 40 px icon.
     pub fn radius(&self) -> f32 {
-        self.pad as f32 * 21.0 / 9.0
+        self.base() * 21.0 / 40.0
     }
 
     /// The bar's left, top, right and bottom edges as along the bottom, when fully shown.
@@ -326,7 +332,7 @@ impl Layout {
         let bottom = self.thickness() as f32;
         (
             frame.lefts[0] - pad,
-            bottom - self.base() - 2.0 * pad,
+            bottom - self.base() - pad - self.over as f32,
             frame.right() + pad,
             bottom,
         )
@@ -412,7 +418,7 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
     let pad = layout.pad as f32;
     let bar_left = frame.lefts[0] - pad;
     let bar_right = frame.right() + pad;
-    let bar_top = height - layout.base() - 2.0 * pad;
+    let bar_top = height - layout.base() - pad - layout.over as f32;
 
     let mut paint = Paint::default();
     let area = |x0: f32, y0: f32, x1: f32, y1: f32| {
@@ -451,9 +457,10 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
             paint.set_color(Color::from_rgba8(0, 0, 0, 1));
             canvas.fill_shape(&shape, &paint);
         } else {
-            paint.set_color(crate::theme::rgba([28, 28, 32, 236], [246, 246, 248, 238]));
+            // As the panels and the menu bar are without glass.
+            paint.set_color(crate::theme::sheet());
             canvas.fill_shape(&shape, &paint);
-            paint.set_color(crate::theme::rgba([255, 255, 255, 40], [0, 0, 0, 30]));
+            paint.set_color(crate::theme::line());
             let stroke = Stroke {
                 width: 1.0,
                 ..Stroke::default()
@@ -462,19 +469,19 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
         }
     }
 
-    // A thin line between the dock's sections.
+    // A thin line between the dock's sections, a little above the middle as the icons are.
+    let unit = layout.base() / 40.0;
     paint.set_color(crate::theme::line());
     for x in layout.dividers(frame) {
         let x = x.round() + 0.5;
-        let inset = pad * 12.0 / 9.0;
-        if let Some(line) = area(x - 0.5, bar_top + inset, x + 0.5, height - inset) {
+        let (top, end) = (bar_top + 11.0 * unit, height - 13.0 * unit);
+        if let Some(line) = area(x - 0.5, top.round(), x + 0.5, end.round()) {
             canvas.fill_rect(line, &paint, Transform::identity(), None);
         }
     }
 
     // A dot under each running app; the app in front gets a line, a little thinner.
-    let unit = pad / 9.0;
-    let dot_y = height - 4.6 * unit;
+    let dot_y = height - 5.0 * unit;
     for (i, ((&is_running, &left), &size)) in running
         .iter()
         .zip(&frame.lefts)
@@ -543,7 +550,11 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
             } else {
                 large
             };
-            let scale = size / layout.big as f32;
+            // Within half a pixel of its full size it's drawn as it is, which keeps it sharp.
+            let scale = match size / layout.big as f32 {
+                _ if (size - layout.big as f32).abs() < 0.5 => 1.0,
+                scale => scale,
+            };
             let x = left + (size - large.width() as f32 * scale) / 2.0;
             let y = top + (size - large.height() as f32 * scale) / 2.0;
             let paint = PixmapPaint {
@@ -1031,6 +1042,199 @@ mod tests {
                 );
                 let sheets = [(bar, crate::glass::DOCK)];
                 crate::reference::compare(name, reference, &canvas, at, &sheets);
+            }
+        }
+    }
+
+    /// A picture that shows any blur: stripes a pixel wide.
+    fn stripes(side: u32) -> Pixmap {
+        let mut picture = Pixmap::new(side, side).unwrap();
+        let ink = Color::BLACK.premultiply().to_color_u8();
+        let paper = Color::WHITE.premultiply().to_color_u8();
+        for (i, pixel) in picture.pixels_mut().iter_mut().enumerate() {
+            *pixel = if (i as u32 % side).is_multiple_of(2) {
+                ink
+            } else {
+                paper
+            };
+        }
+        picture
+    }
+
+    #[test]
+    fn the_shelf_has_the_designs_proportions_at_every_scale() {
+        // From the design, for a 40 px icon: 843 by 58 for 17 icons and a divider, 10 at the
+        // ends and under the icons, 8 over them and between two, 23 round a divider.
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            let layout = Layout::new(17, s, 40.0, MAGNIFY, &[15]);
+            let near = |ours: f32, design: f32, off: f32| {
+                assert!(
+                    (ours - design * s).abs() <= off,
+                    "{ours} for {design} at {s}"
+                );
+            };
+            let f = layout.rest();
+            let (left, top, right, bottom) = layout.bar_bounds(&f);
+            near(right - left, 843.0, 1.6);
+            near(bottom - top, 58.0, 0.51);
+            near(f.lefts[0] - left, 10.0, 0.51);
+            near(f.lefts[1] - f.lefts[0], 48.0, 0.01);
+            near(f.lefts[15] - f.lefts[14], 63.0, 0.51);
+            near(layout.radius(), 21.0, 0.01);
+            near(layout.reserved() as f32, 66.0, 0.51);
+            near(layout.dividers(&f)[0] - f.lefts[14], 51.5, 0.51);
+        }
+        // Smaller icons, as on a full Dock, keep them to the pixel.
+        for size in 16..=64 {
+            let layout = Layout::new(30, 1.0, size as f32, MAGNIFY, &[20, 28]);
+            let part = |points: f32| points * size as f32 / 40.0;
+            let (_, top, _, bottom) = layout.bar_bounds(&layout.rest());
+            assert!((bottom - top - part(58.0)).abs() <= 1.0, "{size}");
+            assert!((layout.gap as f32 - part(8.0)).abs() <= 0.5, "{size}");
+        }
+    }
+
+    #[test]
+    fn the_icon_under_the_pointer_is_its_picture_pixel_for_pixel() {
+        for s in [1.0, 1.25, 1.5, 2.0] {
+            let layout = Layout::new(9, s, 40.0, MAGNIFY, &[]);
+            let big = layout.big;
+            let icon = Rc::new(Icon {
+                small: Some(stripes(layout.icon)),
+                large: Some(stripes(big)),
+            });
+            let icons = vec![icon; 9];
+            let zeros = vec![0.0; 9];
+            let scene = Scene {
+                icons: &icons,
+                running: &[],
+                active: &[],
+                lifts: &zeros,
+                badges: &[],
+                progress: &[],
+                sweep: 0.0,
+                drop: 0.0,
+                edge_strip: false,
+                hidden: None,
+                pressed: None,
+                glass: true,
+            };
+            let mut canvas = Pixmap::new(layout.length(), layout.depth()).unwrap();
+            let middle = layout.rest().lefts[4] + layout.icon as f32 / 2.0;
+            let mut sharp = Vec::new();
+            for off in -12..=12 {
+                let frame = layout.frame(middle + off as f32 * s, 1.0);
+                draw(&mut canvas, &layout, &frame, &scene);
+                let y = layout.thickness() - layout.pad - layout.icon / 2;
+                let from = frame.lefts[4].round() as u32 + 4;
+                let greys = (from..from + big - 8)
+                    .filter(|&x| !matches!(canvas.pixel(x, y).unwrap().red(), 0 | 255));
+                if greys.count() == 0 {
+                    sharp.push(off);
+                }
+            }
+            println!("at {s}: sharp with the pointer {sharp:?} px off its middle");
+            assert!(sharp.contains(&0) && sharp.len() >= 9, "{sharp:?} at {s}");
+        }
+    }
+
+    /// A red badge on every fifth of `count` icons.
+    fn badges_for(count: usize) -> Vec<Option<Rc<Badge>>> {
+        let mut picture = Pixmap::new(48, 48).unwrap();
+        let red = Color::from_rgba8(255, 59, 48, 255);
+        circle(&mut picture, 24.0, 24.0, 24.0, red);
+        let window = crate::running::Window {
+            hwnd: Default::default(),
+            aumid: None,
+            exe: None,
+            exe_name: None,
+        };
+        let badge = Rc::new(Badge { window, picture });
+        (0..count)
+            .map(|i| (i % 5 == 2).then(|| badge.clone()))
+            .collect()
+    }
+
+    /// Draws a full Dock on a small screen along each edge, at rest and under the pointer, with
+    /// badges and progress bars, on glass and without.
+    #[test]
+    #[ignore = "writes target/coast/edges-*.png"]
+    fn preview_edges() {
+        for (s, dark, glass) in [(1.0, false, false), (1.5, true, false), (2.0, false, true)] {
+            crate::theme::set_dark(dark);
+            for side in [DockSide::Left, DockSide::Right, DockSide::Bottom] {
+                let count = 30;
+                let layout = Layout::new(count, s, 24.0, MAGNIFY, &[22, 28]).on(side);
+                let picture = |side: u32| {
+                    let mut p = Pixmap::new(side, side).unwrap();
+                    let k = side as f32;
+                    let blue = Color::from_rgba8(60, 120, 220, 255);
+                    fill_rounded(&mut p, 0.0, 0.0, k, k, 0.23 * k, blue);
+                    circle(&mut p, k / 2.0, k / 2.0, k / 4.0, Color::WHITE);
+                    Some(p)
+                };
+                let icon = Rc::new(Icon {
+                    small: picture(layout.icon),
+                    large: picture(layout.big),
+                });
+                let icons = vec![icon; count];
+                let running: Vec<bool> = (0..count).map(|i| i % 3 != 0).collect();
+                let mut front = vec![0.0; count];
+                front[4] = 1.0;
+                let badges = badges_for(count);
+                let progress: Vec<_> = (0..count)
+                    .map(|i| {
+                        (i % 7 == 3).then_some(Progress {
+                            done: 0.6,
+                            state: State::Normal,
+                        })
+                    })
+                    .collect();
+                let zeros = vec![0.0; count];
+                let scene = Scene {
+                    icons: &icons,
+                    running: &running,
+                    active: &front,
+                    lifts: &zeros,
+                    badges: &badges,
+                    progress: &progress,
+                    sweep: 0.0,
+                    drop: 0.0,
+                    edge_strip: false,
+                    hidden: None,
+                    pressed: Some(6),
+                    glass,
+                };
+                let rest = layout.rest();
+                let over = layout.frame(rest.lefts[8] + 12.0 * s, 1.0);
+                let (w, h) = layout.size();
+                let tall = side.vertical();
+                let size = if tall { (2 * w, h) } else { (w, 2 * h) };
+                let mut sheet = Pixmap::new(size.0, size.1).unwrap();
+                sheet.fill(Color::from_rgba8(96, 132, 160, 255));
+                for (i, frame) in [&rest, &over].into_iter().enumerate() {
+                    let mut canvas = Pixmap::new(w, h).unwrap();
+                    draw(&mut canvas, &layout, frame, &scene);
+                    let i = i as f32;
+                    let (x, y) = if tall {
+                        (i * w as f32, 0.0)
+                    } else {
+                        (0.0, i * h as f32)
+                    };
+                    if glass {
+                        let (left, top, right, bottom) = layout.bar_window(frame);
+                        let tint = crate::glass::DOCK.tint;
+                        let tint = crate::theme::rgba(tint.0, tint.1);
+                        let (wide, high) = (right - left, bottom - top);
+                        let r = layout.radius();
+                        fill_rounded(&mut sheet, x + left, y + top, wide, high, r, tint);
+                    }
+                    blit(&mut sheet, &canvas, x, y, 1.0);
+                }
+                std::fs::create_dir_all("target/coast").unwrap();
+                sheet
+                    .save_png(format!("target/coast/edges-{s}-{}.png", side as u32))
+                    .unwrap();
             }
         }
     }

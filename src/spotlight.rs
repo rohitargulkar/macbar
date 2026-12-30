@@ -956,7 +956,7 @@ impl Spot {
         // Marked or not, what Return does has its room.
         let last = end - GUTTER * s;
         let faint = if lit { 1.0 } else { crate::theme::faint() };
-        let mut ends = last;
+        let mut ends = end;
         if lit {
             let sign = end - 7.5 * s;
             white(canvas, Sign::Enter, sign, 15.0 * s);
@@ -966,7 +966,7 @@ impl Spot {
                 ends = sign - 13.5 * s - *used as f32;
                 let y = mid - glyphs.height() as f32 / 2.0;
                 crate::render::blit(canvas, glyphs, ends, y, 1.0);
-                ends = last.min(ends - 12.0 * s);
+                ends -= 20.0 * s;
             }
         }
         // Two lines: its name, and what it is under that.

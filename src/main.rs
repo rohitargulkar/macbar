@@ -195,6 +195,10 @@ const APPS_MS: u32 = 150;
 const PREVIEW_SHOW_TIMER: usize = 6;
 /// How long the pointer rests on an icon before its window previews appear.
 const PREVIEW_SHOW_MS: u32 = 400;
+/// How long the pointer is on an icon before the app's name comes: passing over the icons
+/// shows none.
+const LABEL_TIMER: usize = 77;
+const LABEL_MS: u32 = 170;
 const PREVIEW_HIDE_TIMER: usize = 7;
 /// Grace period after the pointer leaves the dock or the previews, long enough to travel
 /// between the two without the previews closing.
@@ -292,6 +296,8 @@ const WM_LENS: u32 = WM_APP + 21;
 /// wallpaper to show the desktop.
 const WM_DESKTOP_CLICK: u32 = WM_APP + 22;
 const BUSY_MS: u32 = 40;
+/// And while nothing is to move: only to notice that the last of them is done.
+const BUSY_STILL_MS: u32 = 1000;
 /// How long a busy app's progress bar takes to sweep across.
 const SWEEP_MS: u128 = 1400;
 /// Sent to the menu bar when the apps' tray icons change.
@@ -422,6 +428,8 @@ struct Dock {
     peek: peek::Peek,
     /// The icon under the pointer, if any.
     hovered_icon: Option<usize>,
+    /// The pointer has been on it long enough for the app's name to show.
+    named: bool,
     /// The hovered app's name, above its icon.
     label: label::Label,
     buddy: buddy::Buddy,
@@ -674,6 +682,10 @@ struct Animated {
     down_seconds: f32,
 }
 
+/// How long the icons take to grow as the pointer comes, and to shrink once it has gone.
+const GROW_SECONDS: f32 = 0.145;
+const SHRINK_SECONDS: f32 = 0.18;
+
 impl Animated {
     fn new(value: f32, up_seconds: f32, down_seconds: f32) -> Self {
         Self {
@@ -700,6 +712,12 @@ impl Animated {
         let t = self.value;
         t * t * (3.0 - 2.0 * t)
     }
+}
+
+/// The seconds a frame moves the Dock on, `elapsed` after the last one: with `still`, as Windows'
+/// animations are off or the battery saver is on, all there are, so it's there at once.
+fn pace(elapsed: f32, still: bool) -> f32 {
+    if still { f32::INFINITY } else { elapsed }
 }
 
 /// One bounce of a launching app's icon, up and back down.
@@ -804,6 +822,10 @@ impl Dock {
 
     /// How high each icon is lifted by a launch bounce, in pixels; finished bounces are dropped.
     fn lifts(&mut self) -> Vec<f32> {
+        if island::song::still() {
+            self.launches.clear();
+            return vec![0.0; self.apps.len()];
+        }
         let now = Instant::now();
         self.launches
             .retain(|_, launch| launch.height(now).is_some());
@@ -830,9 +852,8 @@ impl Dock {
     /// Whether an attention bounce is in the air right now.
     fn attention_bouncing(&self) -> bool {
         let now = Instant::now();
-        self.attention
-            .values()
-            .any(|&round| attention_height(round, now).is_some())
+        !island::song::still()
+            && (self.attention.values()).any(|&round| attention_height(round, now).is_some())
     }
 
     /// `window` flashed its taskbar button: its app's icon bounces until the user goes to it.
@@ -947,7 +968,7 @@ impl Dock {
 
     /// Starts icon `index` bouncing while its app starts up.
     fn bounce(&mut self, index: usize) {
-        if !self.settings.has(Feature::LaunchBounce) {
+        if !self.settings.has(Feature::LaunchBounce) || island::song::still() {
             return;
         }
         let Some(app) = self.apps.get(index) else {
@@ -973,7 +994,7 @@ impl Dock {
 
     /// Shrinks `window` into icon `index`; the caller minimizes it right after.
     fn zoom_minimize(&mut self, index: usize, window: HWND) {
-        if !self.settings.has(Feature::MinimizeAnimation) {
+        if !self.settings.has(Feature::MinimizeAnimation) || island::song::still() {
             return;
         }
         let mut place = RECT::default();
@@ -1006,7 +1027,7 @@ impl Dock {
         if self.genie.restoring() == Some(window) {
             return true;
         }
-        if running::on_other_desktop(window) {
+        if island::song::still() || running::on_other_desktop(window) {
             return false;
         }
         let Some(place) = running::restored_place(window) else {
@@ -1167,7 +1188,7 @@ impl Dock {
         self.floating.move_to(at);
         let (x, y) = self.layout.to_row(x, y);
         // Well clear of the bar, an app is taken out when dropped; a group never is.
-        let bar_top = (self.layout.thickness() - self.layout.icon - 2 * self.layout.pad) as i32;
+        let bar_top = self.layout.bar_bounds(&self.frame).1 as i32;
         let (index, from_docked, stays) = (drag.index, drag.from_docked, drag.stays);
         let is_group = self
             .apps
@@ -1310,7 +1331,8 @@ impl Dock {
             }
             None => DropAction::Cancel,
         };
-        if matches!(action, DropAction::Remove(_) | DropAction::Dismiss(_)) {
+        let gone = matches!(action, DropAction::Remove(_) | DropAction::Dismiss(_));
+        if gone && !island::song::still() {
             self.floating.poof();
             self.start_animating();
         } else {
@@ -1467,6 +1489,7 @@ impl Dock {
     /// it into its app's icon, as macOS does however a window is minimized.
     fn title_bar_genie(&mut self, window: HWND) {
         if self.title_genie.is_none()
+            || island::song::still()
             || self.genie.target() == Some(window)
             || running::on_other_desktop(window)
         {
@@ -1913,7 +1936,7 @@ impl Dock {
             lifts: &lifts,
             badges: &badges,
             progress: &progress,
-            sweep: (self.started.elapsed().as_millis() % SWEEP_MS) as f32 / SWEEP_MS as f32,
+            sweep: self.sweep(),
             drop,
             edge_strip: self.hiding,
             hidden: self.drag.as_ref().map(|drag| drag.index),
@@ -1944,6 +1967,14 @@ impl Dock {
         if self.magnify.eased() == 0.0 && self.reveal.settled() {
             self.draw_mirrors();
         }
+    }
+
+    /// How far busy progress bars are through their sweep: halfway while nothing is to move.
+    fn sweep(&self) -> f32 {
+        if island::song::still() {
+            return 0.5;
+        }
+        (self.started.elapsed().as_millis() % SWEEP_MS) as f32 / SWEEP_MS as f32
     }
 
     /// Puts the glass under the bar where it's drawn now, `drop` pixels down as it hides.
@@ -2013,7 +2044,7 @@ impl Dock {
         let progress: Vec<_> = (self.apps.iter())
             .map(|app| badges::progress(|w| app.kind == apps::Kind::App && app.owns(w)))
             .collect();
-        let sweep = (self.started.elapsed().as_millis() % SWEEP_MS) as f32 / SWEEP_MS as f32;
+        let sweep = self.sweep();
         let (width, height) = (self.canvas.width(), self.canvas.height());
         for mirror in &mut self.mirrors {
             let Some(monitor) = mirror.monitor else {
@@ -2397,7 +2428,7 @@ impl Dock {
         }
         let hovered = self
             .hovered_icon
-            .filter(|_| self.shown() && !self.preview.visible());
+            .filter(|_| self.named && self.shown() && !self.preview.visible());
         let placed = hovered.and_then(|i| {
             Some((
                 self.apps.get(i)?,
@@ -2451,10 +2482,11 @@ impl Dock {
             self.step_bars(crate::win::cursor());
             self.keep_bar_stepping();
         }
-        self.magnify.step(elapsed);
-        self.reveal.step(elapsed);
+        let by = pace(elapsed, island::song::still());
+        self.magnify.step(by);
+        self.reveal.step(by);
         for active in &mut self.active {
-            active.step(elapsed);
+            active.step(by);
         }
         if dock_moving {
             self.redraw();
@@ -3237,15 +3269,22 @@ impl Dock {
     fn pointer_entered(&mut self, x: i32, y: i32) {
         self.cursor = self.layout.to_row(x, y).0 as f32;
         self.hover_icon(self.layout.hit(&self.frame, x, y));
-        self.magnify.target = 1.0;
+        self.grow();
         // A hidden Dock's last row of pixels is at the edge too: it waits like the edge.
         if self.settings.reveal_delay > 0.0 && self.hides() && self.reveal.target == 0.0 {
             self.edge_reached();
         } else {
             self.reveal.target = 1.0;
         }
-        self.dirty = true;
         self.start_animating();
+    }
+
+    /// Magnifies the icons round the pointer, unless they don't grow or nothing is to move:
+    /// then the Dock stays as it's drawn, wherever the pointer goes.
+    fn grow(&mut self) {
+        let grows = self.layout.big > self.layout.icon && !island::song::still();
+        self.magnify.target = if grows { 1.0 } else { 0.0 };
+        self.dirty |= grows;
     }
 
     /// The pointer reached the bottom edge of the screen away from the dock: show it without
@@ -3300,6 +3339,7 @@ impl Dock {
         self.magnify.target = 0.0;
         self.hovered_icon = None;
         self.label.hide();
+        self.stop_timer(LABEL_TIMER);
         self.stop_timer(PREVIEW_SHOW_TIMER);
         if self.preview.visible() {
             self.start_timer(PREVIEW_HIDE_TIMER, PREVIEW_HIDE_MS);
@@ -3352,6 +3392,8 @@ impl Dock {
             return;
         }
         self.hovered_icon = Some(index);
+        self.named = false;
+        self.start_timer(LABEL_TIMER, LABEL_MS);
         if self.preview.visible() {
             self.show_preview(index);
         } else {
@@ -4126,6 +4168,7 @@ fn main() -> windows::core::Result<()> {
                 preview,
                 peek: peek::Peek::default(),
                 hovered_icon: None,
+                named: false,
                 label: label::Label::new(label_window, scale),
                 buddy: buddy::Buddy::new(buddy_window, hwnd),
                 buddy_power: BuddyPower::default(),
@@ -4182,7 +4225,7 @@ fn main() -> windows::core::Result<()> {
                 position: POINT::default(),
                 cursor: 0.0,
                 tracking: false,
-                magnify: Animated::new(0.0, 0.15, 0.2),
+                magnify: Animated::new(0.0, GROW_SECONDS, SHRINK_SECONDS),
                 reveal: Animated::new(1.0, 0.2, 0.25),
                 reveal_pending: false,
                 animating: false,
@@ -4386,6 +4429,15 @@ fn run_message_loop(hwnd: HWND) {
         }
         let _step = trace::Span::new("a step");
         step_frame();
+    }
+}
+
+/// How often the Dock is drawn for the progress bars of busy apps.
+fn busy_ms() -> u32 {
+    if island::song::still() {
+        BUSY_STILL_MS
+    } else {
+        BUSY_MS
     }
 }
 
@@ -5952,8 +6004,7 @@ fn files_over(at: POINT) -> drop::Over {
             d.reveal.target = 1.0;
         }
         d.cursor = d.layout.to_row(x, y).0 as f32;
-        d.magnify.target = 1.0;
-        d.dirty = true;
+        d.grow();
         d.start_animating();
         if !d.shown() {
             return drop::Over::Nothing;
@@ -5973,6 +6024,8 @@ fn files_over(at: POINT) -> drop::Over {
         };
         if d.hovered_icon != Some(index) {
             d.hovered_icon = Some(index);
+            // At once: it says where they'd be dropped.
+            d.named = true;
             d.update_label();
         }
         let Some(app) = d.apps.get(index) else {
@@ -6455,6 +6508,15 @@ unsafe extern "system" fn window_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == LABEL_TIMER => {
+            // Busy isn't gone: it's tried again in as long.
+            with_dock(|d| {
+                d.stop_timer(LABEL_TIMER);
+                d.named = true;
+                d.update_label();
+            });
+            LRESULT(0)
+        }
         WM_TIMER if wparam.0 == PREVIEW_SHOW_TIMER => {
             with_dock(|d| {
                 d.stop_timer(PREVIEW_SHOW_TIMER);
@@ -6615,7 +6677,7 @@ unsafe extern "system" fn window_proc(
             if badges::any_busy() {
                 // Left alone if it's running: starting it again would put it off.
                 if !BUSY.replace(true) {
-                    crate::win::start_timer(hwnd, BUSY_TIMER, BUSY_MS);
+                    crate::win::start_timer(hwnd, BUSY_TIMER, busy_ms());
                 }
             }
             LRESULT(0)
@@ -6658,14 +6720,18 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == BUSY_TIMER => {
-            if !badges::any_busy() {
+            let busy = badges::any_busy();
+            if busy {
+                crate::win::start_timer(hwnd, BUSY_TIMER, busy_ms());
+            } else {
                 BUSY.set(false);
                 crate::win::stop_timer(hwnd, BUSY_TIMER);
             }
             // Not behind a game or a video: nobody would see it. Once more when the last one
             // is done, in case its window closed without taking it away.
             let front = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-            if !running::is_fullscreen(front) {
+            let same = busy && island::song::still();
+            if !same && !running::is_fullscreen(front) {
                 with_dock(|d| {
                     if d.shown() {
                         d.dirty = true;
@@ -9352,6 +9418,47 @@ mod tests {
     }
 
     #[test]
+    fn a_full_dock_stays_on_a_small_screen_however_the_pointer_moves_along_it() {
+        // 1280 by 800 points, with 30 icons and two dividers, or 20 down a side: more don't fit
+        // there even at the smallest size.
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let screen = RECT {
+                left: 0,
+                top: 0,
+                right: (1280.0 * scale) as i32,
+                bottom: (800.0 * scale) as i32,
+            };
+            let bar = (28.0 * scale) as i32;
+            for side in [DockSide::Bottom, DockSide::Left, DockSide::Right] {
+                let settings = settings::Settings {
+                    dock_side: side,
+                    ..settings::Settings::default()
+                };
+                let room = dock_room(side.vertical(), &screen, bar, scale);
+                let count = if side.vertical() { 20 } else { 30 };
+                let widths = vec![1.0; count];
+                let breaks = [count - 8, count - 2];
+                let layout = new_layout(count, scale, &settings, &breaks, widths, Some(room));
+                let at = dock_position(&layout, &screen, &screen, bar);
+                println!(
+                    "{side:?} at {scale}: icons {} px, gaps {}, bar {} of {room}",
+                    layout.icon,
+                    layout.gap,
+                    layout.bar_length()
+                );
+                assert!(layout.bar_length() <= room);
+                for x in 0..layout.length() {
+                    let frame = layout.frame(x as f32, 1.0);
+                    let shape = bar_shape(&layout, &frame, 0.0);
+                    let (x, y) = (at.x as f32 + shape.left, at.y as f32 + shape.top);
+                    assert!(x >= 0.0 && x + shape.width <= screen.right as f32);
+                    assert!(y >= bar as f32 && y + shape.height <= screen.bottom as f32);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_dock_in_use_is_busy_and_not_gone() {
         assert!(!dock_busy());
         DOCK.with(|cell| {
@@ -9472,6 +9579,59 @@ mod tests {
         assert!(!low(power(Some(true), 10, false)));
         assert!(!low(power(Some(false), 10, true)));
         assert!(low(power(None, 10, false)));
+    }
+
+    /// What `value` is after each frame of a 60 Hz screen on its way to `target`, eased as it's
+    /// drawn, until it's there.
+    fn frames(value: &mut Animated, target: f32, still: bool) -> Vec<f32> {
+        value.target = target;
+        let mut drawn = Vec::new();
+        while !value.settled() {
+            value.step(pace(1.0 / 60.0, still));
+            drawn.push(value.eased());
+            assert!(drawn.len() < 60, "it never comes to rest");
+        }
+        drawn
+    }
+
+    #[test]
+    fn the_icons_grow_and_shrink_in_the_designs_time_and_then_ask_for_no_frames() {
+        let mut magnify = Animated::new(0.0, GROW_SECONDS, SHRINK_SECONDS);
+        // 40 px icons at 1.75 times, under the pointer.
+        let layout = render::Layout::new(17, 1.0, 40.0, 1.75, &[15]);
+        let middle = layout.rest().lefts[8] + 20.0;
+        let size = |amount: &f32| layout.frame(middle, *amount).sizes[8];
+        let up = frames(&mut magnify, 1.0, false);
+        let down = frames(&mut magnify, 0.0, false);
+        for (name, drawn) in [("grows", &up), ("shrinks", &down)] {
+            let sizes: Vec<_> = drawn.iter().map(|a| format!("{:.1}", size(a))).collect();
+            println!("{name}: {}", sizes.join(" "));
+        }
+        // 145 ms are 8.7 frames, 180 ms 10.8.
+        assert_eq!((up.len(), down.len()), (9, 11));
+        assert_eq!((size(&up[8]), size(&down[10])), (70.0, 40.0));
+        assert!(up.is_sorted() && down.iter().rev().is_sorted());
+        // The pointer leaves halfway and is back a moment later: no jump either way.
+        magnify.target = 1.0;
+        let mut last = 0.0;
+        for frame in 0..40 {
+            magnify.target = if (4..7).contains(&frame) { 0.0 } else { 1.0 };
+            magnify.step(1.0 / 60.0);
+            assert!((magnify.eased() - last).abs() < 0.18, "{frame}");
+            last = magnify.eased();
+        }
+        assert!(magnify.settled() && last == 1.0);
+    }
+
+    #[test]
+    fn with_windows_animations_off_the_dock_is_there_in_one_frame() {
+        let mut magnify = Animated::new(0.0, GROW_SECONDS, SHRINK_SECONDS);
+        let mut reveal = Animated::new(1.0, 0.0, 0.25);
+        assert_eq!(frames(&mut magnify, 1.0, true), [1.0]);
+        assert_eq!(frames(&mut reveal, 0.0, true), [0.0]);
+        // One that's there already stays.
+        magnify.step(pace(0.0, true));
+        assert_eq!(magnify.value, 1.0);
     }
 
     #[test]

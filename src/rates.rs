@@ -147,10 +147,17 @@ pub fn kept() -> Option<Rates> {
     here.clone()
 }
 
+/// Whether `rates`, those kept, are to be asked for again at `now`. A clock that was ahead when
+/// they came doesn't keep them for longer.
+fn old(rates: &Rates, now: u64) -> bool {
+    now.checked_sub(rates.fetched)
+        .is_none_or(|age| age >= FRESH)
+}
+
 /// Asks the bank for the day's rates if those kept are older than a day, on a thread of its
 /// own, and calls `done` there once they've come. Returns whether they're on their way.
 pub fn renew(done: impl Fn() + Send + 'static) -> bool {
-    if kept().is_some_and(|rates| now().saturating_sub(rates.fetched) < FRESH) {
+    if kept().is_some_and(|rates| !old(&rates, now())) {
         return false;
     }
     let failed = *FAILED.lock().unwrap_or_else(|e| e.into_inner());
@@ -204,6 +211,21 @@ mod tests {
             (None, None, None)
         );
         assert_eq!(Rates::parse(&rates.to_text()), Some(rates));
+    }
+
+    #[test]
+    fn the_rates_are_asked_for_once_a_day_at_most() {
+        let day = 24 * 60 * 60;
+        let rates = Rates::parse("date 2026-12-29\nfetched 1800000000\nUSD 1.1762\n").unwrap();
+        for (now, again) in [
+            (1_800_000_000, false),
+            (1_800_000_000 + day - 1, false),
+            (1_800_000_000 + day, true),
+            // The clock was a year ahead when they came.
+            (1_800_000_000 - 365 * day, true),
+        ] {
+            assert_eq!(old(&rates, now), again, "{now}");
+        }
     }
 
     #[test]

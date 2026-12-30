@@ -683,8 +683,10 @@ impl MenuBar {
         };
         self.last_step = now;
         if self.shown != target {
-            // A full slide takes about 0.15 s.
-            let change = dt / 0.15;
+            // A full slide takes about 0.15 s, and none with Windows' animations off or on the
+            // battery saver.
+            let still = crate::island::song::still();
+            let change = if still { 1.0 } else { dt / 0.15 };
             self.shown = if target > self.shown {
                 (self.shown + change).min(1.0)
             } else {
@@ -1009,8 +1011,9 @@ impl MenuBar {
     }
 
     pub fn set_open(&mut self, item: Option<Item>) {
-        self.open = item;
-        self.draw();
+        if std::mem::replace(&mut self.open, item) != item {
+            self.draw();
+        }
     }
 
     /// Highlights `item` as the one under the pointer. Returns whether that changed. An item
@@ -1060,6 +1063,8 @@ impl MenuBar {
             at: (x, y),
             before: None,
         });
+        // Its click counts only once it's let go, so it says at once that it's held.
+        self.draw();
         true
     }
 
@@ -1101,13 +1106,13 @@ impl MenuBar {
     /// The button came up. Says what the press came to, None if there was none.
     pub fn release(&mut self) -> Option<Release> {
         let press = self.press.take()?;
+        self.draw();
         let Some(before) = &press.before else {
             let item = self.pressed(&press).map(|(_, item)| item);
             let shows = |item: &Item| self.items.iter().any(|(i, ..)| i == item);
             return Some(item.filter(shows).map_or(Release::Nothing, Release::Click));
         };
         let moved = *before != self.order;
-        self.draw();
         Some(if moved {
             Release::Moved
         } else {
@@ -1123,8 +1128,8 @@ impl MenuBar {
         };
         if let Some(before) = press.before {
             self.order = before;
-            self.draw();
         }
+        self.draw();
         true
     }
 
@@ -1729,13 +1734,16 @@ impl MenuBar {
         }
     }
 
-    /// Whether `item` is under the pointer, or part of the piece being dragged.
+    /// Whether `item` is held down, or part of the piece being dragged.
     fn lit(&self, item: Item) -> bool {
-        let dragging = self.press.as_ref().is_some_and(|p| p.before.is_some());
-        dragging
-            && self.hovered.is_some_and(|hovered| {
+        self.press.as_ref().is_some_and(|press| {
+            if press.before.is_none() {
+                return item.piece().is_some_and(|p| self.key(p) == press.key);
+            }
+            self.hovered.is_some_and(|hovered| {
                 hovered == item || item.piece().is_some_and(|p| hovered.piece() == Some(p))
             })
+        })
     }
 
     /// The charge: the battery, after the percentage if that's asked for.
@@ -2782,6 +2790,34 @@ mod hiding_tests {
                 assert_eq!(bar.release(), None);
             }
             assert!(!bar.press(600, 10), "nor is there anything between");
+        }
+    }
+
+    #[test]
+    fn an_item_looks_held_until_it_is_let_go() {
+        for scale in [1.0, 1.25, 2.0] {
+            let mut bar = bar_to_drag(scale);
+            let item = Item::Tray(1);
+            let x = middle(&bar, item);
+            bar.set_hovered(Some(item));
+            let look = |bar: &mut MenuBar| {
+                let picture = bar.picture();
+                // Near the item's left edge, where only what's behind it is.
+                let left = bar.items.iter().find(|(i, ..)| *i == item).unwrap().1;
+                let (x, y) = (left as u32 + 2, picture.height() / 2);
+                picture.pixel(x, y).unwrap()
+            };
+            let hovered = look(&mut bar);
+            assert!(bar.press(x, 10));
+            let held = look(&mut bar);
+            assert!(held != hovered);
+            bar.release();
+            assert!(look(&mut bar) == hovered);
+            assert!(bar.press(x, 10));
+            bar.cancel_press();
+            assert!(look(&mut bar) == hovered);
+            bar.set_hovered(None);
+            assert!(look(&mut bar) != hovered);
         }
     }
 

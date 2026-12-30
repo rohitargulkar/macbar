@@ -348,6 +348,24 @@ impl Spring {
         if target != self.target {
             self.loose = target > self.at;
             self.target = target;
+            // No faster than it can stop in what's left of the way: turned to something near
+            // while it was going far, it would shoot past.
+            let most = self.pull().0 * (target - self.at);
+            self.speed = if most > 0.0 {
+                self.speed.min(most)
+            } else {
+                self.speed.max(most)
+            };
+        }
+    }
+
+    /// How quick it is, and how much it's held back: just enough for it not to go past its
+    /// target when 1.
+    fn pull(&self) -> (f32, f32) {
+        if self.loose {
+            (21.0, 0.83)
+        } else {
+            (23.0, 1.0)
         }
     }
 
@@ -362,13 +380,7 @@ impl Spring {
     }
 
     fn step(&mut self, elapsed: f32) {
-        // How quick it is, and how much it's held back: just enough for it not to go past its
-        // target when 1.
-        let (pull, hold) = if self.loose {
-            (21.0, 0.83)
-        } else {
-            (23.0, 1.0)
-        };
+        let (pull, hold) = self.pull();
         let steps = (elapsed / 0.004).ceil().max(1.0);
         let dt = elapsed / steps;
         for _ in 0..steps as u32 {
@@ -416,6 +428,9 @@ pub struct Island {
     rest: Rest,
     grown: f32,
     high: f32,
+    /// How tall it is when all that's on it grown shows. What's open and gets taller keeps the
+    /// height it had, or it would fade and come back on the way.
+    full: f32,
     play: song::Play,
     wide: Spring,
     tall: Spring,
@@ -431,6 +446,8 @@ pub struct Island {
     pointer: (i32, i32),
     stays: bool,
     over: Option<Kind>,
+    /// What was open when the volume took its place, which comes back after it.
+    before: Option<Kind>,
     /// A click keeps what's playing open, wherever the pointer goes.
     kept: bool,
     /// What an app is busy with.
@@ -469,6 +486,7 @@ impl Island {
             },
             grown: GROWN.0,
             high: GROWN.1,
+            full: GROWN.1,
             play: song::Play::new(),
             wide: Spring::new(TALL, 0.25),
             tall: Spring::new(TALL, 0.25),
@@ -480,6 +498,7 @@ impl Island {
             pointer: (0, 0),
             stays: false,
             over: None,
+            before: None,
             quiet: false,
             kept: false,
             task: None,
@@ -542,7 +561,8 @@ impl Island {
     /// Whether there's a song to show: one that plays, or was paused a moment ago. It isn't
     /// taken from under the pointer.
     pub fn has_song(&self) -> bool {
-        let lingers = |at: Instant| at.elapsed() < LINGER || self.over == Some(Kind::Song);
+        let open = [self.over, self.before].contains(&Some(Kind::Song));
+        let lingers = |at: Instant| at.elapsed() < LINGER || open;
         self.on
             && (self.song.as_ref())
                 .is_some_and(|song| song.now.playing || self.paused_at.is_some_and(lingers))
@@ -645,11 +665,14 @@ impl Island {
     /// Takes on what the news, the room and the pointer ask for, and sets the pill moving
     /// there. Returns whether what it shows looks any different.
     fn arrange(&mut self) -> bool {
-        // What was under the pointer is gone: it's over what takes its place.
-        if self.over.is_some() && !self.news.iter().any(|c| Some(c.kind()) == self.over) {
-            self.over = self.news.first().map(Content::kind);
-            // Nobody asked for that one to stay open.
-            if std::mem::take(&mut self.kept) && !self.inside {
+        // What was under the pointer is gone: it's over what takes its place, or what the
+        // volume had taken the place of.
+        let told = |over: Option<Kind>| self.news.iter().any(|c| Some(c.kind()) == over);
+        if self.over.is_some() && !told(self.over) {
+            let before = self.before.take().filter(|&kind| told(Some(kind)));
+            self.over = before.or(self.news.first().map(Content::kind));
+            // Nobody asked for any other to stay open.
+            if before.is_none() && std::mem::take(&mut self.kept) && !self.inside {
                 self.over = None;
             }
         }
@@ -667,7 +690,7 @@ impl Island {
         });
         let (Some(main), Some(rest)) = (main, rest) else {
             // Shrinks away as it is.
-            self.over = None;
+            self.close();
             self.wide.aim(TALL);
             self.tall.aim(TALL);
             self.bubble.aim(0.0);
@@ -699,7 +722,14 @@ impl Island {
         self.rest = rest;
         let grown = (self.over.is_some() && !self.quiet).then(|| grown_width(half));
         self.grown = grown.unwrap_or(self.grown);
-        self.high = if grown.is_some() { high } else { self.high };
+        if grown.is_some() {
+            self.high = high;
+            self.full = if self.tall.at > TALL {
+                self.full.min(high)
+            } else {
+                high
+            };
+        }
         self.wide.aim(grown.unwrap_or(rest.width));
         self.tall.aim(if grown.is_some() { high } else { TALL });
         let bubble = rest.bubble && grown.is_none();
@@ -724,6 +754,11 @@ impl Island {
         self.keep_pace();
     }
 
+    /// Nothing is open any more, nor comes back.
+    fn close(&mut self) {
+        (self.over, self.before) = (None, None);
+    }
+
     /// The pill has grown, or is growing.
     fn growing(&self) -> bool {
         self.tall.target > TALL
@@ -736,8 +771,6 @@ impl Island {
         }
         // A frame that came late moves it no further than a few would.
         let elapsed = elapsed.min(0.05);
-        // Nobody can see the screen: it's there at once.
-        let unseen = song::unseen();
         for spring in [
             &mut self.wide,
             &mut self.tall,
@@ -745,21 +778,21 @@ impl Island {
             &mut self.bubble,
         ] {
             spring.step(elapsed);
-            if unseen {
-                spring.land();
-            }
         }
         self.notices.step(elapsed);
         self.play.step(elapsed);
         self.turn = (self.turn + elapsed / TURN_SECONDS).min(1.0);
-        if unseen {
-            self.play.land();
-            self.turn = 1.0;
+        // Nobody can see the screen, or nothing is to move: it's there at once.
+        if song::still() {
+            self.arrive();
         }
         if self.turn == 1.0 {
             self.leaving = None;
         }
         self.set_off();
+        if !self.moving {
+            self.full = self.high;
+        }
         if !self.moving && self.seen.at <= 0.0 {
             self.hide();
         } else {
@@ -777,7 +810,8 @@ impl Island {
         self.picture = None;
         self.words.borrow_mut().clear();
         (self.main, self.beside, self.leaving) = (None, None, None);
-        (self.inside, self.quiet, self.over) = (false, false, None);
+        (self.inside, self.quiet) = (false, false);
+        self.close();
         (self.hovered, self.pressed) = (None, None);
         self.kept = false;
         self.song_gone();
@@ -808,10 +842,8 @@ impl Island {
             self.look();
         }
         if self.stays && !self.quiet && self.over.is_none() && self.seen.target > 0.0 {
-            let bubble = self.bubble_left();
-            let on_bubble = self.rest.bubble && self.from_middle(x) >= bubble;
-            let content = if on_bubble { &self.beside } else { &self.main };
-            self.over = content.as_ref().map(Content::kind);
+            self.over = self.content_at(x).map(Content::kind);
+            self.before = None;
             if self.arrange() && !self.moving {
                 self.draw();
             }
@@ -849,7 +881,7 @@ impl Island {
         self.song_seen();
         (self.inside, self.quiet) = (false, false);
         if !self.kept {
-            self.over = None;
+            self.close();
         }
         let lit = self.hovered.take().is_some() || self.pressed.take().is_some();
         if self.visible {
@@ -885,7 +917,7 @@ impl Island {
     /// A click somewhere else: it shrinks, unless the pointer is back on it.
     pub fn let_close(&mut self) {
         if std::mem::take(&mut self.kept) && !self.inside {
-            self.over = None;
+            self.close();
             self.arrange();
         }
     }
@@ -916,7 +948,7 @@ impl Island {
     pub fn shrink(&mut self, at_once: bool) {
         self.quiet = true;
         self.kept = false;
-        self.over = None;
+        self.close();
         self.hovered = None;
         // What opens may take the pointer: its leaving is asked for afresh when it's back.
         self.inside = false;
@@ -936,11 +968,22 @@ impl Island {
         self.wide.at / 2.0 + GAP / 2.0
     }
 
-    /// What a click at `x`, `y` in the window asks for: the button there, or what the pill as
-    /// a whole does.
+    /// What's at the window's `x` while the pill is small: its content, or the bubble's.
+    fn content_at(&self, x: i32) -> Option<&Content> {
+        let on_bubble = self.rest.bubble && self.from_middle(x) >= self.bubble_left();
+        (if on_bubble { &self.beside } else { &self.main }).as_ref()
+    }
+
+    /// What a click at `x`, `y` in the window asks for: the button there, or what the pill or
+    /// the bubble as a whole does.
     fn action_at(&self, x: i32, y: i32) -> Option<Action> {
-        let kind = self.main.as_ref()?.kind();
         let grown = self.growing();
+        let content = if grown {
+            self.main.as_ref()
+        } else {
+            self.content_at(x)
+        }?;
+        let kind = content.kind();
         // The buttons are where they'll be once it has grown, not where they pass on the way.
         if grown {
             let across = self.from_middle(x) + self.grown / 2.0;
@@ -961,7 +1004,7 @@ impl Island {
         }
         match kind {
             Kind::Call => Some(Action::Show),
-            Kind::Notice => match self.main.as_ref()? {
+            Kind::Notice => match content {
                 Content::Notice(notice) => Some(notice.action()),
                 _ => None,
             },
@@ -1067,7 +1110,7 @@ impl Island {
                 faint,
             );
         }
-        let growth = ((self.tall.at - TALL) / (self.high - TALL)).clamp(0.0, 1.0);
+        let growth = self.growth();
         let pill = Pill {
             left: half - w / 2.0,
             width: w,
@@ -1095,6 +1138,11 @@ impl Island {
             self.paint_bubble(&mut canvas, beside, pill.left + w + GAP * s);
         }
         Some((canvas, half as i32))
+    }
+
+    /// How far the pill has grown, 0 to 1.
+    fn growth(&self) -> f32 {
+        ((self.tall.at - TALL) / (self.full - TALL)).clamp(0.0, 1.0)
     }
 
     /// The round bubble with `content`'s picture, its left edge at `x` when it's all out.
@@ -1922,6 +1970,65 @@ mod tests {
     }
 
     #[test]
+    fn turned_to_something_near_it_does_not_shoot_past() {
+        let sizes = [24.0, 78.0, 88.0, 106.0, 150.0, 250.0, 320.0, 340.0];
+        let (mut worst, mut slowest) = (0.0f32, 0);
+        for from in sizes {
+            for far in sizes {
+                for then in sizes {
+                    for frames in 1..25 {
+                        let mut wide = Spring::new(from, 0.25);
+                        wide.aim(far);
+                        (0..frames).for_each(|_| wide.step(1.0 / 60.0));
+                        let at = wide.at;
+                        wide.aim(then);
+                        let mut n = 0;
+                        while !wide.settled() {
+                            wide.step(1.0 / 60.0);
+                            let past = (wide.at - then) * (then - at).signum();
+                            worst = worst.max(past / then);
+                            n += 1;
+                            assert!(n < 60, "it never comes to rest");
+                        }
+                        slowest = slowest.max(n);
+                    }
+                }
+            }
+        }
+        println!("at most {:.1} % past, {slowest} frames", 100.0 * worst);
+        assert!(worst < OVERSHOOT, "{worst}");
+    }
+
+    #[test]
+    fn a_pointer_that_comes_and_goes_quickly_never_makes_it_jump() {
+        for frames in 1..20 {
+            let mut island = island(1.25);
+            island.set_song(Some(song(true)));
+            tell(&mut island, None, None, free(600.0, 600.0));
+            song::tests::said(&mut island);
+            let mut last = (island.wide.at, island.tall.at);
+            for round in 0..6 {
+                if round % 2 == 0 {
+                    let (x, y) = at(&island, 0.0, 12.0);
+                    island.point_at(x, y);
+                    island.stay();
+                } else {
+                    island.leave();
+                }
+                for _ in 0..frames {
+                    island.step(1.0 / 60.0);
+                    let now = (island.wide.at, island.tall.at);
+                    // The most it goes in a frame on its way from the one to the other.
+                    assert!((now.0 - last.0).abs() < 42.0 && (now.1 - last.1).abs() < 11.0);
+                    last = now;
+                }
+            }
+            island.leave();
+            assert!(settle(&mut island) < 40);
+        }
+    }
+
+    #[test]
     fn a_move_that_turns_round_stays_in_its_picture_and_keeps_its_window() {
         let mut island = island(1.0);
         island.set_song(Some(song(true)));
@@ -2125,6 +2232,42 @@ mod tests {
         island.leave();
         settle(&mut island);
         assert_eq!(shown(&island), (Some(Kind::Timer), Some(Kind::Song)));
+    }
+
+    #[test]
+    fn a_click_opens_what_the_pointer_would_the_bubble_too() {
+        let small = || {
+            let mut island = island(1.25);
+            island.set_song(Some(song(true)));
+            tell(&mut island, None, minute(), free(600.0, 600.0));
+            settle(&mut island);
+            island
+        };
+        let mut hovered = small();
+        let bubble = hovered.rest.width / 2.0 + GAP + TALL / 2.0;
+        point(&mut hovered, bubble, 12.0);
+        // Before the pointer has been there long enough for it to grow.
+        let mut clicked = small();
+        let (x, y) = at(&clicked, bubble, 12.0);
+        clicked.point_at(x, y);
+        assert_eq!(click(&mut clicked, bubble, 12.0), Some(Action::Player));
+        assert!(clicked.keep_open());
+        settle(&mut clicked);
+        let picture = |island: &Island| island.picture.as_ref().unwrap().0.data().to_vec();
+        assert!(picture(&hovered) == picture(&clicked));
+        // The pill itself still opens the timer's menu.
+        assert_eq!(click(&mut small(), 0.0, 12.0), Some(Action::TimerMenu));
+        // Clicked while it's still growing, it goes on to the same.
+        let mut growing = small();
+        let (x, y) = at(&growing, bubble, 12.0);
+        growing.point_at(x, y);
+        growing.stay();
+        (0..5).for_each(|_| growing.step(1.0 / 60.0));
+        let before = growing.wide.at;
+        assert_eq!(click(&mut growing, bubble, 12.0), Some(Action::Player));
+        assert!(growing.keep_open() && growing.wide.at == before);
+        settle(&mut growing);
+        assert!(picture(&growing) == picture(&hovered));
     }
 
     #[test]

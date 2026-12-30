@@ -291,9 +291,11 @@ impl Island {
     /// asked whether that has passed.
     pub fn show_notice(&mut self, notice: Notice) -> u32 {
         self.song_yields();
-        // What's under the pointer stays, but for the volume, which the user has just asked for.
-        if notice.is_volume() && matches!(self.over, Some(Kind::Timer | Kind::Song)) {
-            self.over = Some(Kind::Notice);
+        // What's under the pointer stays, but for the volume, which the user has just asked for:
+        // that has its place for a moment, unless a song's line is being dragged.
+        let open = matches!(self.over, Some(Kind::Timer | Kind::Song));
+        if notice.is_volume() && open && !self.dragging() {
+            self.before = self.over.replace(Kind::Notice);
         }
         let stays = self.notices.show(notice, Instant::now());
         self.set_off();
@@ -302,7 +304,7 @@ impl Island {
 
     /// The same moment has passed. Returns when to ask again, None if there's no notice any more.
     pub fn notice_over(&mut self) -> Option<u32> {
-        let on_it = self.over == Some(Kind::Notice);
+        let on_it = self.inside && self.over == Some(Kind::Notice);
         self.notices.over(Instant::now(), on_it).map(milliseconds)
     }
 
@@ -325,9 +327,14 @@ impl Island {
 
     /// Goes straight to where it's moving to, for while no frames are drawn.
     pub fn land(&mut self) {
-        if !self.moving {
-            return;
+        if self.moving {
+            self.arrive();
+            self.step(0.0);
         }
+    }
+
+    /// Has everything that moves be where it's going.
+    pub(super) fn arrive(&mut self) {
         for spring in [
             &mut self.wide,
             &mut self.tall,
@@ -339,7 +346,6 @@ impl Island {
         }
         self.play.land();
         self.turn = 1.0;
-        self.step(0.0);
     }
 
     /// The island's picture once it's still, and where its top left corner goes on the screen.
@@ -966,6 +972,61 @@ pub mod tests {
         settle(&mut island);
         assert_eq!(shown(&island).0, Some(Kind::Song));
         assert_eq!(island.tall.at, GROWN.1);
+    }
+
+    #[test]
+    fn the_volume_gives_back_what_was_open_and_keeps_open_what_was_kept() {
+        let heard = |island: &mut Island, timer: Option<(String, bool)>| {
+            island.show_notice(volume(40));
+            tell(island, None, timer.clone(), open());
+            settle(island);
+            assert_eq!(shown(island).0, Some(Kind::Notice));
+            while time_is_up(island).is_some() {}
+            tell(island, None, timer, open());
+            settle(island);
+        };
+        // The song in the bubble beside a timer, under the pointer.
+        let mut island = island(1.0);
+        island.set_song(Some(song(true)));
+        tell(&mut island, None, minute(), open());
+        settle(&mut island);
+        let bubble = island.rest.width / 2.0 + GAP + TALL / 2.0;
+        point(&mut island, bubble, 12.0);
+        heard(&mut island, minute());
+        assert_eq!(shown(&island).0, Some(Kind::Song), "not the timer");
+        island.leave();
+        settle(&mut island);
+        assert_eq!(
+            (shown(&island).0, island.tall.at),
+            (Some(Kind::Timer), TALL)
+        );
+        // Kept open by a click with the pointer elsewhere, and paused a while ago.
+        let mut island = self::island(1.0);
+        island.set_song(Some(song(true)));
+        tell(&mut island, None, None, open());
+        settle(&mut island);
+        point(&mut island, 0.0, 12.0);
+        island.keep_open();
+        island.leave();
+        island.set_song(Some(song(false)));
+        island.paused_at = Instant::now().checked_sub(LINGER);
+        heard(&mut island, None);
+        assert_eq!((shown(&island).0, island.kept()), (Some(Kind::Song), true));
+        assert_eq!(island.tall.at, GROWN.1);
+        // Nobody's pointer is on it, so the volume goes in its own time.
+        island.show_notice(volume(50));
+        tell(&mut island, None, None, open());
+        assert_eq!(time_is_up(&mut island), None);
+        tell(&mut island, None, None, open());
+        settle(&mut island);
+        // A click elsewhere while the volume shows lets go of both.
+        island.show_notice(volume(60));
+        tell(&mut island, None, None, open());
+        island.let_close();
+        assert_eq!(time_is_up(&mut island), None);
+        tell(&mut island, None, None, open());
+        settle(&mut island);
+        assert!(!island.has_song() && !island.visible);
     }
 
     #[test]
