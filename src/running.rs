@@ -1,7 +1,7 @@
 //! Windows that would show on the taskbar, with the app each belongs to, and a listener that says when windows come and go so the dock can look again.
 
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HWND, LPARAM, RECT, WPARAM};
@@ -131,6 +131,20 @@ pub fn own_minimized(hwnd: HWND) {
     }
 }
 
+/// Whether an app may have come or gone with `window`, to which `event` happened. One that
+/// comes may get its title, which makes it an app's, only a moment later.
+fn may_change_apps(event: u32, window: HWND) -> bool {
+    match event {
+        EVENT_OBJECT_SHOW | EVENT_OBJECT_UNCLOAKED => {
+            let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
+            is_root(window)
+                && (style & WS_EX_TOOLWINDOW.0 == 0 || class_name(window).starts_with(PROMPT_CLASS))
+        }
+        EVENT_OBJECT_DESTROY => LISTED.with_borrow_mut(|all| all.remove(&(window.0 as isize))),
+        _ => LISTED.with_borrow(|all| all.contains(&(window.0 as isize))),
+    }
+}
+
 /// Where `hwnd` last was on screen before it was minimized, if it was seen moving.
 pub fn last_place(hwnd: HWND) -> Option<RECT> {
     LAST_PLACE.with_borrow(|places| places.get(&(hwnd.0 as isize)).copied())
@@ -200,11 +214,22 @@ unsafe extern "system" fn on_window_event(
     if object != OBJID_WINDOW.0 || child != 0 {
         return;
     }
+    // Menus, tips and helpers come and go all the time, and change nothing.
+    let comes_or_goes = matches!(
+        event,
+        EVENT_OBJECT_SHOW
+            | EVENT_OBJECT_HIDE
+            | EVENT_OBJECT_DESTROY
+            | EVENT_OBJECT_CLOAKED
+            | EVENT_OBJECT_UNCLOAKED
+    );
+    let of_an_app = !comes_or_goes || may_change_apps(event, window);
     // Only an app's own window that moves covers anything new. A page or a control inside one
     // doesn't, nor does a little helper that floats, and some of those never keep still.
-    if event != EVENT_OBJECT_LOCATIONCHANGE
-        || !STIRRED.get() && is_root(window) && has_button(window)
-    {
+    if match event {
+        EVENT_OBJECT_LOCATIONCHANGE => !STIRRED.get() && is_root(window) && has_button(window),
+        _ => of_an_app,
+    } {
         stir();
     }
     if !matches!(event, EVENT_OBJECT_DESTROY | EVENT_OBJECT_HIDE) {
@@ -258,6 +283,7 @@ unsafe extern "system" fn on_window_event(
             | EVENT_SYSTEM_MINIMIZESTART
             | EVENT_SYSTEM_MINIMIZEEND
             | EVENT_OBJECT_LOCATIONCHANGE => focus_message,
+            _ if !of_an_app => return,
             _ => windows_message,
         };
         unsafe {
@@ -578,6 +604,7 @@ pub fn taskbar_windows(all_desktops: bool) -> Vec<Window> {
     // Those that are gone are forgotten.
     let still = |id: &(isize, u32)| found.windows.iter().any(|w| w.hwnd.0 as isize == id.0);
     KNOWN.with_borrow_mut(|known| known.retain(|id, _| still(id)));
+    LISTED.with_borrow_mut(|all| all.extend(found.windows.iter().map(|w| w.hwnd.0 as isize)));
     found.windows
 }
 
@@ -596,6 +623,8 @@ const STANDS: Duration = Duration::from_secs(300);
 thread_local! {
     /// By window and process: a window's number can be given to another's.
     static KNOWN: RefCell<HashMap<(isize, u32), Known>> = RefCell::default();
+    /// Every window that was listed as an app's and isn't gone yet.
+    static LISTED: RefCell<HashSet<isize>> = RefCell::default();
 }
 
 /// What's known of window `hwnd` of process `pid`.

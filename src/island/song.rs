@@ -40,7 +40,7 @@ use crate::text;
 pub const BEAT_TIMER: usize = 7;
 /// Looks for a click elsewhere while a click keeps the song open.
 pub const KEPT_TIMER: usize = 8;
-const BEAT_MS: u32 = 93;
+const BEAT_MS: u32 = 125;
 /// How often the time gone moves on while the bars stand still.
 const SECOND_MS: u32 = 1000;
 /// How long what has just started is said in full.

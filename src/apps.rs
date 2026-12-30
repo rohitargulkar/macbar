@@ -2,6 +2,10 @@
 //! apps that aren't pinned. Windows belong to an app the way the taskbar groups them: by
 //! app ID when the window or shortcut declares one, otherwise by executable.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Storage::EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_Link_TargetParsingPath};
 use windows::Win32::Storage::FileSystem::{
@@ -404,6 +408,29 @@ impl App {
     /// An app for running windows that match no pin, named and launched like the taskbar
     /// would: through its app ID if Windows knows it, otherwise through its executable.
     pub fn unpinned(window: &Window) -> App {
+        // Asked for each such window every time one comes or goes, and Windows takes a while.
+        const STANDS: Duration = Duration::from_secs(300);
+        type Which = (Option<String>, Option<String>);
+        thread_local! {
+            static NAMED: RefCell<HashMap<Which, (App, Instant)>> = RefCell::default();
+        }
+        let which = (window.aumid.clone(), window.exe.clone());
+        let known = NAMED.with_borrow(|named| {
+            let (app, at) = named.get(&which)?;
+            (at.elapsed() < STANDS).then(|| app.clone())
+        });
+        if let Some(app) = known {
+            return app;
+        }
+        let app = Self::look_up(window);
+        NAMED.with_borrow_mut(|named| {
+            named.retain(|_, (_, at)| at.elapsed() < STANDS);
+            named.insert(which, (app.clone(), Instant::now()));
+        });
+        app
+    }
+
+    fn look_up(window: &Window) -> App {
         let by_id = window.aumid.as_ref().and_then(|id| {
             let name = format!(r"shell:AppsFolder\{id}");
             let item: IShellItem =

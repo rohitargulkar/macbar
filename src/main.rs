@@ -2519,7 +2519,10 @@ impl Dock {
                 docked.insert(0, icon);
             }
         }
+        let looking = trace::Span::new("  listing the windows");
         self.windows = running::taskbar_windows(self.settings.has(Feature::OtherDesktops));
+        std::mem::drop(looking);
+        let arranging = trace::Span::new("  arranging the apps");
         self.genie.tidy();
         let mut apps = apps::arrange(&docked, &self.windows, &mut self.unpinned_order);
         let pinned = docked.len();
@@ -2597,6 +2600,8 @@ impl Dock {
             .map(|app| self.windows.iter().any(|window| app.owns(window)))
             .collect();
 
+        std::mem::drop(arranging);
+        let _comparing = trace::Span::new("  comparing the apps");
         let keys: Vec<String> = apps.iter().map(apps::App::key).collect();
         let same_apps = keys == self.apps.iter().map(apps::App::key).collect::<Vec<_>>()
             && breaks == self.breaks;
