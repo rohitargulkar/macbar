@@ -40,7 +40,7 @@ const MARGIN: f32 = 24.0;
 const BUTTON_H: f32 = 30.0;
 const BADGE: f32 = 9.0;
 /// A card's corner radius.
-const RADIUS: f32 = 18.0;
+const RADIUS: f32 = crate::design::CARD_RADIUS;
 
 /// What a point on the panel is over.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,6 +117,7 @@ struct State {
     flat: bool,
     /// What was on the screen where the panel opened, which its cards bend.
     behind: Option<crate::lens::Picture>,
+    coming: crate::fade::Coming,
     options: Options,
     stats: widgets::Stats,
     /// The note's first lines.
@@ -330,6 +331,7 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
         glasses: Vec::new(),
         flat: false,
         behind: None,
+        coming: Default::default(),
         options,
         stats: widgets::Stats::default(),
         note: Vec::new(),
@@ -362,6 +364,7 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
             crate::lens::behind(crate::lens::widened(behind), crate::lens::CARD)
         };
     }
+    state.coming.start(hwnd);
     state.draw();
     crate::win::raise(hwnd, SWP_SHOWWINDOW);
     for glass in &state.glasses {
@@ -384,11 +387,12 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
             break;
         }
     }
-    let after = STATE.with_borrow_mut(|s| {
-        s.take().and_then(|s| {
-            order = s.options.order;
-            s.after
-        })
+    let state = STATE.with_borrow_mut(|s| s.take());
+    let after = state.and_then(|s| {
+        order = s.options.order;
+        let from = s.coming.opacity();
+        crate::fade::away(s.surface, s.position, s.glasses, from);
+        s.after
     });
     unsafe {
         let _ = ReleaseCapture();
@@ -480,7 +484,7 @@ impl State {
             }
         }
         if let Some(surface) = &self.surface {
-            surface.present(self.hwnd, &canvas, self.position);
+            surface.present_faded(self.hwnd, &canvas, self.position, self.coming.alpha());
         }
         // A glass under each card; those left over hide.
         while self.glasses.len() < self.cards.len() {
@@ -499,6 +503,7 @@ impl State {
                     };
                     glass.set_flat(self.flat);
                     glass.sync_panel(self.hwnd, self.position, (sw, sh), bar);
+                    glass.fade(self.coming.opacity());
                 }
                 None => glass.hide(),
             }
@@ -779,6 +784,13 @@ unsafe extern "system" fn notifications_proc(
             });
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == crate::fade::TIMER => {
+            with(|s| {
+                s.coming
+                    .step(hwnd, s.surface.as_ref(), s.position, &s.glasses);
+            });
+            LRESULT(0)
+        }
         // Another window took the mouse (a menu, or Windows itself): put the panel away.
         WM_CAPTURECHANGED if lparam.0 != hwnd.0 as isize => {
             with(|s| s.done = true);
@@ -827,6 +839,7 @@ mod tests {
             glasses: Vec::new(),
             flat: false,
             behind: None,
+            coming: Default::default(),
             options: Options {
                 hour24: true,
                 order: default_widgets(),

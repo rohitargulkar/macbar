@@ -246,6 +246,12 @@ pub(super) fn unseen() -> bool {
     CALM.get().away()
 }
 
+/// Nothing is to move that doesn't have to: Windows' animations are off, the battery saver is
+/// on, or nobody can see the screen.
+pub fn still() -> bool {
+    CALM.get().still()
+}
+
 /// Windows' own animations are on: Settings, Accessibility, Visual effects.
 fn animations() -> bool {
     let mut on = BOOL(1);

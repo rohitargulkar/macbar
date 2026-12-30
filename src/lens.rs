@@ -495,7 +495,7 @@ fn read(wanted: &[(RECT, Style, bool)]) -> Vec<Option<Picture>> {
 
 /// Macbar's panels that give way to one another: opening one puts the others away, so one that's
 /// still on the screen doesn't belong in the next one's picture.
-const PASSING: [&str; 9] = [
+const PASSING: [&str; 10] = [
     "MacbarApps",
     "MacbarSpotlight",
     "MacbarControlCenter",
@@ -505,6 +505,8 @@ const PASSING: [&str; 9] = [
     "MacbarSwitcher",
     "MacbarPreview",
     "MacbarLabel",
+    // Any of them that's still fading.
+    "MacbarGone",
 ];
 
 /// Takes `area` of the screen as it looks now, windows and all: what a panel about to open

@@ -10,7 +10,8 @@ use tiny_skia::{
 };
 use windows::Win32::Foundation::{HWND, POINT, RECT, SYSTEMTIME};
 use windows::Win32::Globalization::{
-    GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS, TIME_NOTIMEMARKER,
+    GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_NOSECONDS,
+    TIME_NOTIMEMARKER,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -1634,10 +1635,15 @@ impl MenuBar {
         for i in self.tray_that_fits(shown, kept, room) {
             let picture = &tray[i];
             let x = self.slot(canvas, Item::Tray(i), &mut right, size);
-            // In its own colours under the pointer.
-            let plain = (self.hovered != Some(Item::Tray(i))).then(|| one_colour(picture));
-            let picture = plain.as_ref().unwrap_or(picture);
-            crate::render::blit(canvas, picture, x, (height - size) / 2.0, 1.0);
+            let plain = match self.tray_keys.get(i) {
+                Some(key) if key.starts_with(PHONE_LINK) => {
+                    crate::glyphs::phone_link(size, crate::theme::ink(235))
+                }
+                _ => Some(one_colour(picture)),
+            };
+            if let Some(plain) = plain {
+                crate::render::blit(canvas, &plain, x, (height - size) / 2.0, 1.0);
+            }
         }
         self.tray = tray;
         self.rearrange(canvas, fixed);
@@ -1710,9 +1716,10 @@ impl MenuBar {
     /// Whether `item` is under the pointer, or part of the piece being dragged.
     fn lit(&self, item: Item) -> bool {
         let dragging = self.press.as_ref().is_some_and(|p| p.before.is_some());
-        self.hovered.is_some_and(|hovered| {
-            hovered == item || dragging && item.piece().is_some_and(|p| hovered.piece() == Some(p))
-        })
+        dragging
+            && self.hovered.is_some_and(|hovered| {
+                hovered == item || item.piece().is_some_and(|p| hovered.piece() == Some(p))
+            })
     }
 
     /// The charge: the battery, with the percentage inside it if that's asked for.
@@ -2032,6 +2039,10 @@ fn shade(canvas: &mut Pixmap) {
         }
     }
 }
+
+/// How the key of Phone Link's tray icon starts. Its picture, a phone before a screen in many
+/// shades, is a blot in one colour, so it gets a drawing of its own.
+const PHONE_LINK: &str = "tray:phoneexperiencehost.exe";
 
 /// `picture`, an app's tray icon, as macOS shows one: a single shape in the text's colour, so
 /// it's seen on any bar and goes with the icons beside it. What stands out in the icon by being
@@ -2384,13 +2395,30 @@ pub fn time_text(hour24: bool) -> String {
     time.trim().to_owned()
 }
 
-/// The date and time in the user's own format, like "Wed 2 Dec  18:49".
+/// Whether the region says the month before the day, as "December 2".
+fn month_first() -> bool {
+    let format =
+        format_with(|buffer| unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_SMONTHDAY, buffer) });
+    month_leads(&format)
+}
+
+/// Whether the month comes before the day in `format`, as in "MMMM d".
+fn month_leads(format: &str) -> bool {
+    match (format.find('M'), format.find('d')) {
+        (Some(month), Some(day)) => month < day,
+        _ => false,
+    }
+}
+
+/// The date and time in the user's own format, like "Wed 2 Dec  18:49", or "Wed Dec 2" where
+/// the month comes first.
 pub fn clock_text(with_date: bool, clock: ClockFormat) -> String {
     let now = unsafe { GetLocalTime() };
-    let date_format = if clock.weekday {
-        w!("ddd d MMM")
-    } else {
-        w!("d MMM")
+    let date_format = match (clock.weekday, with_date && month_first()) {
+        (true, true) => w!("ddd MMM d"),
+        (false, true) => w!("MMM d"),
+        (true, false) => w!("ddd d MMM"),
+        (false, false) => w!("d MMM"),
     };
     let date = format_with(|buffer| unsafe {
         GetDateFormatEx(
@@ -2433,6 +2461,14 @@ fn format_with(format: impl FnOnce(Option<&mut [u16]>) -> i32) -> String {
 #[cfg(test)]
 mod hiding_tests {
     use super::*;
+
+    #[test]
+    fn the_date_goes_by_the_region() {
+        assert!(month_leads("MMMM d"));
+        assert!(!month_leads("d MMMM"));
+        assert!(!month_leads("dd. MMMM"));
+        assert!(!month_leads(""));
+    }
 
     /// A 20 by 20 picture with `rgba` filling the rows and columns in `inked`.
     fn picture(rgba: [u8; 4], inked: std::ops::Range<u32>) -> Pixmap {
@@ -3536,6 +3572,60 @@ mod hiding_tests {
             );
         }
         sheet.save_png("menubar-items.png").unwrap();
+    }
+
+    /// The bar as Rohit has it, with the computer's figures in it and without.
+    #[test]
+    #[ignore = "writes target/own-bar.png"]
+    fn preview_own_bar() {
+        let scale = 1.25;
+        let (width, height) = (640u32, 35u32);
+        let mut sheet = Pixmap::new(width, 4 * height).unwrap();
+        for (row, (stats, dark)) in [(true, false), (false, false), (true, true), (false, true)]
+            .into_iter()
+            .enumerate()
+        {
+            crate::theme::set_dark(dark);
+            let mut bar = MenuBar::new(HWND::default(), scale);
+            bar.parts.stats = stats;
+            bar.usage = Some(Usage {
+                cpu: 7,
+                used: 43,
+                total: 100,
+                down: 27_000,
+                up: 14_000,
+            });
+            bar.status = Some(Status {
+                network: crate::status::Network::WiFi(90),
+                wifi: None,
+                wired: false,
+                volume: None,
+                headphones: false,
+                battery: Some(Battery {
+                    percent: 100,
+                    charging: false,
+                }),
+            });
+            let side = bar.tray_icon_size();
+            let mut dots = Pixmap::new(side, side).unwrap();
+            let step = side as f32 / 3.0;
+            for i in 0..9 {
+                let at = |n: i32| (n as f32 + 0.5) * step;
+                let (x, y) = (at(i % 3), at(i / 3));
+                crate::render::circle(&mut dots, x, y, 0.3 * step, Color::BLACK);
+            }
+            bar.tray = vec![dots, Pixmap::new(side, side).unwrap()];
+            bar.tray_keys = vec!["tray:tailscale-ipn.exe:1".into(), format!("{PHONE_LINK}:1")];
+            bar.clock = "Tue Dec 29   5:03 PM".to_owned();
+            let mut canvas = Pixmap::new(width, height).unwrap();
+            canvas.fill(crate::theme::rgba([40, 44, 52, 255], [214, 226, 234, 255]));
+            let mut shown = Pixmap::new(width, height).unwrap();
+            bar.paint(&mut shown);
+            crate::render::blit(&mut canvas, &shown, 0.0, 0.0, 1.0);
+            let y = (row as u32 * height) as f32;
+            crate::render::blit(&mut sheet, &canvas, 0.0, y, 1.0);
+        }
+        sheet.save_png("target/own-bar.png").unwrap();
     }
 
     /// Steps the bar with the pointer at `(x, y)` until it stops sliding.

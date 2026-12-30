@@ -519,7 +519,7 @@ impl State {
         // The chosen app's name, under its icon, kept inside the panel.
         if let Some(entry) = self.entries.get(self.selected) {
             let style = text::Style {
-                size: 14.0 * s,
+                size: crate::design::BODY_TEXT * s,
                 bold: false,
             };
             if let Some((name, used)) = text::render(&entry.name, &style, (w - 20.0 * s) as u32) {

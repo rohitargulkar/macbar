@@ -27,7 +27,7 @@ use crate::surface::Surface;
 use crate::text;
 
 /// Sizes at 100% scaling, as macOS's menus have them. The panel's corners:
-const RADIUS: f32 = 13.0;
+const RADIUS: f32 = crate::design::MENU_RADIUS;
 /// The room between the panel's edge and its rows.
 const PAD: f32 = 5.0;
 /// The marked row's corners, which turn round the same points as the panel's.
@@ -420,19 +420,32 @@ pub fn icon_size() -> u32 {
 /// Shows `menu` for `owner` until something is chosen or it's dismissed. Returns the chosen
 /// item's id, or 0.
 pub fn show(owner: HWND, menu: &Menu, anchor: Anchor) -> usize {
+    show_until(owner, menu, anchor, &|_| false).0
+}
+
+/// Shows `menu` as [`show`] does, and also puts it away once the pointer is on a point `leaves`
+/// says so of, as the next item of the menu bar. The second answer is whether that was it.
+pub fn show_until(
+    owner: HWND,
+    menu: &Menu,
+    anchor: Anchor,
+    leaves: &dyn Fn(POINT) -> bool,
+) -> (usize, bool) {
     if menu.is_empty() {
-        return 0;
+        return (0, false);
     }
     register_class();
     let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
     let Some(first) = Level::open(menu, scale, None) else {
-        return 0;
+        return (0, false);
     };
     let mut menus = Menus {
         levels: vec![first],
         scale,
         dragging: None,
         turned: 0,
+        leaves,
+        left: false,
     };
     menus.levels[0].place_at(&anchor);
 
@@ -451,7 +464,13 @@ pub fn show(owner: HWND, menu: &Menu, anchor: Anchor) -> usize {
             let _ = ReleaseCapture();
         }
     }
-    chosen
+    // The next one takes its place at once; otherwise it fades, as on macOS.
+    if !menus.left {
+        for level in &mut menus.levels {
+            level.fade_away();
+        }
+    }
+    (chosen, menus.left)
 }
 
 struct Menus<'a> {
@@ -462,6 +481,9 @@ struct Menus<'a> {
     dragging: Option<(usize, usize)>,
     /// How far the wheel has turned past the last row it scrolled.
     turned: i32,
+    /// Where the pointer puts the menu away for another, and whether it did.
+    leaves: &'a dyn Fn(POINT) -> bool,
+    left: bool,
 }
 
 impl Menus<'_> {
@@ -478,6 +500,10 @@ impl Menus<'_> {
             match msg.message {
                 WM_MOUSEMOVE => match self.dragging {
                     Some((level, row)) => self.levels[level].slide(row, pt),
+                    None if self.hit(pt).is_none() && (self.leaves)(pt) => {
+                        self.left = true;
+                        return 0;
+                    }
                     None => self.hover(pt),
                 },
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
@@ -892,6 +918,18 @@ impl<'a> Level<'a> {
         (v * self.scale).round() as i32
     }
 
+    /// Leaves its picture to fade as the menu closes.
+    fn fade_away(&mut self) {
+        let m = self.margin();
+        let position = POINT {
+            x: self.panel.left - m,
+            y: self.panel.top - m,
+        };
+        let new = crate::glass::Glass::new(crate::glass::PANEL);
+        let glass = self.glass.replace(new);
+        crate::fade::away(self.surface.take(), position, vec![glass], 1.0);
+    }
+
     fn pad(&self) -> i32 {
         self.px(PAD)
     }
@@ -1026,7 +1064,8 @@ impl<'a> Level<'a> {
     /// Where the switch in a title row stands, from the panel's left edge, and its size.
     fn switch_place(&self) -> (f32, f32, f32) {
         let s = self.scale;
-        let (width, height) = (34.0 * s, 18.0 * s);
+        let (width, height) = crate::design::SWITCH;
+        let (width, height) = (width * s, height * s);
         (self.size.0 as f32 - width - 13.0 * s, width, height)
     }
 
@@ -1222,7 +1261,7 @@ impl<'a> Level<'a> {
             canvas.stroke_shape(&path, &paint, &stroke);
         };
         // Headings are small: on light glass, half as dark as the rest would be hard to read.
-        let grey = crate::theme::pick(0.5, 0.7);
+        let grey = crate::theme::faint();
         let view = self.view();
         // The arrows, where there are more rows than there's room for.
         let more = [
@@ -1320,7 +1359,7 @@ impl<'a> Level<'a> {
                             &glyphs,
                             (m + width - pad - INDENT * s - used as f32).floor(),
                             (mid - glyphs.height() as f32 / 2.0).round(),
-                            0.5,
+                            crate::theme::faint(),
                         );
                     }
                     if let Some(glyphs) = &self.texts[row] {
@@ -1343,23 +1382,8 @@ impl<'a> Level<'a> {
                             1.0,
                         );
                     }
-                    let (left, w, h) = self.switch_place();
-                    let on = switch.on.get();
-                    if let Some(track) = rounded_rect(m + left, mid - h / 2.0, w, h, h / 2.0) {
-                        paint.set_color(if on {
-                            crate::theme::accent_row(255)
-                        } else {
-                            crate::theme::ink(60)
-                        });
-                        canvas.fill_shape(&track, &paint);
-                    }
-                    // The knob: a pill, as macOS's switches have.
-                    let (kw, kh) = (20.0 * s, h - 4.0 * s);
-                    let kx = m + left + if on { w - kw - 2.0 * s } else { 2.0 * s };
-                    if let Some(knob) = rounded_rect(kx, mid - kh / 2.0, kw, kh, kh / 2.0) {
-                        paint.set_color(Color::WHITE);
-                        canvas.fill_shape(&knob, &paint);
-                    }
+                    let (left, ..) = self.switch_place();
+                    crate::design::switch(&mut canvas, m + left, mid, s, switch.on.get());
                 }
                 Entry::Slider(slider) => {
                     let ink = crate::theme::ink(220);
@@ -1368,35 +1392,8 @@ impl<'a> Level<'a> {
                     speaker(&mut canvas, m + width - 31.0 * s, mid, s, ink, 3, false);
                     let (left, right) = self.track();
                     let (left, w) = (m + left, right - left);
-                    let h = 4.0 * s;
                     let level = slider.level.get();
-                    let mut bar = |w: f32, colour: Color| {
-                        if let Some(shape) = rounded_rect(left, mid - h / 2.0, w, h, h / 2.0) {
-                            paint.set_color(colour);
-                            canvas.fill_shape(&shape, &paint);
-                        }
-                    };
-                    bar(w, crate::theme::ink(50));
-                    if level > 0.0 {
-                        let filled = (level * w).max(h);
-                        bar(
-                            filled,
-                            crate::theme::rgba([255, 255, 255, 240], [28, 28, 30, 220]),
-                        );
-                    }
-                    let (x, r) = (left + level * w, 7.0 * s);
-                    if let Some(knob) = PathBuilder::from_circle(x, mid, r) {
-                        paint.set_color(Color::WHITE);
-                        canvas.fill_shape(&knob, &paint);
-                    }
-                    if let Some(ring) = PathBuilder::from_circle(x, mid, r - 0.5) {
-                        paint.set_color(Color::from_rgba8(0, 0, 0, 50));
-                        let thin = Stroke {
-                            width: 1.0,
-                            ..Stroke::default()
-                        };
-                        canvas.stroke_shape(&ring, &paint, &thin);
-                    }
+                    crate::design::slider(&mut canvas, (left, w, mid), s, level, true);
                 }
                 Entry::Item(item) => {
                     let lit = self.hovered == Some(row) && item.enabled;
@@ -1490,7 +1487,7 @@ impl<'a> Level<'a> {
                     if let Some((keys, used)) = self.shortcuts.get(&row) {
                         let right = m + width - pad - 9.0 * s;
                         let ty = (mid - keys.height() as f32 / 2.0).round();
-                        let faint = if lit { 0.85 } else { 0.45 };
+                        let faint = if lit { 0.85 } else { crate::theme::faint() };
                         let left = (right - *used as f32).floor();
                         crate::render::blit_text_on(
                             &mut canvas,

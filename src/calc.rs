@@ -1,14 +1,16 @@
-//! Sums typed into Spotlight, worked out as they're typed: "12*3" or "(1+2)^3 / 4".
+//! Sums typed into Spotlight, worked out as they're typed: "12*3", "1,250 + 300" or
+//! "15% of 80".
 
 /// Works out `text` if it's a sum, as "12*3" or "(1+2)^3 / 4": the answer, formatted.
 pub fn calculate(text: &str) -> Option<String> {
     let text: String = text
+        .to_lowercase()
+        .replace(" of ", "*")
         .chars()
         .filter(|c| !c.is_whitespace())
         .map(|c| match c {
-            '×' | 'x' | 'X' => '*',
+            '×' | 'x' => '*',
             '÷' => '/',
-            ',' => '.',
             c => c,
         })
         .collect();
@@ -34,6 +36,18 @@ fn format_number(value: f64) -> String {
     }
     let text = format!("{value:.10}");
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// Reads `text` as a number. Commas part the thousands, as in "1,250.50"; one that can't is a
+/// decimal comma, as in "3,5".
+fn read_number(text: &str) -> Option<f64> {
+    let (whole, rest) = text.split_once('.').unwrap_or((text, ""));
+    let mut groups = whole.split(',');
+    let first = groups.next().is_some_and(|g| (1..=3).contains(&g.len()));
+    if first && !rest.contains(',') && groups.all(|g| g.len() == 3) {
+        return text.replace(',', "").parse().ok();
+    }
+    text.replacen(',', ".", 1).parse().ok()
 }
 
 struct Sum {
@@ -72,20 +86,25 @@ impl Sum {
     }
 
     fn expression(&mut self) -> Option<f64> {
-        let mut value = self.term()?;
+        let mut value = self.term()?.0;
         loop {
-            if self.eat('+') {
-                value += self.term()?;
+            let sign = if self.eat('+') {
+                1.0
             } else if self.eat('-') {
-                value -= self.term()?;
+                -1.0
             } else {
                 return Some(value);
-            }
+            };
+            // "100 + 10%" adds a tenth of what's there, as on a calculator.
+            let (more, percentage) = self.term()?;
+            value += sign * if percentage { value * more } else { more };
         }
     }
 
-    fn term(&mut self) -> Option<f64> {
+    /// A product, and whether it is nothing but a percentage, as "10%".
+    fn term(&mut self) -> Option<(f64, bool)> {
         let mut value = self.power()?;
+        let mut percentage = false;
         loop {
             if self.eat('*') {
                 value *= self.power()?;
@@ -97,11 +116,16 @@ impl Sum {
                     Some(c) if c.is_ascii_digit() || c == '(' || c == '.' => {
                         value %= self.power()?
                     }
-                    _ => value /= 100.0,
+                    _ => {
+                        value /= 100.0;
+                        percentage = true;
+                        continue;
+                    }
                 }
             } else {
-                return Some(value);
+                return Some((value, percentage));
             }
+            percentage = false;
         }
     }
 
@@ -132,11 +156,14 @@ impl Sum {
             return Some(value);
         }
         let start = self.at;
-        while self.peek().is_some_and(|c| c.is_ascii_digit() || c == '.') {
+        while self
+            .peek()
+            .is_some_and(|c| c.is_ascii_digit() || c == '.' || c == ',')
+        {
             self.at += 1;
         }
         let number: String = self.chars[start..self.at].iter().collect();
-        number.parse().ok()
+        read_number(&number)
     }
 }
 
@@ -158,6 +185,31 @@ mod tests {
         assert_eq!(calculate("((1+2)*(3+4))").as_deref(), Some("21"));
         assert_eq!(calculate("2^3^2").as_deref(), Some("512"));
         assert_eq!(calculate("-(-3)+1").as_deref(), Some("4"));
+    }
+
+    #[test]
+    fn commas_part_the_thousands() {
+        assert_eq!(calculate("1,000*2").as_deref(), Some("2000"));
+        assert_eq!(calculate("1,250+300").as_deref(), Some("1550"));
+        assert_eq!(calculate("1,250,000.5 * 2").as_deref(), Some("2500001"));
+        assert_eq!(calculate("1250*2").as_deref(), Some("2500"));
+        assert_eq!(calculate("1250.5*2").as_deref(), Some("2501"));
+        assert_eq!(calculate(".5*2").as_deref(), Some("1"));
+        // One that can't part thousands is a decimal comma.
+        assert_eq!(calculate("3,5*2").as_deref(), Some("7"));
+        assert_eq!(calculate("1,5,2+1"), None);
+        assert_eq!(calculate("1,000"), None);
+    }
+
+    #[test]
+    fn a_percentage_is_of_what_it_is_added_to() {
+        assert_eq!(calculate("100+10%").as_deref(), Some("110"));
+        assert_eq!(calculate("200 - 15%").as_deref(), Some("170"));
+        assert_eq!(calculate("15% of 80").as_deref(), Some("12"));
+        assert_eq!(calculate("15% Of 80 + 1").as_deref(), Some("13"));
+        // Not when it's a factor of something else.
+        assert_eq!(calculate("1 + 10%*20").as_deref(), Some("3"));
+        assert_eq!(calculate("1 + 20*10%").as_deref(), Some("3"));
     }
 
     #[test]

@@ -1361,10 +1361,11 @@ impl Settings {
         match crate::files::read(path) {
             crate::files::Read::Text(text) => {
                 let settings = Self::parse(&text);
-                // Saved at once with the line that says so, so the basics move only this once
-                // and what the user chooses from here on stands. A file with nothing in it may
-                // be one an editor is about to fill, and isn't written over.
-                if !basics_moved(&text) && Self::has_ours(&text) {
+                // Saved at once with the lines that say so, so things move only this once and
+                // what the user chooses from here on stands. A file with nothing in it may be
+                // one an editor is about to fill, and isn't written over.
+                let moved = has_moved(&text, BASICS_MOVED) && has_moved(&text, SYSTEM_MOVED);
+                if !moved && Self::has_ours(&text) {
                     settings.save_to(path);
                 }
                 Some(settings)
@@ -1381,7 +1382,7 @@ impl Settings {
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
         // In a file from before they moved, the basics are in the bar unless it says not.
-        let basics_moved = basics_moved(text);
+        let basics_moved = has_moved(text, BASICS_MOVED);
         if !basics_moved {
             for feature in BASICS {
                 settings.features.set(feature, true);
@@ -1576,7 +1577,23 @@ impl Settings {
         if !basics_moved {
             settings.move_basics();
         }
+        if !has_moved(text, SYSTEM_MOVED) {
+            settings.move_system();
+        }
         settings
+    }
+
+    /// Moves how busy the computer is from the menu bar to Control Center, and gives that its
+    /// timer, for a file from before they were there.
+    fn move_system(&mut self) {
+        let order = default_controls();
+        for kind in [Kind::System, Kind::Timer] {
+            self.controls.add_as_in(kind, &order);
+        }
+        // Without Control Center in the bar, the bar is the only place to see it.
+        if self.has(Feature::ControlCenter) {
+            self.features.set(Feature::MenuBarStats, false);
+        }
     }
 
     /// Moves the basics from the menu bar to Control Center, for a file from before they lived
@@ -1631,6 +1648,8 @@ impl Settings {
              # Search, sound and the keyboard language have moved from the menu bar to Control\n\
              # Center. Leave this line in: without it they are moved there again.\n\
              {BASICS_MOVED} = 1\n\
+             # The same for how busy the computer is.\n\
+             {SYSTEM_MOVED} = 1\n\
              \n\
              # Resting icon size in pixels at 100% display scaling ({MIN_ICON}-{MAX_ICON}).\n\
              icon_size = {}\n\
@@ -1807,12 +1826,14 @@ const BASICS: [Feature; 3] = [
 /// The line that says the basics have moved. It stands first in the file, so a file read while
 /// an editor is still writing it has it too.
 const BASICS_MOVED: &str = "basics_in_control_center";
+/// The same for how busy the computer is.
+const SYSTEM_MOVED: &str = "system_in_control_center";
 
-/// Whether the settings in `text` are from after the basics moved to Control Center.
-fn basics_moved(text: &str) -> bool {
+/// Whether the settings in `text` have the line `moved`, so they're from after that move.
+fn has_moved(text: &str, moved: &str) -> bool {
     text.lines()
         .filter_map(|line| line.split_once('='))
-        .any(|(key, value)| key.trim() == BASICS_MOVED && value.trim() == "1")
+        .any(|(key, value)| key.trim() == moved && value.trim() == "1")
 }
 
 /// The settings file is there but couldn't be read the last time it was looked at.
@@ -1895,7 +1916,7 @@ mod tests {
     fn a_file_saved_as_utf16_keeps_its_settings() {
         let dir = folder("settings-utf16");
         let file = dir.join("settings.ini");
-        let text = "basics_in_control_center = 1\nicon_size = 61\n";
+        let text = "basics_in_control_center = 1\nsystem_in_control_center = 1\nicon_size = 61\n";
         let bytes: Vec<u8> = [0xFF, 0xFE]
             .into_iter()
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
@@ -2053,7 +2074,8 @@ mod tests {
         assert_eq!((moved.icon_size, moved.accent), (61.0, Accent::Pink));
         assert!(!moved.has(Feature::MenuBarBattery) && moved.has(Feature::MenuBarDate));
         // It's in the file, and reads back the same.
-        assert!(basics_moved(&std::fs::read_to_string(&file).unwrap()));
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert!(has_moved(&written, BASICS_MOVED) && has_moved(&written, SYSTEM_MOVED));
         assert!(Settings::read_from(&file).unwrap() == moved);
 
         // What the user chooses then stays, and reading it writes nothing.
@@ -2096,8 +2118,35 @@ mod tests {
         }
         // Half of a file of ours has the line before any setting.
         let text = Settings::default().to_text();
-        assert!(basics_moved(&text[..text.find("icon_size").unwrap()]));
+        let half = &text[..text.find("icon_size").unwrap()];
+        assert!(has_moved(half, BASICS_MOVED) && has_moved(half, SYSTEM_MOVED));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn how_busy_the_computer_is_moves_to_control_center_once() {
+        let old = "basics_in_control_center = 1\nmenu_bar_stats = 1\n\
+                   control_center = wifi, sound, battery, search\n";
+        let moved = Settings::parse(old);
+        assert!(!moved.has(Feature::MenuBarStats));
+        assert_eq!(
+            moved.controls.shown(),
+            [
+                Kind::Wifi,
+                Kind::Sound,
+                Kind::Battery,
+                Kind::System,
+                Kind::Timer,
+                Kind::Search
+            ]
+        );
+        // Put back by hand, it stays.
+        let mut chosen = moved;
+        chosen.features.set(Feature::MenuBarStats, true);
+        assert!(Settings::parse(&chosen.to_text()) == chosen);
+        // A bar without Control Center keeps it.
+        let alone = Settings::parse("menu_bar_control_center = 0\nmenu_bar_stats = 1\n");
+        assert!(alone.has(Feature::MenuBarStats));
     }
 
     #[test]
@@ -2106,8 +2155,8 @@ mod tests {
         assert!(off.shown().contains(&Kind::QuickSettings));
         assert!(!off.shown().contains(&Kind::Screenshot));
         // With the line that keeps the basics from being added to it.
-        let chosen = "basics_in_control_center = 1\ncontrol_center_screenshot = 0\n\
-                      control_center = screenshot";
+        let chosen = "basics_in_control_center = 1\nsystem_in_control_center = 1\n\
+                      control_center_screenshot = 0\ncontrol_center = screenshot";
         assert_eq!(Settings::parse(chosen).controls.shown(), [Kind::Screenshot]);
     }
 

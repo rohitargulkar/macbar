@@ -509,6 +509,34 @@ pub fn display(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     stroke(canvas, stand, ink, line);
 }
 
+/// A phone before a laptop, both in outline, `size` pixels square: for Phone Link.
+pub fn phone_link(size: f32, ink: Color) -> Option<Pixmap> {
+    let mut picture = Pixmap::new(size as u32, size as u32)?;
+    // Drawn on a grid of 16.
+    let s = size / 16.0;
+    let pen = Stroke {
+        width: 1.3 * s,
+        line_cap: LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Stroke::default()
+    };
+    let id = Transform::identity();
+    if let Some(screen) = rounded_rect(1.8 * s, 2.8 * s, 11.4 * s, 7.8 * s, 1.4 * s) {
+        picture.stroke_path(&screen, &paint(ink), &pen, id, None);
+    }
+    let mut foot = PathBuilder::new();
+    foot.move_to(0.9 * s, 13.0 * s);
+    foot.line_to(8.0 * s, 13.0 * s);
+    stroke(&mut picture, foot, ink, 1.3 * s);
+    // A gap round the phone, so the two stay apart.
+    let gap = rounded_rect(8.4 * s, 4.6 * s, 7.6 * s, 11.4 * s, 2.4 * s);
+    shape(&mut picture, gap, &eraser(ink));
+    if let Some(phone) = rounded_rect(9.9 * s, 6.1 * s, 4.7 * s, 8.3 * s, 1.3 * s) {
+        picture.stroke_path(&phone, &paint(ink), &pen, id, None);
+    }
+    Some(picture)
+}
+
 /// A clock face with its hand at a quarter past the top, for the timer.
 pub fn timer(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     let line = LINE * s;

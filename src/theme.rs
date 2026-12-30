@@ -306,6 +306,11 @@ pub fn ink(alpha: u8) -> Color {
     Color::from_rgba8(r, g, b, alpha)
 }
 
+/// How strong words that stand behind the rest are drawn: a shortcut, a note, a heading.
+pub fn faint() -> f32 {
+    pick(0.66, 0.7)
+}
+
 /// The colour of text, lines and symbols, without alpha.
 pub fn ink_rgb() -> (u8, u8, u8) {
     pick((255, 255, 255), (28, 28, 30))

@@ -66,6 +66,8 @@ pub enum Kind {
 /// Takes a screenshot of `kind`, to the clipboard if `clipboard`, else to a file with a
 /// thumbnail. Choosing runs its own loop, so nothing may be borrowed.
 pub fn take(kind: Kind, clipboard: bool) {
+    // A panel that is still fading isn't to be in it.
+    crate::fade::finish();
     if OVERLAY.with_borrow(|o| o.is_some()) {
         return;
     }

@@ -32,7 +32,7 @@ const TALL: f32 = 160.0;
 const SHORT: f32 = 132.0;
 /// The room around the panel for its shadow.
 const MARGIN: f32 = 20.0;
-const RADIUS: f32 = 18.0;
+const RADIUS: f32 = crate::design::CARD_RADIUS;
 /// The room between the menu bar and the panel, and at the screen's sides.
 const GAP: f32 = 6.0;
 /// The progress bar: its left edge, top and width.
@@ -72,6 +72,7 @@ struct State {
     flat: bool,
     /// What was on the screen where the panel opened, which its glass bends.
     behind: Option<crate::lens::Picture>,
+    coming: crate::fade::Coming,
 }
 
 thread_local! {
@@ -112,6 +113,7 @@ pub fn show(anchor: POINT) {
         glass: crate::glass::Glass::new(crate::glass::PANEL),
         flat: false,
         behind: None,
+        coming: Default::default(),
     };
     state.lay_out();
     // Before anything of the panel shows.
@@ -122,6 +124,7 @@ pub fn show(anchor: POINT) {
             state.behind = crate::lens::behind(area, crate::lens::PANEL);
         }
     }
+    state.coming.start(hwnd);
     state.draw();
     crate::win::raise(hwnd, SWP_SHOWWINDOW);
     state.glass.restack(hwnd);
@@ -139,11 +142,14 @@ pub fn show(anchor: POINT) {
     }
     // Take the state away first: destroying the window sends it messages.
     let state = STATE.with_borrow_mut(|s| s.take());
+    if let Some(s) = state {
+        let from = s.coming.opacity();
+        crate::fade::away(s.surface, s.position, vec![s.glass], from);
+    }
     unsafe {
         let _ = ReleaseCapture();
         let _ = DestroyWindow(hwnd);
     }
-    drop(state);
 }
 
 /// The name of the app with the ID `id`, as the Start menu has it.
@@ -365,10 +371,11 @@ impl State {
             let style = crate::lens::PANEL;
             crate::lens::paint(&mut canvas, behind, self.position, &bar, style, self.scale);
         }
-        surface.present(self.hwnd, &canvas, self.position);
+        surface.present_faded(self.hwnd, &canvas, self.position, self.coming.alpha());
         let size = (canvas.width(), canvas.height());
         self.glass.set_flat(self.flat);
         self.glass.sync_panel(self.hwnd, self.position, size, bar);
+        self.glass.fade(self.coming.opacity());
     }
 
     fn render(&self) -> Option<Pixmap> {
@@ -405,9 +412,21 @@ impl State {
         }
         let room = self.px(WIDTH - 88.0 - 14.0);
         for (words, size, bold, y, opacity) in [
-            (&self.now.title, 13.5, true, 17.0, 1.0),
-            (&self.now.artist, 12.0, false, 36.0, 0.65),
-            (&self.app, 11.0, false, 54.0, 0.45),
+            (&self.now.title, crate::design::BODY_TEXT, true, 17.0, 1.0),
+            (
+                &self.now.artist,
+                crate::design::LABEL_TEXT,
+                false,
+                36.0,
+                crate::theme::faint(),
+            ),
+            (
+                &self.app,
+                crate::design::NOTE_TEXT,
+                false,
+                54.0,
+                crate::theme::faint(),
+            ),
         ] {
             let style = text::Style {
                 size: self.px(size),
@@ -428,7 +447,9 @@ impl State {
         for (command, cx, cy) in self.buttons() {
             let (cx, cy) = (m + self.px(cx), m + self.px(cy));
             if self.hovered == Some(Target::Button(command)) {
-                circle(&mut canvas, cx, cy, self.px(19.0), crate::theme::ink(30));
+                let pressed = self.pressed == self.hovered;
+                let ink = crate::theme::ink(if pressed { 58 } else { 30 });
+                circle(&mut canvas, cx, cy, self.px(19.0), ink);
             }
             crate::control::draw_media_button(
                 &mut canvas,
@@ -455,14 +476,20 @@ impl State {
         let inks = (crate::theme::ink(45), crate::theme::ink(210));
         draw_bar(canvas, (x, top, w, thick), share, inks);
         let style = text::Style {
-            size: self.px(10.5),
+            size: self.px(crate::design::NOTE_TEXT),
             bold: false,
         };
         let (gone, left) = times(elapsed, timeline.length);
         for (words, end) in [(gone, false), (left, true)] {
             if let Some((image, used)) = text::render(&words, &style, w as u32) {
                 let at = if end { x + w - used as f32 } else { x };
-                crate::render::blit_text(canvas, &image, at.round(), y + self.px(9.0), 0.55);
+                crate::render::blit_text(
+                    canvas,
+                    &image,
+                    at.round(),
+                    y + self.px(9.0),
+                    crate::theme::faint(),
+                );
             }
         }
     }
@@ -518,8 +545,8 @@ unsafe extern "system" fn player_proc(
                     s.pressed = s.target_at(x, y);
                     if s.pressed == Some(Target::Progress) {
                         s.dragging = Some(s.fraction_at(x));
-                        s.draw();
                     }
+                    s.draw();
                 }
             });
             LRESULT(0)
@@ -540,12 +567,21 @@ unsafe extern "system" fn player_proc(
                     && pressed == Some(Target::Button(command))
                 {
                     s.click(command);
+                } else if pressed.is_some() {
+                    s.draw();
                 }
             });
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == TIMER => {
             with(State::refresh);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == crate::fade::TIMER => {
+            with(|s| {
+                s.coming
+                    .step(hwnd, s.surface.as_ref(), s.position, [&s.glass]);
+            });
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {

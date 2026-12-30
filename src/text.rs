@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     DrawTextW, FW_NORMAL, FW_SEMIBOLD, HGDIOBJ, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode,
     SetTextColor, TRANSPARENT,
 };
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::core::{PCWSTR, w};
 
 pub struct Style {
@@ -24,11 +25,45 @@ pub struct Style {
 /// Text as `render` gives it: the picture and the width the text takes, None if it has none.
 pub type Rendered = Option<(Pixmap, u32)>;
 
+/// Windows' letters come in three cuts: open and sturdy for the smallest text, plain for most,
+/// and finer, closer ones for large. Which suits text `size` pixels tall at screen scale `s`.
+fn face(size: f32, s: f32) -> PCWSTR {
+    let points = size / s;
+    if points < 11.5 {
+        w!("Segoe UI Variable Small")
+    } else if points < 19.5 {
+        w!("Segoe UI Variable Text")
+    } else {
+        w!("Segoe UI Variable Display")
+    }
+}
+
+/// The screen's scale.
+fn scale() -> f32 {
+    unsafe { GetDpiForSystem() as f32 / 96.0 }
+}
+
+/// Whether `text` is a figure that changes while it shows, as a clock, a share or a speed: its
+/// digits are then all as wide, so that nothing beside it moves.
+fn changes(text: &str) -> bool {
+    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let around = |i: usize| {
+        let after = text[i + 1..].chars().next();
+        digit(text[..i].chars().next_back()) && digit(after)
+    };
+    let clock = text.match_indices(':').any(|(i, _)| around(i));
+    let share = text
+        .strip_suffix('%')
+        .is_some_and(|rest| digit(rest.chars().next_back()));
+    let bare = !text.is_empty() && text.chars().all(|c| c.is_ascii_digit());
+    clock || share || bare || text.ends_with("B/s")
+}
+
 /// Renders `text` on one line no wider than `max_width`, shortened with an ellipsis if needed.
 /// The image is exactly `max_width` wide and as tall as the line; the text sits at its left.
 /// Returns the image and the width the text actually takes.
 pub fn render(text: &str, style: &Style, max_width: u32) -> Option<(Pixmap, u32)> {
-    draw(text, style, max_width, false, w!("Segoe UI Variable Text"))
+    draw(text, style, max_width, false, face(style.size, scale()))
 }
 
 /// Renders `text` as [`render`] does, in a font whose letters are all one width, for code.
@@ -39,7 +74,7 @@ pub fn render_mono(text: &str, style: &Style, max_width: u32) -> Option<(Pixmap,
 /// Renders `text` as [`render`] does, but when it's too long it keeps the end and cuts the
 /// start off at the left edge, with no ellipsis: what a text field shows while typing.
 pub fn render_end(text: &str, style: &Style, max_width: u32) -> Option<(Pixmap, u32)> {
-    draw(text, style, max_width, true, w!("Segoe UI Variable Text"))
+    draw(text, style, max_width, true, face(style.size, scale()))
 }
 
 fn draw(
@@ -193,9 +228,10 @@ mod direct {
         D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
     };
     use windows::Win32::Graphics::DirectWrite::{
-        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-        DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        DWRITE_TEXT_METRICS, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS,
+        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
         DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -295,6 +331,20 @@ mod direct {
                 // Kept to its end: laid out whole, and moved left when it's too wide.
                 let room = if keep_end { 1.0e6 } else { w };
                 let layout = self.write.CreateTextLayout(&wide, &format, room, h).ok()?;
+                if super::changes(text)
+                    && let Ok(figures) = self.write.CreateTypography()
+                {
+                    let whole = DWRITE_TEXT_RANGE {
+                        startPosition: 0,
+                        length: wide.len() as u32,
+                    };
+                    let even = DWRITE_FONT_FEATURE {
+                        nameTag: DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
+                        parameter: 1,
+                    };
+                    let _ = figures.AddFontFeature(even);
+                    let _ = layout.SetTypography(&figures, whole);
+                }
                 if !keep_end {
                     let sign = self.write.CreateEllipsisTrimmingSign(&format).ok()?;
                     let trimming = DWRITE_TRIMMING {
@@ -362,6 +412,31 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_keeps_its_width_as_its_digits_change() {
+        let style = Style {
+            size: 16.25,
+            bold: false,
+        };
+        let wide = |text: &str| render(text, &style, 600).unwrap().1;
+        assert_eq!(wide("Tue Dec 29   1:11 PM"), wide("Tue Dec 29   4:58 PM"));
+        assert_eq!(wide("11%"), wide("48%"));
+        assert_eq!(wide("111 KB/s"), wide("845 KB/s"));
+        // Names keep the letters' own spacing.
+        assert!(wide("Windows 11 a") < wide("Windows 48 a"));
+        for (text, does) in [
+            ("4:59", true),
+            ("100%", true),
+            ("62", true),
+            ("Windows 11", false),
+            ("50% off", false),
+            ("Note: 3", false),
+            ("", false),
+        ] {
+            assert_eq!(changes(text), does, "{text}");
+        }
+    }
+
+    #[test]
     fn a_long_field_shows_its_end_and_a_short_one_stays_as_it_was() {
         let style = Style {
             size: 22.0,
@@ -384,6 +459,8 @@ mod tests {
                 .sum()
         };
         let lit = |p: &Pixmap, from: u32, to: u32| (from..to).map(|x| column(p, x)).sum::<u32>();
-        assert_eq!(lit(&cut, 300 - end_width, 300), lit(&ending, 0, end_width));
+        // The same letters, though they may start a fraction of a pixel further along.
+        let (cut, ending) = (lit(&cut, 300 - end_width, 300), lit(&ending, 0, end_width));
+        assert!(cut.abs_diff(ending) * 12 < ending, "{cut} {ending}");
     }
 }

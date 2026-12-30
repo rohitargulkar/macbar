@@ -14,10 +14,11 @@ use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, SWP_SHOWWINDOW, SetForegroundWindow, WA_INACTIVE, WM_ACTIVATE,
     WM_CAPTURECHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{HSTRING, w};
 
+use crate::design::CARD_RADIUS;
 use crate::render::Canvas;
 use crate::render::rounded_rect;
 use crate::render::{blit, fill_rounded};
@@ -112,6 +113,9 @@ struct State {
     glass: RefCell<crate::glass::Glass>,
     /// What was on the screen where the grid opened, which its edge bends.
     behind: Option<crate::lens::Picture>,
+    coming: crate::fade::Coming,
+    /// What the button went down on.
+    pressed: Option<Target>,
 }
 
 thread_local! {
@@ -218,6 +222,8 @@ fn open(
         apps,
         glass: RefCell::new(crate::glass::Glass::new(crate::glass::PANEL)),
         behind: None,
+        coming: Default::default(),
+        pressed: None,
     };
     state.lay_out(anchor);
     state.surface = Surface::new(state.size.0 as u32, state.size.1 as u32);
@@ -243,6 +249,7 @@ fn open(
             crate::lens::behind_over_dock(area)
         };
     }
+    state.coming.start(hwnd);
     state.draw();
     crate::win::raise(hwnd, SWP_SHOWWINDOW);
     state.glass.borrow().restack(hwnd);
@@ -261,7 +268,11 @@ fn open(
         }
     };
     // Take the state away first: destroying the window sends it messages.
-    STATE.with_borrow_mut(|s| *s = None);
+    let state = STATE.with_borrow_mut(|s| s.take());
+    if let Some(s) = state {
+        let from = s.coming.opacity();
+        crate::fade::away(s.surface, s.position, vec![s.glass.into_inner()], from);
+    }
     unsafe {
         let _ = ReleaseCapture();
         let _ = DestroyWindow(hwnd);
@@ -422,12 +433,12 @@ impl State {
                     top: m,
                     width: self.size.0 as f32 - 2.0 * m,
                     height: self.size.1 as f32 - 2.0 * m,
-                    radius: 14.0 * self.scale,
+                    radius: self.px(CARD_RADIUS),
                 };
                 let style = crate::lens::PANEL;
                 crate::lens::paint(&mut canvas, behind, self.position, &bar, style, self.scale);
             }
-            surface.present(self.hwnd, &canvas, self.position);
+            surface.present_faded(self.hwnd, &canvas, self.position, self.coming.alpha());
             if self.view == View::Grid {
                 let m = self.px(MARGIN);
                 let bar = crate::glass::Bar {
@@ -435,12 +446,12 @@ impl State {
                     top: m,
                     width: self.size.0 as f32 - 2.0 * m,
                     height: self.size.1 as f32 - 2.0 * m,
-                    radius: 14.0 * self.scale,
+                    radius: self.px(CARD_RADIUS),
                 };
                 let size = (canvas.width(), canvas.height());
-                self.glass
-                    .borrow_mut()
-                    .sync_panel(self.hwnd, self.position, size, bar);
+                let mut glass = self.glass.borrow_mut();
+                glass.sync_panel(self.hwnd, self.position, size, bar);
+                glass.fade(self.coming.opacity());
             }
         }
     }
@@ -539,7 +550,15 @@ impl State {
         // A soft shadow, then the panel; over glass, which draws both, it's only kept
         // clickable.
         if self.glass.borrow().shows() {
-            fill_rounded(canvas, m, m, w, h, 14.0 * s, Color::from_rgba8(0, 0, 0, 1));
+            fill_rounded(
+                canvas,
+                m,
+                m,
+                w,
+                h,
+                CARD_RADIUS * s,
+                Color::from_rgba8(0, 0, 0, 1),
+            );
         } else {
             crate::render::shadow(
                 canvas,
@@ -547,7 +566,7 @@ impl State {
                 m,
                 w,
                 h,
-                14.0 * s,
+                CARD_RADIUS * s,
                 crate::render::Shadow {
                     steps: 8,
                     spread: 1.5 * s,
@@ -561,15 +580,15 @@ impl State {
                 m,
                 w,
                 h,
-                14.0 * s,
+                CARD_RADIUS * s,
                 crate::theme::rgba([36, 36, 40, 240], [248, 248, 250, 240]),
             );
-            if let Some(panel) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, 14.0 * s) {
+            if let Some(panel) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, CARD_RADIUS * s) {
                 crate::render::edge(canvas, &panel, 40);
             }
         }
         let title = text::Style {
-            size: 14.0 * s,
+            size: crate::design::BODY_TEXT * s,
             bold: true,
         };
         if let Some((text, used)) = text::render(&self.title, &title, (w - 40.0 * s) as u32) {
@@ -585,6 +604,7 @@ impl State {
         let icon = self.px(GRID_ICON);
         for &(target, area) in &self.targets {
             let lit = self.hovered == Some(target);
+            let pressed = lit && self.pressed == Some(target);
             let (left, top) = (area.left as f32, area.top as f32);
             let cell_w = (area.right - area.left) as f32;
             match target {
@@ -597,7 +617,7 @@ impl State {
                             cell_w - 8.0 * s,
                             (area.bottom - area.top) as f32 - 4.0 * s,
                             8.0 * s,
-                            crate::theme::ink(34),
+                            crate::theme::ink(if pressed { 60 } else { 34 }),
                         );
                     }
                     let entry = &self.entries[i];
@@ -623,11 +643,11 @@ impl State {
                     }
                 }
                 Target::Folder => {
-                    let colour = if lit {
-                        crate::theme::ink(46)
-                    } else {
-                        crate::theme::ink(22)
-                    };
+                    let colour = crate::theme::ink(match (lit, pressed) {
+                        (_, true) => 72,
+                        (true, _) => 46,
+                        _ => 22,
+                    });
                     let height = (area.bottom - area.top) as f32;
                     fill_rounded(canvas, left, top, cell_w, height, 7.0 * s, colour);
                     if let Some((text, used)) =
@@ -703,6 +723,10 @@ unsafe extern "system" fn stack_proc(
                 Some(Target::File(i)) if right && s.apps => {
                     s.answer = Some(Some(Choice::Context(i)));
                 }
+                Some(target) if !right => {
+                    s.pressed = Some(target);
+                    s.draw();
+                }
                 Some(_) => {}
             });
             LRESULT(0)
@@ -716,6 +740,14 @@ unsafe extern "system" fn stack_proc(
                         Target::Folder => Choice::Folder,
                     }));
                 }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == crate::fade::TIMER => {
+            with(|s| {
+                let glass = s.glass.borrow();
+                s.coming
+                    .step(hwnd, s.surface.as_ref(), s.position, [&*glass]);
             });
             LRESULT(0)
         }
@@ -770,6 +802,8 @@ mod tests {
             };
             let mut state = State {
                 behind: None,
+                coming: Default::default(),
+                pressed: None,
                 hwnd: HWND::default(),
                 view,
                 title: "Downloads".into(),

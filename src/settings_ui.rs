@@ -38,9 +38,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HTMAXBUTTON, IDC_ARROW, IDC_HAND, IDC_IBEAM, IsZoomed, MINMAXINFO, WM_GETMINMAXINFO,
-    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_SETCURSOR,
-    WM_SETTINGCHANGE, WS_MAXIMIZEBOX, WS_THICKFRAME,
+    HTMAXBUTTON, IDC_ARROW, IDC_IBEAM, IsZoomed, MINMAXINFO, WM_GETMINMAXINFO, WM_NCLBUTTONDBLCLK,
+    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSEMOVE, WM_SETCURSOR, WM_SETTINGCHANGE,
+    WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 use windows::Win32::UI::WindowsAndMessaging::{SM_CXICON, SM_CXSMICON};
 use windows::core::w;
@@ -925,12 +925,12 @@ fn block_shift(lines: usize, scale: f32) -> f32 {
     }
     (17.0 + CAPTION_LINE * (lines - 1) as f32) / 2.0 * scale
 }
-const CAPTION_SIZE: f32 = 11.5;
+const CAPTION_SIZE: f32 = crate::design::NOTE_TEXT;
 /// The back and forward arrows' capsule: its top and size.
 const ARROWS_TOP: f32 = 9.0;
 const ARROWS: (f32, f32) = (64.0, 30.0);
 /// The controls' sizes.
-const SWITCH: (f32, f32) = (36.0, 18.0);
+const SWITCH: (f32, f32) = crate::design::SWITCH;
 /// In a list of items: the checkbox's side, the icon's, and where the icon and the name
 /// stand in from the card's edge.
 const CHECK: f32 = 16.0;
@@ -2783,6 +2783,7 @@ impl Window {
 
     /// Whether a press at `(x, y)` would do something there: a traffic light, a page in the
     /// sidebar, or a switch, slider, button or choice that's turned on.
+    #[cfg(test)]
     fn clickable_at(&self, x: f32, y: f32) -> bool {
         if self.light_at(x, y).is_some() || self.entry_at(x, y).is_some() || self.on_clear(x, y) {
             return true;
@@ -4676,7 +4677,7 @@ impl Window {
         fill.apply_opacity(opacity);
         crate::render::fill_rounded(canvas, x, y, w, h, 6.0 * s, fill);
         let style = text::Style {
-            size: 12.5 * s,
+            size: crate::design::LABEL_TEXT * s,
             bold: false,
         };
         if let Some((glyphs, used)) = render(text, &style, w as u32) {
@@ -4696,7 +4697,7 @@ impl Window {
     fn segmented_size(&self, control: Control) -> (f32, f32) {
         let s = self.scale;
         let style = text::Style {
-            size: 12.5 * s,
+            size: crate::design::LABEL_TEXT * s,
             bold: false,
         };
         let names = segments(control);
@@ -4756,7 +4757,7 @@ impl Window {
         let each = w / names.len() as f32;
         let on = self.segment_on(control);
         let style = text::Style {
-            size: 12.5 * s,
+            size: crate::design::LABEL_TEXT * s,
             bold: false,
         };
         for (i, name) in names.iter().enumerate() {
@@ -5559,8 +5560,8 @@ unsafe extern "system" fn settings_proc(
             });
             LRESULT(hit.unwrap_or(HTCLIENT) as isize)
         }
-        // A hand over anything a click does something on. The green light counts as frame
-        // for Windows' snap layouts, but it's a button all the same.
+        // The text pointer over the search field. The green light counts as frame for Windows'
+        // snap layouts, but it's a button all the same.
         WM_SETCURSOR
             if crate::win::over_inside(lparam) || (lparam.0 & 0xFFFF) as u32 == HTMAXBUTTON =>
         {
@@ -5569,9 +5570,7 @@ unsafe extern "system" fn settings_proc(
             let pointer = WINDOW.with(|w| {
                 w.try_borrow().ok().and_then(|w| {
                     w.as_ref().map(|w| {
-                        if w.clickable_at(x, y) {
-                            IDC_HAND
-                        } else if w.in_search(x, y) {
+                        if w.in_search(x, y) {
                             IDC_IBEAM
                         } else {
                             IDC_ARROW

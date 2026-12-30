@@ -313,9 +313,10 @@ impl Layout {
         }
     }
 
-    /// The radius of the bar's corners.
+    /// The radius of the bar's corners, which turn round the same points as an icon's at
+    /// its end.
     pub fn radius(&self) -> f32 {
-        self.pad as f32 * 1.6
+        self.pad as f32 * 2.2
     }
 
     /// The bar's left, top, right and bottom edges as along the bottom, when fully shown.
@@ -379,6 +380,8 @@ pub struct Scene<'a> {
     pub edge_strip: bool,
     /// The icon being dragged, whose place is left empty.
     pub hidden: Option<usize>,
+    /// The icon the button is down on, drawn darker as on macOS.
+    pub pressed: Option<usize>,
     /// The bar's glass is drawn under the Dock, so the bar itself is only kept clickable.
     pub glass: bool,
 }
@@ -400,6 +403,7 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
         drop,
         edge_strip,
         hidden,
+        pressed,
         glass,
     } = *scene;
     canvas.fill(Color::TRANSPARENT);
@@ -515,6 +519,11 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
         placed.push((i, left, top, size));
         if (size - layout.base()).abs() < 0.01 {
             let Some(small) = &icon.small else { continue };
+            let small = if pressed == Some(i) {
+                &darker(small)
+            } else {
+                small
+            };
             let x = left.round() as i32 + (layout.icon as i32 - small.width() as i32) / 2;
             let y = top.round() as i32 + (layout.icon as i32 - small.height() as i32) / 2;
             canvas.draw_pixmap(
@@ -527,6 +536,11 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
             );
         } else {
             let Some(large) = &icon.large else { continue };
+            let large = if pressed == Some(i) {
+                &darker(large)
+            } else {
+                large
+            };
             let scale = size / layout.big as f32;
             let x = left + (size - large.width() as f32 * scale) / 2.0;
             let y = top + (size - large.height() as f32 * scale) / 2.0;
@@ -555,6 +569,17 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
             draw_scaled(canvas, &badge.picture, x, y, side, 1.0);
         }
     }
+}
+
+/// `picture` as it looks held down: its colours at two thirds, its shape as it is.
+fn darker(picture: &Pixmap) -> Pixmap {
+    let mut dark = picture.clone();
+    for pixel in dark.data_mut().chunks_exact_mut(4) {
+        for colour in &mut pixel[..3] {
+            *colour = (u16::from(*colour) * 170 / 255) as u8;
+        }
+    }
+    dark
 }
 
 /// Draws a progress bar across the bottom of the icon of `size` at `(left, top)`.
@@ -897,6 +922,7 @@ mod tests {
             drop: 0.0,
             edge_strip: false,
             hidden: None,
+            pressed: None,
             glass: false,
         };
         let mut canvas = Pixmap::new(layout.length(), layout.depth()).unwrap();

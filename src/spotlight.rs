@@ -25,9 +25,9 @@ use windows::Win32::UI::Shell::{
     SHELLEXECUTEINFOW, SHGetIDListFromObject, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, GetForegroundWindow, IDC_ARROW, IDC_HAND, IDC_IBEAM,
-    IsWindowVisible, PostMessageW, SW_HIDE, SW_SHOWNORMAL, SWP_SHOWWINDOW, SetForegroundWindow,
-    ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    DefWindowProcW, DestroyWindow, GetForegroundWindow, IDC_ARROW, IDC_IBEAM, IsWindowVisible,
+    PostMessageW, SW_HIDE, SW_SHOWNORMAL, SWP_SHOWWINDOW, SetForegroundWindow, ShowWindow,
+    WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{HSTRING, w};
@@ -71,7 +71,7 @@ const GAP: f32 = 4.0;
 /// The magnifying glass in the field, as a share of the menu bar's.
 const FIELD_GLASS: f32 = 1.4;
 /// How strong headings and the words at the right are, beside the names.
-const FAINT: f32 = 0.55;
+const PLACEHOLDER: f32 = 0.5;
 /// Room around the panel for its shadow.
 const MARGIN: f32 = 24.0;
 /// How many copies the clipboard history lists at once.
@@ -120,6 +120,7 @@ struct Spot {
     glass: crate::glass::Glass,
     /// What was on the screen where Spotlight opened, which its edge bends.
     behind: Option<crate::lens::Picture>,
+    coming: crate::fade::Coming,
 }
 
 /// Opens Spotlight, or puts it away if it's open, as Cmd+Space does.
@@ -163,6 +164,7 @@ fn show(host: Host) {
             files: false,
             glass: crate::glass::Glass::new(crate::glass::PANEL),
             behind: None,
+            coming: Default::default(),
         }));
     }
     let front = unsafe { GetForegroundWindow() };
@@ -176,6 +178,7 @@ fn show(host: Host) {
         s.field.select_all();
         s.place();
         s.look_behind();
+        s.coming.start(s.hwnd);
         s.search();
         s.hwnd
     }) else {
@@ -206,6 +209,18 @@ fn usable_previous(front: HWND, own: HWND) -> Option<HWND> {
 
 fn hide() {
     let hwnd = with(|s| {
+        if s.visible {
+            // What fades is the picture that's there; the next opening makes its own.
+            let m = s.px(MARGIN) as i32;
+            let position = POINT {
+                x: s.origin.x - m,
+                y: s.origin.y - m,
+            };
+            let new = crate::glass::Glass::new(crate::glass::PANEL);
+            let glass = std::mem::replace(&mut s.glass, new);
+            let from = s.coming.opacity();
+            crate::fade::away(s.surface.take(), position, vec![glass], from);
+        }
         s.visible = false;
         s.previous = None;
         s.glass.hide();
@@ -477,8 +492,9 @@ impl Spot {
                 let style = crate::lens::PANEL;
                 crate::lens::paint(&mut canvas, behind, origin, &bar, style, self.scale);
             }
-            surface.present(self.hwnd, &canvas, origin);
+            surface.present_faded(self.hwnd, &canvas, origin, self.coming.alpha());
             self.glass.sync_panel(self.hwnd, origin, size, bar);
+            self.glass.fade(self.coming.opacity());
         }
     }
 
@@ -558,7 +574,7 @@ impl Spot {
             caret_height: 24.0 * s,
             // Before the field's name, clear of its first letter.
             empty_caret: -4.0 * s,
-            faint: 0.38,
+            faint: PLACEHOLDER,
             scale: s,
         };
         self.field.draw(&mut canvas, glyphs.as_ref(), &place);
@@ -581,7 +597,13 @@ impl Spot {
                     if let Some((glyphs, _)) = self.text(title, 11.0 * s, true, room) {
                         // Low in its row, close to the results it names.
                         let y = top + h - 2.0 * s - glyphs.height() as f32;
-                        crate::render::blit_text(&mut canvas, glyphs, icon_x, y, FAINT);
+                        crate::render::blit_text(
+                            &mut canvas,
+                            glyphs,
+                            icon_x,
+                            y,
+                            crate::theme::faint(),
+                        );
                     }
                 }
                 Line::Hit(hit) => {
@@ -640,7 +662,7 @@ impl Spot {
                             // Long folder paths keep their end, the folder the file is in.
                             let shown = (*used as f32).min(detail_room).floor();
                             let (x, y) = (end - shown, mid - glyphs.height() as f32 / 2.0);
-                            let opacity = if lit { 0.8 } else { FAINT };
+                            let opacity = if lit { 0.85 } else { crate::theme::faint() };
                             let cut = *used - shown as u32;
                             let part = (cut > 0)
                                 .then(|| {
@@ -1100,7 +1122,7 @@ unsafe extern "system" fn spotlight_proc(
             }
             LRESULT(0)
         }
-        // A hand over a result, the text pointer over the search field.
+        // The text pointer over the search field.
         WM_SETCURSOR if crate::win::over_inside(lparam) => {
             let (x, y) = crate::win::cursor_in(hwnd);
             let shape = with(|s| {
@@ -1110,11 +1132,6 @@ unsafe extern "system" fn spotlight_proc(
                     IDC_ARROW
                 } else if y < s.px(FIELD) {
                     IDC_IBEAM
-                } else if s
-                    .line_at(y)
-                    .is_some_and(|i| matches!(s.lines[i], Line::Hit(_)))
-                {
-                    IDC_HAND
                 } else {
                     IDC_ARROW
                 }
@@ -1184,6 +1201,18 @@ unsafe extern "system" fn spotlight_proc(
             });
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == crate::fade::TIMER => {
+            with(|s| {
+                let m = s.px(MARGIN) as i32;
+                let position = POINT {
+                    x: s.origin.x - m,
+                    y: s.origin.y - m,
+                };
+                s.coming
+                    .step(hwnd, s.surface.as_ref(), position, [&s.glass]);
+            });
+            LRESULT(0)
+        }
         WM_ICON => {
             with(Spot::take_icons);
             LRESULT(0)
@@ -1212,6 +1241,7 @@ mod tests {
     fn spot(query: &str, scale: f32) -> Spot {
         Spot {
             behind: None,
+            coming: Default::default(),
             hwnd: HWND::default(),
             host: Host { settings: || {} },
             scale,

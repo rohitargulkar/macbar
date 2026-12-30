@@ -30,6 +30,7 @@ use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::Graphics::Direct2D::{
     GRAPHICS_EFFECT_PROPERTY_MAPPING, IGraphicsEffectD2D1Interop, IGraphicsEffectD2D1Interop_Impl,
 };
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetWindowPos,
     ShowWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
@@ -62,6 +63,23 @@ pub struct Look {
     pub shadow: Option<(f32, f32, u8)>,
     /// How much the colours behind are lifted: 1 leaves them, 1.4 is CSS's `saturate(140%)`.
     pub saturation: f32,
+}
+
+impl Look {
+    /// It for a screen of scale `s`: its shadow as big there as on any other.
+    fn at(self, s: f32) -> Self {
+        Self {
+            shadow: self
+                .shadow
+                .map(|(blur, down, alpha)| (blur * s, down * s, alpha)),
+            ..self
+        }
+    }
+}
+
+/// The screen's scale.
+fn scale() -> f32 {
+    unsafe { GetDpiForSystem() as f32 / 96.0 }
 }
 
 /// Control Center's tiles: clear, thick glass.
@@ -314,8 +332,8 @@ impl Glass {
     /// with the glass itself at `bar` inside it; with no area, or glass off, hides it.
     pub fn sync(&mut self, panel: HWND, area: Option<RECT>, bar: Bar) {
         // The window reaches past the panel's as far as the shadow does, so it isn't cut off.
-        let reach = self
-            .look
+        let look = self.look.at(scale());
+        let reach = look
             .shadow
             .map_or(0, |(blur, down, _)| (blur + down).ceil() as i32);
         let area = area.map(|a| RECT {
@@ -375,7 +393,7 @@ impl Glass {
                     size_of::<BOOL>() as u32,
                 );
             }
-            self.scene = Scene::new(window, dark, self.flat, self.look).ok();
+            self.scene = Scene::new(window, dark, self.flat, look).ok();
             if self.scene.is_none() {
                 self.failed = true;
                 self.hide();
@@ -520,14 +538,15 @@ impl Scene {
         // Thickness: wider, fainter lines inside the lit edge.
         let mut bands = Vec::new();
         if look.rim && look.bevel && !flat {
-            for (inset, share) in [(2.0, 0.34), (4.0, 0.16), (6.0, 0.07)] {
+            let s = scale();
+            for (inset, share) in [(2.0 * s, 0.34), (4.0 * s, 0.16), (6.0 * s, 0.07)] {
                 let outline = c.CreateRoundedRectangleGeometry()?;
                 let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
                 let stops = [0.0, 0.35, 0.65, 1.0];
                 let stops: [_; 4] =
                     std::array::from_fn(|i| (stops[i], (f32::from(rim_light[i]) * share) as u8));
                 shape.SetStrokeBrush(&white_gradient(&c, v2(1.0, 1.0), &stops)?)?;
-                shape.SetStrokeThickness(2.0)?;
+                shape.SetStrokeThickness(2.0 * s)?;
                 rim.Shapes()?.Append(&shape)?;
                 bands.push((outline, inset));
             }
@@ -581,7 +600,7 @@ impl Scene {
         let radius = (bar.radius - 0.5).max(0.0);
         self.rim_outline.SetCornerRadius(v2(radius, radius))?;
         // The sheen reaches a fifth of the way down, but no further than on a tile.
-        let depth = (bar.height * 0.22).min(32.0);
+        let depth = (bar.height * 0.22).min(32.0 * scale());
         self.sheen
             .SetEndPoint(v2(0.0, depth / bar.height.max(1.0)))?;
         for (outline, inset) in &self.bands {

@@ -18,13 +18,15 @@ pub enum Kind {
     Display,
     Sound,
     Battery,
+    System,
+    Timer,
     Search,
     Language,
     QuickSettings,
 }
 
 /// Every control, in the order they're offered for adding.
-pub const ALL: [Kind; 15] = [
+pub const ALL: [Kind; 17] = [
     Kind::Wifi,
     Kind::Music,
     Kind::Bluetooth,
@@ -37,6 +39,8 @@ pub const ALL: [Kind; 15] = [
     Kind::Display,
     Kind::Sound,
     Kind::Battery,
+    Kind::System,
+    Kind::Timer,
     Kind::Search,
     Kind::Language,
     Kind::QuickSettings,
@@ -61,6 +65,8 @@ impl Kind {
             Kind::Display => "display",
             Kind::Sound => "sound",
             Kind::Battery => "battery",
+            Kind::System => "system",
+            Kind::Timer => "timer",
             Kind::Search => "search",
             Kind::Language => "language",
             Kind::QuickSettings => "quick_settings",
@@ -82,6 +88,8 @@ impl Kind {
             Kind::Display => "Display",
             Kind::Sound => "Sound",
             Kind::Battery => "Battery",
+            Kind::System => "System",
+            Kind::Timer => "Timer",
             Kind::Search => "Spotlight",
             Kind::Language => "Text Input",
             Kind::QuickSettings => "Quick Settings",
@@ -92,7 +100,12 @@ impl Kind {
     /// each screen.
     pub fn span(self) -> (usize, usize) {
         match self {
-            Kind::Wifi | Kind::Bluetooth | Kind::Nearby | Kind::Focus | Kind::Battery => (2, 1),
+            Kind::Wifi
+            | Kind::Bluetooth
+            | Kind::Nearby
+            | Kind::Focus
+            | Kind::Battery
+            | Kind::System => (2, 1),
             Kind::Music => (2, 2),
             Kind::Display | Kind::Sound => (COLUMNS, 1),
             _ => (1, 1),
@@ -170,10 +183,12 @@ mod tests {
             ]
         );
         assert_eq!(shown.hidden(), [Kind::QuickSettings]);
-        // All of it, with one screen's slider: the last row is full too.
+        // All of it, with one screen's slider: the battery and the computer share a row, and
+        // the round buttons are last.
         let spans: Vec<_> = shown.shown().iter().map(|k| k.span()).collect();
         let places = pack(&spans);
-        assert_eq!(places[9..], [(0, 4), (0, 5), (0, 6), (2, 6), (3, 6)]);
+        let last = [(0, 4), (0, 5), (0, 6), (2, 6), (0, 7), (1, 7), (2, 7)];
+        assert_eq!(places[9..], last);
     }
 
     #[test]
@@ -186,6 +201,8 @@ mod tests {
             shown.hidden(),
             [
                 Kind::Battery,
+                Kind::System,
+                Kind::Timer,
                 Kind::Search,
                 Kind::Language,
                 Kind::QuickSettings

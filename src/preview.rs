@@ -74,7 +74,7 @@ impl Metrics {
             title_gap: 6.0 * scale,
             width: 200.0 * scale,
             height: 124.0 * scale,
-            radius: 14.0 * scale,
+            radius: crate::design::CARD_RADIUS * scale,
             close: 9.0 * scale,
         }
     }
@@ -202,7 +202,7 @@ impl Preview {
         self.hovered = None;
 
         let style = text::Style {
-            size: 12.5 * self.scale,
+            size: crate::design::LABEL_TEXT * self.scale,
             bold: false,
         };
         self.cards = windows
@@ -486,10 +486,8 @@ pub fn window_title(window: HWND) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, RegisterClassExW, WNDCLASSEXW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        DefWindowProcW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
     use windows::core::w;
 
@@ -507,32 +505,30 @@ mod tests {
     #[test]
     #[ignore]
     fn preview_demo() {
-        unsafe {
-            crate::win::register(crate::win::bare_class(
-                w!("MacbarPreviewDemo"),
-                plain_window,
-            ));
-            let hwnd = crate::win::popup(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
-                w!("MacbarPreviewDemo"),
-                w!("demo"),
-            )
-            .unwrap();
-            let windows = crate::running::taskbar_windows(false);
-            let wanted = std::env::var("MACBAR_DEMO_EXE").unwrap_or_else(|_| "code.exe".into());
-            let mine: Vec<HWND> = windows
-                .iter()
-                .filter(|w| w.exe_name.as_deref() == Some(wanted.as_str()))
-                .map(|w| w.hwnd)
-                .collect();
-            println!("showing {} windows of {wanted}", mine.len());
-            let screen = crate::shell::primary_screen().monitor;
-            let mut preview = Preview::new(hwnd, 1.0);
-            let anchor = POINT { x: 960, y: 700 };
-            preview.show(0, &mine, None, anchor, DockSide::Bottom, &screen);
-            preview.hover(30, 60, None);
-            std::thread::sleep(std::time::Duration::from_secs(4));
-            preview.hide();
-        }
+        crate::win::register(crate::win::bare_class(
+            w!("MacbarPreviewDemo"),
+            plain_window,
+        ));
+        let hwnd = crate::win::popup(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("MacbarPreviewDemo"),
+            w!("demo"),
+        )
+        .unwrap();
+        let windows = crate::running::taskbar_windows(false);
+        let wanted = std::env::var("MACBAR_DEMO_EXE").unwrap_or_else(|_| "code.exe".into());
+        let mine: Vec<HWND> = windows
+            .iter()
+            .filter(|w| w.exe_name.as_deref() == Some(wanted.as_str()))
+            .map(|w| w.hwnd)
+            .collect();
+        println!("showing {} windows of {wanted}", mine.len());
+        let screen = crate::shell::primary_screen().monitor;
+        let mut preview = Preview::new(hwnd, 1.0);
+        let anchor = POINT { x: 960, y: 700 };
+        preview.show(0, &mine, None, anchor, DockSide::Bottom, &screen);
+        preview.hover(30, 60, None);
+        std::thread::sleep(std::time::Duration::from_secs(4));
+        preview.hide();
     }
 }

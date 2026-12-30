@@ -20,6 +20,7 @@ mod control;
 mod control_layout;
 mod corners;
 mod custom_icons;
+mod design;
 mod desktop_click;
 mod devices;
 mod diagnostics;
@@ -28,6 +29,7 @@ mod dismissed;
 mod dock_list;
 mod drag;
 mod drop;
+mod fade;
 mod field;
 mod figures;
 mod files;
@@ -121,15 +123,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, Se
 use windows::Win32::UI::Shell::{ABN_FULLSCREENAPP, ABN_STATECHANGE};
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GA_ROOTOWNER,
-    GWLP_HWNDPARENT, GetAncestor, GetWindowRect, IDC_ARROW, IDC_HAND, IDC_SIZENS, IDC_SIZEWE,
-    MA_NOACTIVATE, MSG, MsgWaitForMultipleObjects, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE,
-    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterShellHookWindow,
-    RegisterWindowMessageW, SC_MONITORPOWER, SPI_SETDESKWALLPAPER, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
+    GWLP_HWNDPARENT, GetAncestor, GetWindowRect, IDC_ARROW, IDC_SIZENS, IDC_SIZEWE, MA_NOACTIVATE,
+    MSG, MsgWaitForMultipleObjects, PBT_APMPOWERSTATUSCHANGE, PM_REMOVE, PeekMessageW,
+    PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterShellHookWindow, RegisterWindowMessageW,
+    SC_MONITORPOWER, SPI_SETDESKWALLPAPER, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_APP, WM_CAPTURECHANGED, WM_DESTROY, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR,
+    WM_SETTINGCHANGE, WM_SYSCOMMAND, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     WS_EX_TRANSPARENT, WindowFromPoint,
 };
@@ -321,6 +323,8 @@ const WM_STATUS: u32 = WM_APP + 24;
 /// The volume is another: from the keyboard hook, or from the volume's thread when another
 /// program changed it.
 const WM_VOLUME: u32 = WM_APP + 30;
+/// Posted to a menu bar as the pointer goes on to the item at lParam with another's menu open.
+const WM_FOLLOW: u32 = WM_APP + 31;
 /// Windows' key for a full stop: with Win, it opens the emoji panel.
 const VK_PERIOD: u8 = 0xBE;
 /// Sent to the menu bar after each copy, for the clipboard history.
@@ -1038,17 +1042,6 @@ impl Dock {
         })
     }
 
-    /// Whether window point `(x, y)` is on an icon that does something when clicked: any but
-    /// a spacer.
-    fn clickable_at(&self, x: i32, y: i32) -> bool {
-        self.shown()
-            && self
-                .layout
-                .hit(&self.frame, x, y)
-                .and_then(|i| self.apps.get(i))
-                .is_some_and(|app| app.kind != apps::Kind::Spacer)
-    }
-
     /// The left button went down at window point `(x, y)`. Returns whether it's on an icon,
     /// so the dock holds on to the pointer in case this becomes a drag.
     fn press_icon(&mut self, x: i32, y: i32) -> bool {
@@ -1057,6 +1050,9 @@ impl Dock {
             .then(|| self.layout.hit(&self.frame, x, y))
             .flatten();
         self.press = index.map(|i| (i, x, y));
+        // Drawn darker while it's held.
+        self.dirty |= index.is_some();
+        self.start_animating();
         index.is_some()
     }
 
@@ -1875,6 +1871,7 @@ impl Dock {
             drop,
             edge_strip: self.hiding,
             hidden: self.drag.as_ref().map(|drag| drag.index),
+            pressed: self.press.map(|(index, ..)| index),
             glass: self.glass.shows() && !self.lens.solid(),
         };
         let drawing = trace::Span::new("  drawing the icons");
@@ -1883,9 +1880,8 @@ impl Dock {
         let bending = trace::Span::new("  bending the glass");
         if scene.glass {
             let bar = self.bar(drop);
-            let scale = bar.radius / 18.0;
             self.lens
-                .paint(&mut self.canvas, self.position, &bar, scale);
+                .paint(&mut self.canvas, self.position, &bar, self.scale);
         }
         std::mem::drop(bending);
         // Coming back from solid: the glass is there before the bar turns see-through.
@@ -2003,6 +1999,7 @@ impl Dock {
                 drop: 0.0,
                 edge_strip: false,
                 hidden: None,
+                pressed: None,
                 glass: mirror.glass.shows() && !mirror.lens.solid(),
             };
             render::draw(&mut canvas, &self.layout, &frame, &scene);
@@ -5984,8 +5981,7 @@ unsafe extern "system" fn window_proc(
         // thread, it would hand the front to the dock, and a click on Macbar's icon would
         // bring Settings back instead of minimizing it.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        // An up-and-down arrow over a divider, which resizes the dock, and a hand over an
-        // icon.
+        // An up-and-down arrow over a divider, which resizes the dock.
         WM_SETCURSOR if win::over_inside(lparam) => {
             let (x, y) = win::cursor_in(hwnd);
             let shape = with_dock(|d| {
@@ -5995,8 +5991,6 @@ unsafe extern "system" fn window_proc(
                     } else {
                         IDC_SIZENS
                     }
-                } else if d.clickable_at(x, y) {
-                    IDC_HAND
                 } else {
                     IDC_ARROW
                 }
@@ -6064,6 +6058,8 @@ unsafe extern "system" fn window_proc(
             // the icon of the stack that shut it opens nothing; on another it opens that one.
             let (again, dropped) = with_dock(|d| {
                 let pressed = d.press.take().is_some();
+                d.dirty = true;
+                d.start_animating();
                 let closed = d.popup_closed.take();
                 let again = !pressed && closed.is_some() && d.layout.hit(&d.frame, x, y) == closed;
                 (again, d.drag.is_some().then(|| d.drop_icon(x, y)))
@@ -6666,8 +6662,6 @@ unsafe extern "system" fn island_proc(
         }
         // The app being used keeps the front.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        // Everything on it can be clicked.
-        WM_SETCURSOR if win::over_inside(lparam) => win::show_pointer(IDC_HAND),
         WM_LBUTTONDOWN => {
             let (x, y) = win::point(lparam);
             let held = with_dock(|d| {
@@ -6828,12 +6822,6 @@ unsafe extern "system" fn preview_proc(
             }
             LRESULT(0)
         }
-        // A hand over a window and its close button.
-        WM_SETCURSOR if win::over_inside(lparam) => {
-            let (x, y) = win::cursor_in(hwnd);
-            let over = with_dock(|d| d.preview.hit(x, y).is_some()).unwrap_or(false);
-            win::show_pointer(if over { IDC_HAND } else { IDC_ARROW })
-        }
         WM_LBUTTONUP => {
             let (x, y) = win::point(lparam);
             let hit = with_dock(|d| d.preview.hit(x, y)).flatten();
@@ -6934,6 +6922,18 @@ unsafe extern "system" fn menubar_proc(
             }
             LRESULT(0)
         }
+        WM_FOLLOW => {
+            let (x, _) = win::point(lparam);
+            let item = with_dock(|d| {
+                d.tooltip.hide();
+                d.menubar.point_at(hwnd);
+                d.menubar.current().hit(x)
+            });
+            if let Some(item) = item.flatten() {
+                menubar_click(hwnd, item);
+            }
+            LRESULT(0)
+        }
         // Spotlight closes when it loses the front, so a click on its magnifying glass must
         // not take it, or the click would open it again.
         WM_MOUSEACTIVATE
@@ -6942,13 +6942,6 @@ unsafe extern "system" fn menubar_proc(
                 .is_some_and(|item| item == menubar::Item::Spotlight) =>
         {
             LRESULT(MA_NOACTIVATE as isize)
-        }
-        // A hand over anything that can be clicked, the arrow elsewhere.
-        WM_SETCURSOR => {
-            let (x, _) = win::cursor_in(hwnd);
-            let over_item = with_dock(|d| d.menubar.at(hwnd).is_some_and(|b| b.hit(x).is_some()))
-                .unwrap_or(false);
-            win::show_pointer(if over_item { IDC_HAND } else { IDC_ARROW })
         }
         WM_MOUSELEAVE => {
             let handled = with_dock(|d| {
@@ -7894,7 +7887,7 @@ fn control_center(item: menubar::Item) {
     if !pass_press_to_bar(item)
         && matches!(
             left,
-            Left::Closed | Left::Search | Left::Language | Left::Bluetooth
+            Left::Closed | Left::Search | Left::Language | Left::Bluetooth | Left::Timer
         )
     {
         give_back(app);
@@ -7914,6 +7907,7 @@ fn control_center(item: menubar::Item) {
         },
         Left::Language => language_menu(bar, item),
         Left::Bluetooth => bluetooth_menu(bar, item),
+        Left::Timer => timer_menu(bar),
     }
 }
 
@@ -8035,15 +8029,20 @@ fn menubar_menu(
         return 0;
     };
     let app = app_in_front(hwnd);
-    let choice = menu::show(
-        hwnd,
-        &menu,
-        menu::Anchor {
-            point: at,
-            align: menu::Align::Left,
-            edge: menu::Edge::Top,
-        },
-    );
+    let anchor = menu::Anchor {
+        point: at,
+        align: menu::Align::Left,
+        edge: menu::Edge::Top,
+    };
+    // With a menu open, the pointer opens the next item's by going there, as on macOS.
+    let leaves = |pt| {
+        bar_item_at(pt).is_some_and(|(_, _, other)| other != item && opens_by_going_there(other))
+    };
+    let (choice, left) = menu::show_until(hwnd, &menu, anchor, &leaves);
+    if left {
+        win::pressed_outside(win::cursor());
+        FOLLOWED.set(true);
+    }
     with_dock(|d| {
         for bar in d.menubar.all_mut() {
             bar.set_open(None);
@@ -8284,42 +8283,52 @@ fn sound_menu(hwnd: HWND) {
     });
 }
 
+thread_local! {
+    /// The last menu of the bar closed as the pointer went on to another item.
+    static FOLLOWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The menu bar under screen point `at`, whichever screen's, the point in it and the item
+/// there.
+fn bar_item_at(at: POINT) -> Option<(HWND, POINT, menubar::Item)> {
+    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    with_dock(|d| {
+        let mut rect = RECT::default();
+        let bar = d.menubar.all().find(|bar| {
+            unsafe { GetWindowRect(bar.hwnd, &mut rect) }.is_ok()
+                && at.x >= rect.left
+                && at.x < rect.right
+                && at.y >= rect.top
+                && at.y < rect.bottom
+        })?;
+        let within = POINT {
+            x: at.x - rect.left,
+            y: at.y - rect.top,
+        };
+        let shows = unsafe { IsWindowVisible(bar.hwnd) }.as_bool();
+        Some((bar.hwnd, within, bar.hit(within.x).filter(|_| shows)?))
+    })
+    .flatten()
+}
+
+/// Whether the pointer alone opens `item` while another's menu is open: those with a menu or a
+/// panel of Macbar's, and not an app's icon, the arrow or Spotlight.
+fn opens_by_going_there(item: menubar::Item) -> bool {
+    use menubar::Item::{NowPlaying, Spotlight, Tray, TrayArrow};
+    !matches!(item, Tray(_) | TrayArrow | Spotlight | NowPlaying)
+}
+
 /// A press that closed the menu or panel of menu bar `from` lands on the bar again, so
 /// clicking another item opens it straight away, as on macOS, instead of only closing the
 /// first. A press on `from` itself only closed it. Returns whether what it was passed on to
 /// takes the keyboard from here.
 fn pass_press_to_bar(from: menubar::Item) -> bool {
     use windows::Win32::System::SystemServices::MK_LBUTTON;
-    use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let followed = FOLLOWED.take();
     let Some(at) = win::take_pressed_outside() else {
         return false;
     };
-    // The press may have landed on another screen's bar than the one that opened the panel.
-    let under = with_dock(|d| {
-        let bars = d.menubar.all().map(|bar| bar.hwnd).collect::<Vec<_>>();
-        bars.into_iter().find(|&bar| {
-            let mut rect = RECT::default();
-            unsafe { GetWindowRect(bar, &mut rect) }.is_ok()
-                && at.x >= rect.left
-                && at.x < rect.right
-                && at.y >= rect.top
-                && at.y < rect.bottom
-        })
-    });
-    let Some(bar) = under.flatten() else {
-        return false;
-    };
-    let mut rect = RECT::default();
-    unsafe {
-        if !IsWindowVisible(bar).as_bool() || GetWindowRect(bar, &mut rect).is_err() {
-            return false;
-        }
-    }
-    if at.x < rect.left || at.x >= rect.right || at.y < rect.top || at.y >= rect.bottom {
-        return false;
-    }
-    let (x, y) = (at.x - rect.left, at.y - rect.top);
-    let Some(item) = with_dock(|d| d.menubar.at(bar)?.hit(x)).flatten() else {
+    let Some((bar, POINT { x, y }, item)) = bar_item_at(at) else {
         return false;
     };
     // Some of the status icons and the Control Center item open the same panel.
@@ -8333,13 +8342,11 @@ fn pass_press_to_bar(from: menubar::Item) -> bool {
         .unwrap_or(false);
     if !same {
         let lparam = ((y & 0xFFFF) << 16 | (x & 0xFFFF)) as isize;
+        // Without a press there's no release either, which some items wait for.
+        let message = if followed { WM_FOLLOW } else { WM_LBUTTONDOWN };
+        let held = WPARAM(MK_LBUTTON.0 as usize);
         unsafe {
-            let _ = PostMessageW(
-                Some(bar),
-                WM_LBUTTONDOWN,
-                WPARAM(MK_LBUTTON.0 as usize),
-                LPARAM(lparam),
-            );
+            let _ = PostMessageW(Some(bar), message, held, LPARAM(lparam));
         }
     }
     // Neither the arrow nor an app's icon opens a menu of the bar's to give the keyboard back.

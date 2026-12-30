@@ -10,8 +10,7 @@ use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, IDC_ARROW, IDC_HAND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_SETCURSOR, WM_TIMER,
+    DefWindowProcW, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_TIMER,
 };
 use windows::core::w;
 
@@ -138,7 +137,7 @@ impl State {
 
     fn message_style(&self) -> text::Style {
         text::Style {
-            size: 11.5 * self.d.scale,
+            size: crate::design::NOTE_TEXT * self.d.scale,
             bold: false,
         }
     }
@@ -208,7 +207,7 @@ impl State {
 
     fn paint(&self, sw: u32, sh: u32) -> Option<Pixmap> {
         let size = self.size();
-        let mut canvas = self.d.panel((sw, sh), size, 12.0)?;
+        let mut canvas = self.d.panel((sw, sh), size, crate::design::MENU_RADIUS)?;
         let s = self.d.scale;
         let m = self.px(MARGIN) as f32;
         let width = size.0 as f32;
@@ -316,12 +315,6 @@ unsafe extern "system" fn alert_proc(
                 }
             });
             LRESULT(0)
-        }
-        // A hand over what can be clicked, as in the rest of Macbar.
-        WM_SETCURSOR if crate::win::over_inside(lparam) => {
-            let (x, y) = crate::win::cursor_in(hwnd);
-            let over = with(|s| s.button_at(x, y).is_some()).unwrap_or(false);
-            crate::win::show_pointer(if over { IDC_HAND } else { IDC_ARROW })
         }
         WM_LBUTTONDOWN => {
             let (x, y) = point();

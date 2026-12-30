@@ -29,8 +29,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IDC_ARROW, IDC_HAND,
-    IDC_IBEAM, PostMessageW, SW_HIDE, SWP_SHOWWINDOW, SetForegroundWindow, ShowWindow, WA_INACTIVE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, IDC_ARROW, IDC_IBEAM,
+    PostMessageW, SW_HIDE, SWP_SHOWWINDOW, SetForegroundWindow, ShowWindow, WA_INACTIVE,
     WM_ACTIVATE, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP,
@@ -58,7 +58,7 @@ const WM_GATHERED: u32 = WM_APP + 1;
 const MARGIN: f32 = 28.0;
 const PANEL_W: f32 = 1000.0;
 const PANEL_H: f32 = 700.0;
-const RADIUS: f32 = 26.0;
+const RADIUS: f32 = crate::design::PANEL_RADIUS;
 /// The search row, then the category tags under it.
 const FIELD_H: f32 = 58.0;
 const TAGS_H: f32 = 46.0;
@@ -1427,10 +1427,10 @@ impl Pad {
             x: text_x,
             mid,
             room: room as f32,
-            size: 20.0 * s,
+            size: crate::design::FIELD_TEXT * s,
             caret_height: 22.0 * s,
             empty_caret: -4.0 * s,
-            faint: 0.4,
+            faint: 0.5,
             scale: s,
         };
         self.field.draw(canvas, glyphs.as_ref(), &place);
@@ -1597,7 +1597,9 @@ impl Pad {
                     let iy = (y + 12.0 * s).round();
                     draw_icon(&mut view, app.icon.as_deref(), ix, iy, icon, pressed);
                     let max = (cell.w - 14.0 * s).max(10.0) as u32;
-                    if let Some((glyphs, used)) = self.text(&app.name, 12.0 * s, max) {
+                    if let Some((glyphs, used)) =
+                        self.text(&app.name, crate::design::LABEL_TEXT * s, max)
+                    {
                         let used = used.max(1);
                         let lx = (cell.x + cell.w / 2.0 - used as f32 / 2.0).round();
                         let ly = (iy + icon + 7.0 * s).round();
@@ -1622,7 +1624,9 @@ impl Pad {
                     draw_icon(&mut view, app.icon.as_deref(), ix, iy, icon, pressed);
                     let nx = ix + icon + self.px(12.0);
                     let max = (cell.w - (nx - cell.x) - self.px(12.0)).max(10.0) as u32;
-                    if let Some((glyphs, used)) = self.text(&app.name, 14.0 * s, max) {
+                    if let Some((glyphs, used)) =
+                        self.text(&app.name, crate::design::BODY_TEXT * s, max)
+                    {
                         if let Some(part) = IntRect::from_xywh(0, 0, used.max(1), glyphs.height())
                             .and_then(|r| glyphs.clone_rect(r))
                         {
@@ -2053,13 +2057,12 @@ unsafe extern "system" fn apps_proc(
             });
             LRESULT(0)
         }
-        // A hand over an app, a tag and the ⋯ button, the text pointer over the search field.
+        // The text pointer over the search field.
         WM_SETCURSOR if crate::win::over_inside(lparam) => {
             let (x, y) = crate::win::cursor_in(hwnd);
             let shape = with(|p| match p.hit(x, y) {
-                Press::Cell(_) | Press::Tag(_) | Press::More => IDC_HAND,
                 Press::Panel if (y as f32) < p.margin() + p.px(FIELD_H) => IDC_IBEAM,
-                Press::Panel | Press::Outside => IDC_ARROW,
+                _ => IDC_ARROW,
             });
             crate::win::show_pointer(shape.unwrap_or(IDC_ARROW))
         }

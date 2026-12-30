@@ -9,9 +9,9 @@ use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, DefWindowProcW, GetForegroundWindow, IDC_ARROW, IDC_HAND, IsHungAppWindow,
-    WA_INACTIVE, WM_ACTIVATE, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW,
+    CS_DBLCLKS, DefWindowProcW, GetForegroundWindow, IsHungAppWindow, WA_INACTIVE, WM_ACTIVATE,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::w;
 
@@ -221,14 +221,14 @@ impl State {
 
     fn small_style(&self) -> text::Style {
         text::Style {
-            size: 11.5 * self.d.scale,
+            size: crate::design::NOTE_TEXT * self.d.scale,
             bold: false,
         }
     }
 
     fn row_style(&self) -> text::Style {
         text::Style {
-            size: 12.5 * self.d.scale,
+            size: crate::design::LABEL_TEXT * self.d.scale,
             bold: false,
         }
     }
@@ -301,7 +301,7 @@ impl State {
     /// The window's picture, `sw` by `sh` pixels with the shadow's margin around the panel.
     fn paint(&self, sw: u32, sh: u32) -> Option<Pixmap> {
         let size = self.size();
-        let mut canvas = self.d.panel((sw, sh), size, 12.0)?;
+        let mut canvas = self.d.panel((sw, sh), size, crate::design::MENU_RADIUS)?;
         let s = self.d.scale;
         let m = self.px(MARGIN) as f32;
         let width = size.0 as f32;
@@ -370,7 +370,7 @@ impl State {
                 &text,
                 lx + (list_width as f32 - used as f32) / 2.0,
                 ty,
-                0.6,
+                crate::theme::faint(),
             );
         }
 
@@ -380,7 +380,7 @@ impl State {
         let hint_room = (bx - lx - 8.0 * s) as u32;
         if let Some((text, _)) = text::render(HINT, &self.small_style(), hint_room) {
             let ty = by + (bh as f32 - text.height() as f32) / 2.0;
-            crate::render::blit_text(&mut canvas, &text, lx, ty, 0.5);
+            crate::render::blit_text(&mut canvas, &text, lx, ty, crate::theme::faint());
         }
         let shown = if self.apps.is_empty() {
             Shown::Off
@@ -434,12 +434,6 @@ unsafe extern "system" fn force_quit_proc(
                 }
             });
             LRESULT(0)
-        }
-        // A hand over what can be clicked, as in the rest of Macbar.
-        WM_SETCURSOR if crate::win::over_inside(lparam) => {
-            let (x, y) = crate::win::cursor_in(hwnd);
-            let over = with(|s| s.button_at(x, y).is_some()).unwrap_or(false);
-            crate::win::show_pointer(if over { IDC_HAND } else { IDC_ARROW })
         }
         WM_MOUSEWHEEL => {
             let notches = (wparam.0 >> 16) as i16 as i32 / 120;

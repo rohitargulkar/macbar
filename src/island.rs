@@ -25,7 +25,7 @@ use crate::render::{Canvas, Icon, blit, circle, fill_rounded, paint, rounded_pic
 use crate::surface::Surface;
 use crate::text;
 
-mod song;
+pub mod song;
 pub use song::{BEAT_TIMER, has_sign, hears, listen};
 
 /// How tall the pill is at rest, and how far it hangs from the top of the screen.

@@ -57,7 +57,17 @@ impl Sampler {
     /// Takes a look. The first one has nothing to compare with, so it says the processor and
     /// network are still.
     pub fn read(&mut self) -> Usage {
-        let now = counters(self.adapters());
+        let adapters = self.adapters();
+        self.look(adapters)
+    }
+
+    /// Takes a look at all but the network, which is the slowest to ask.
+    pub fn read_quickly(&mut self) -> Usage {
+        self.look(HashMap::new())
+    }
+
+    fn look(&mut self, adapters: HashMap<u64, (u64, u64)>) -> Usage {
+        let now = counters(adapters);
         let (used, total) = memory();
         let mut usage = Usage {
             used,

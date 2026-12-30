@@ -390,7 +390,7 @@ pub fn system(canvas: &mut Pixmap, x: f32, y: f32, s: f32, stats: &Stats) {
             &style(11.0, true, s),
             left,
             top + 8.0 * s,
-            0.6,
+            crate::theme::faint(),
         );
         let figure = share.map_or("—".to_owned(), |v| format!("{:.0}%", v * 100.0));
         write(
@@ -408,7 +408,7 @@ pub fn system(canvas: &mut Pixmap, x: f32, y: f32, s: f32, stats: &Stats) {
                 &style(10.0, false, s),
                 left,
                 top + 52.0 * s,
-                0.6,
+                crate::theme::faint(),
             );
         }
     }
@@ -462,7 +462,7 @@ pub fn storage(canvas: &mut Pixmap, x: f32, y: f32, s: f32, stats: &Stats) {
         &style(11.0, false, s),
         left,
         y + 142.0 * s,
-        0.6,
+        crate::theme::faint(),
     );
 }
 
@@ -500,7 +500,11 @@ pub fn calendar(
             text::render(letters[weekday as usize], &style(10.0, true, s), 40)
         {
             let cx = left + cell_w * (f32::from(column) + 0.5);
-            let opacity = if weekend(weekday) { 0.45 } else { 0.7 };
+            let opacity = if weekend(weekday) {
+                0.55
+            } else {
+                crate::theme::faint()
+            };
             blit_text(
                 canvas,
                 &glyphs,
@@ -525,7 +529,7 @@ pub fn calendar(
                 &glyphs,
                 cx - used as f32 / 2.0,
                 cy - glyphs.height() as f32 / 2.0,
-                if dim { 0.55 } else { 1.0 },
+                if dim { 0.62 } else { 1.0 },
                 day == today,
             );
         }
