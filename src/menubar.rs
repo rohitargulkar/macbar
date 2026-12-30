@@ -11,7 +11,6 @@ use tiny_skia::{
 use windows::Win32::Foundation::{HWND, POINT, RECT, SYSTEMTIME};
 use windows::Win32::Globalization::{
     GetDateFormatEx, GetLocaleInfoEx, GetTimeFormatEx, LOCALE_SMONTHDAY, TIME_NOSECONDS,
-    TIME_NOTIMEMARKER,
 };
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -2383,16 +2382,22 @@ impl Default for ClockFormat {
     }
 }
 
-/// The figures of the time, to the minute, as the bar writes them but without a 12-hour
-/// clock's AM or PM.
-pub fn time_text(hour24: bool) -> String {
+/// The time to the minute, as the bar writes it, and the day in full: "Tuesday, December 29".
+pub fn time_and_day(hour24: bool) -> (String, String) {
     let now = unsafe { GetLocalTime() };
     let format = if hour24 { w!("HH:mm") } else { PCWSTR::null() };
-    let flags = TIME_NOSECONDS | TIME_NOTIMEMARKER;
     let time = format_with(|buffer| unsafe {
-        GetTimeFormatEx(PCWSTR::null(), flags, Some(&now), format, buffer)
+        GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&now), format, buffer)
     });
-    time.trim().to_owned()
+    let format = match month_first() {
+        true => w!("dddd, MMMM d"),
+        false => w!("dddd, d MMMM"),
+    };
+    let day = format_with(|buffer| unsafe {
+        let none = PCWSTR::null();
+        GetDateFormatEx(none, Default::default(), Some(&now), format, buffer, none)
+    });
+    (time.trim().to_owned(), day.trim().to_owned())
 }
 
 /// Whether the region says the month before the day, as "December 2".

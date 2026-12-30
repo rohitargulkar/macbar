@@ -33,7 +33,6 @@ mod drag;
 mod drop;
 mod fade;
 mod field;
-mod figures;
 mod files;
 mod focus;
 mod forcequit;

@@ -26,19 +26,25 @@ use crate::widgets::{self, Widget, Widgets, default_widgets};
 /// Looks at the processor, memory and the drive again while open.
 const REFRESH_TIMER: usize = 1;
 const REFRESH_MS: u32 = 3000;
-/// Draws again as each second turns, for the clock widget's ticks.
+/// Draws again as each minute turns, for the clock.
 const CLOCK_TIMER: usize = 2;
 /// The second look at the processor, soon after the first, which gives its first figure.
 const SAMPLE_TIMER: usize = 3;
 const SAMPLE_MS: u32 = 700;
 
-/// Sizes in points.
-const WIDTH: f32 = 356.0;
-const GAP: f32 = 10.0;
+/// Sizes in points: the panel, the room between its cards and round them for their shadows,
+/// and how far it stays from the screen's edge and the menu bar.
+const WIDTH: f32 = widgets::WIDE;
+const GAP: f32 = 12.0;
 const MARGIN: f32 = 24.0;
-/// The height of the buttons of editing, and a remove badge's radius.
-const BUTTON_H: f32 = 30.0;
+const EDGE: f32 = 10.0;
+const BELOW: f32 = 8.0;
+/// The height of the buttons, and a remove badge's radius.
+const BUTTON_H: f32 = 32.0;
 const BADGE: f32 = 9.0;
+/// The words on the button that starts editing, and the room at their ends.
+const EDIT_TEXT: f32 = 12.0;
+const EDIT_END: f32 = 15.0;
 /// A card's corner radius.
 const RADIUS: f32 = crate::design::CARD_RADIUS;
 
@@ -132,59 +138,96 @@ struct State {
 }
 
 impl State {
-    /// How many rows of widgets the screen has room for.
-    fn room_for_rows(&self) -> usize {
-        let mut room = (self.monitor.bottom - self.anchor.y) as f32 - self.px(16.0);
-        // The buttons under them need room too: Edit Widgets, and while editing two rows.
-        room -= 2.0 * self.px(BUTTON_H + GAP);
-        let row = self.px(widgets::SIDE + GAP);
-        (((room + self.px(GAP)) / row) as usize).max(1)
+    /// How tall `widget` is now, in points.
+    fn tall(&self, widget: Widget) -> f32 {
+        let now = unsafe { GetLocalTime() };
+        let first = first_weekday(now.wDay, now.wDayOfWeek);
+        let weeks = widgets::weeks(days_in(now.wYear, now.wMonth), first);
+        widget.height(weeks, self.note.len())
     }
 
-    /// Where the widgets and the buttons under them go: two widgets across, then while
-    /// editing those that can be added and Reset and Done, otherwise Edit Widgets.
+    /// Where `shown` go, as many of them as the screen has room for: a row for each, but for
+    /// two small ones after another, which share one. Also returns where the next would start.
+    fn rows(&self, shown: &[Widget]) -> (Vec<(Widget, [f32; 4])>, f32) {
+        let m = self.px(MARGIN);
+        let at = |v: f32| self.px(v).round();
+        // The buttons under them need room too: Edit Widgets, and while editing two rows.
+        let room = (self.monitor.bottom - self.anchor.y) as f32
+            - self.px(2.0 * BELOW)
+            - 2.0 * self.px(BUTTON_H + GAP);
+        let mut placed: Vec<(Widget, [f32; 4])> = Vec::new();
+        let mut top = m;
+        let mut left = shown;
+        while let [widget, rest @ ..] = left {
+            let tall = at(self.tall(*widget));
+            // One always shows, however small the screen.
+            if !placed.is_empty() && top + tall - m > room {
+                break;
+            }
+            match rest {
+                [beside, rest @ ..] if widget.is_small() && beside.is_small() => {
+                    let half = at(widgets::HALF);
+                    let right = m + at(WIDTH) - half;
+                    placed.push((*widget, [m, top, half, tall]));
+                    placed.push((*beside, [right, top, half, tall]));
+                    left = rest;
+                }
+                rest => {
+                    placed.push((*widget, [m, top, at(WIDTH), tall]));
+                    left = rest;
+                }
+            }
+            top += tall + at(GAP);
+        }
+        (placed, top)
+    }
+
+    /// Where the widgets and the buttons under them go: while editing those that can be added
+    /// and Reset and Done, otherwise Edit Widgets.
     fn plan(&self) -> Plan {
+        let m = self.px(MARGIN);
+        let gap = self.px(GAP).round();
+        let (wide, button) = (self.px(WIDTH).round(), self.px(BUTTON_H).round());
+        let half = self.px(widgets::HALF).round();
+        let across = |i: usize| m + (i % 2) as f32 * (wide - half);
+        let shown = self.options.order.shown();
+        let (placed, mut top) = self.rows(shown);
         let mut plan = Plan {
-            widgets: Vec::new(),
+            widgets: placed,
             buttons: Vec::new(),
             height: 0.0,
         };
-        let m = self.px(MARGIN);
-        let (side, gap) = (self.px(widgets::SIDE), self.px(GAP));
-        let button = self.px(BUTTON_H);
-        let across = |i: usize| m + (i % 2) as f32 * (side + gap);
-        let shown = self.options.order.shown();
-        for (i, &widget) in shown.iter().take(2 * self.room_for_rows()).enumerate() {
-            let top = m + (i / 2) as f32 * (side + gap);
-            plan.widgets.push((widget, [across(i), top, side, side]));
-        }
-        // Where the next thing under the widgets starts.
-        let mut top = m + plan.widgets.len().div_ceil(2) as f32 * (side + gap);
         if self.editing {
+            // Those there's room for; without any, it says so.
             let mut hidden = self.options.order.hidden();
-            if !hidden.is_empty() && shown.len() >= 2 * self.room_for_rows() {
-                let area = [m, top, self.px(WIDTH), button];
-                plan.buttons.push((Target::Full, area));
+            let some = !hidden.is_empty();
+            hidden.retain(|&widget| {
+                let with: Vec<Widget> = shown.iter().copied().chain([widget]).collect();
+                self.rows(&with).0.len() == with.len()
+            });
+            if some && hidden.is_empty() {
+                plan.buttons.push((Target::Full, [m, top, wide, button]));
                 top += button + gap;
-                hidden.clear();
             }
             for pair in hidden.chunks(2) {
                 for (i, &widget) in pair.iter().enumerate() {
-                    let area = [across(i), top, side, button];
+                    let area = [across(i), top, half, button];
                     plan.buttons.push((Target::Add(widget), area));
                 }
                 top += button + gap;
             }
             for (i, target) in [Target::Reset, Target::Done].into_iter().enumerate() {
-                plan.buttons.push((target, [across(i), top, side, button]));
+                plan.buttons.push((target, [across(i), top, half, button]));
             }
             top += button + gap;
         } else {
-            let narrow = crate::control::edit_width("Edit Widgets", self.scale);
-            let low = self.px(crate::control::EDIT_H);
-            let left = (m + (self.px(WIDTH) - narrow) / 2.0).round();
-            plan.buttons.push((Target::Edit, [left, top, narrow, low]));
-            top += low + gap;
+            let style = self.style(EDIT_TEXT, false);
+            let words = "Edit Widgets";
+            let narrow = text::place(words, words.len(), &style) + 2.0 * self.px(EDIT_END);
+            let left = (m + (wide - narrow) / 2.0).round();
+            plan.buttons
+                .push((Target::Edit, [left, top, narrow.round(), button]));
+            top += button + gap;
         }
         plan.height = (top - gap - m).max(0.0);
         plan
@@ -238,6 +281,18 @@ impl State {
                     self.options.order.move_to(moving, last);
                 }
             }
+        }
+        // Where it is now the ones before it may take all the room: then it goes before them,
+        // so that it stays in sight.
+        loop {
+            let shown = self.options.order.shown();
+            let seen = self.rows(shown).0.iter().any(|(w, _)| *w == moving);
+            let at = shown.iter().position(|&w| w == moving).unwrap_or(0);
+            let Some(earlier) = at.checked_sub(1).filter(|_| !seen) else {
+                break;
+            };
+            let earlier = shown[earlier];
+            self.options.order.move_to(moving, earlier);
         }
         self.options.order != before
     }
@@ -347,7 +402,7 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
         let _ = SetForegroundWindow(hwnd);
         // Every click comes here, so one outside the panel puts it away.
         SetCapture(hwnd);
-        crate::win::start_timer(hwnd, CLOCK_TIMER, ms_to_next_second());
+        crate::win::start_timer(hwnd, CLOCK_TIMER, ms_to_next_minute());
     }
     crate::win::start_timer(hwnd, SAMPLE_TIMER, SAMPLE_MS);
     crate::win::start_timer(hwnd, REFRESH_TIMER, REFRESH_MS);
@@ -394,9 +449,10 @@ fn open_note() {
     crate::shell::edit_in_notepad(&path);
 }
 
-fn ms_to_next_second() -> u32 {
+fn ms_to_next_minute() -> u32 {
     let now = unsafe { GetLocalTime() };
-    1_020 - u32::from(now.wMilliseconds).min(999)
+    let gone = u32::from(now.wSecond) * 1000 + u32::from(now.wMilliseconds);
+    60_020 - gone.min(59_999)
 }
 
 /// Days in `month` of `year`.
@@ -436,8 +492,8 @@ impl State {
         }
         self.size = (sw as i32, sh as i32);
         self.position = POINT {
-            x: self.monitor.right - self.px(8.0) as i32 - sw as i32 + m as i32,
-            y: self.anchor.y + self.px(8.0) as i32 - m as i32,
+            x: self.monitor.right - self.px(EDGE).round() as i32 - sw as i32 + m as i32,
+            y: self.anchor.y + self.px(BELOW).round() as i32 - m as i32,
         };
         let Some(canvas) = self.paint(sw, sh) else {
             return;
@@ -481,7 +537,11 @@ impl State {
             if glass {
                 cards.borrow_mut().push(([x, y, w, h], radius));
                 if let Some(shape) = rounded_rect(x, y, w, h, radius) {
-                    paint.set_color(crate::theme::ink(if lit { 18 } else { 1 }));
+                    paint.set_color(if lit {
+                        crate::theme::hover()
+                    } else {
+                        crate::theme::ink(1)
+                    });
                     canvas.fill_shape(&shape, &paint);
                 }
                 return;
@@ -501,14 +561,12 @@ impl State {
                 },
             );
             if let Some(shape) = rounded_rect(x, y, w, h, radius) {
-                let shade = match (crate::theme::dark(), lit) {
-                    (true, true) => 62,
-                    (true, false) => 46,
-                    (false, true) => 236,
-                    (false, false) => 248,
-                };
-                paint.set_color(Color::from_rgba8(shade, shade, shade + 4, 242));
+                paint.set_color(crate::theme::sheet());
                 canvas.fill_shape(&shape, &paint);
+                if lit {
+                    paint.set_color(crate::theme::hover());
+                    canvas.fill_shape(&shape, &paint);
+                }
                 crate::render::edge(canvas, &shape, 36);
             }
         };
@@ -517,24 +575,25 @@ impl State {
         let (year, month, day, weekday) = (today.wYear, today.wMonth, today.wDay, today.wDayOfWeek);
 
         let names = [
-            "JANUARY",
-            "FEBRUARY",
-            "MARCH",
-            "APRIL",
-            "MAY",
-            "JUNE",
-            "JULY",
-            "AUGUST",
-            "SEPTEMBER",
-            "OCTOBER",
-            "NOVEMBER",
-            "DECEMBER",
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
         ];
         let month_name = names.get(month as usize - 1).copied().unwrap_or("");
+        let month_name = format!("{month_name} {year}");
 
         let plan = self.plan();
         for &(widget, area) in &plan.widgets {
-            let [x, top, ..] = area;
+            let [x, top, wide, _] = area;
             let target = match widget {
                 Widget::System => Target::System,
                 Widget::Storage => Target::Storage,
@@ -550,23 +609,17 @@ impl State {
             card(&mut canvas, area, RADIUS * s, lit);
             self.targets.push((target, area));
             match widget {
-                Widget::System => widgets::system(&mut canvas, x, top, s, &self.stats),
-                Widget::Storage => widgets::storage(&mut canvas, x, top, s, &self.stats),
+                Widget::System => widgets::system(&mut canvas, (x, top, wide), s, &self.stats),
+                Widget::Storage => widgets::storage(&mut canvas, (x, top, wide), s, &self.stats),
                 Widget::Clock => {
-                    let time = crate::menubar::time_text(self.options.hour24);
-                    widgets::clock(&mut canvas, x, top, s, &time, today.wSecond);
+                    let (time, day) = crate::menubar::time_and_day(self.options.hour24);
+                    widgets::clock(&mut canvas, x, top, s, &time, &day);
                 }
                 Widget::Notes => widgets::notes(&mut canvas, x, top, s, &self.note),
-                Widget::Calendar => widgets::calendar(
-                    &mut canvas,
-                    x,
-                    top,
-                    s,
-                    month_name,
-                    days_in(year, month),
-                    first_weekday(day, weekday),
-                    day,
-                ),
+                Widget::Calendar => {
+                    let days = (days_in(year, month), first_weekday(day, weekday), day);
+                    widgets::calendar(&mut canvas, (x, top), s, &month_name, days);
+                }
             }
         }
         for &(target, area) in &plan.buttons {
@@ -581,18 +634,17 @@ impl State {
                 Target::Full => "Remove a widget to make room".to_owned(),
                 _ => continue,
             };
-            let size = if target == Target::Edit {
-                crate::control::EDIT_TEXT
-            } else {
-                12.0
+            let (size, bold, opacity) = match target {
+                Target::Edit => (EDIT_TEXT, false, crate::theme::faint()),
+                _ => (12.0, true, 1.0),
             };
-            if let Some((glyphs, used)) = text::render(&words, &self.style(size, true), w as u32) {
+            if let Some((glyphs, used)) = text::render(&words, &self.style(size, bold), w as u32) {
                 crate::render::blit_text(
                     &mut canvas,
                     &glyphs,
                     (x + (w - used as f32) / 2.0).round(),
-                    (top + (h - glyphs.height() as f32) / 2.0).round(),
-                    1.0,
+                    (top + (h - glyphs.height() as f32) / 2.0 - 0.7 * s).round(),
+                    opacity,
                 );
             }
         }
@@ -660,7 +712,7 @@ unsafe extern "system" fn notifications_proc(
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == CLOCK_TIMER => {
-            crate::win::start_timer(hwnd, CLOCK_TIMER, ms_to_next_second());
+            crate::win::start_timer(hwnd, CLOCK_TIMER, ms_to_next_minute());
             with(|s| {
                 if s.options.order.shown().contains(&Widget::Clock) {
                     s.draw();
@@ -887,7 +939,7 @@ mod tests {
             state.placed.iter().any(|(widget, _)| *widget == first),
             "{first:?} dropped out of view"
         );
-        assert_eq!(state.placed.last().map(|(w, _)| *w), Some(first));
+        assert_ne!(state.placed[0].0, first, "it did move");
     }
 
     #[test]
@@ -897,7 +949,7 @@ mod tests {
         state.monitor.bottom = 560;
         state.click(Target::Edit);
         painted(&mut state);
-        assert_eq!(state.placed.len(), 4);
+        assert_eq!(state.placed.len(), 3);
         middle(&state, Target::Full);
         assert!(
             !state
@@ -907,7 +959,7 @@ mod tests {
         );
         let done = middle(&state, Target::Done);
         assert!(done.1 - (MARGIN as i32) < 560 - 28);
-        state.click(Target::Remove(Widget::Clock));
+        state.click(Target::Remove(Widget::Calendar));
         painted(&mut state);
         middle(&state, Target::Add(Widget::Notes));
     }
@@ -926,35 +978,103 @@ mod tests {
         middle(&state, Target::Done);
     }
 
-    /// Draws the panel as it opens and while editing, on a plain backdrop, for a look.
     #[test]
-    #[ignore = "writes widgets.png"]
-    fn preview() {
-        let mut plain = panel();
-        plain.stats.read();
-        plain.stats.cpu = Some(0.3);
-        let mut editing = panel();
-        editing.stats = plain.stats;
-        editing.click(Target::Edit);
-        editing.click(Target::Remove(Widget::Storage));
-        editing.click(Target::Add(Widget::Notes));
-        editing.note = [
-            "Shopping",
-            "milk and eggs",
-            "",
-            "call the plumber about the sink",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        let images = [painted(&mut plain), painted(&mut editing)];
-        let w = images[0].width();
-        let h = images.iter().map(Pixmap::height).max().unwrap();
-        let mut sheet = Pixmap::new(2 * w, h).unwrap();
-        sheet.fill(Color::from_rgba8(70, 90, 120, 255));
-        for (i, image) in images.iter().enumerate() {
-            crate::render::blit(&mut sheet, image, i as f32 * w as f32, 0.0, 1.0);
+    fn small_widgets_share_a_row_and_the_others_have_one_each() {
+        let mut state = panel();
+        let rows = |state: &State| -> Vec<(Widget, i32, i32)> {
+            let placed = state.plan().widgets.into_iter();
+            let at = |v: f32| (v - MARGIN) as i32;
+            placed.map(|(w, a)| (w, at(a[0]), a[2] as i32)).collect()
+        };
+        // The order that's saved is kept.
+        assert_eq!(
+            rows(&state),
+            [
+                (Widget::System, 0, 163),
+                (Widget::Storage, 175, 163),
+                (Widget::Calendar, 0, 338),
+                (Widget::Clock, 0, 338),
+            ]
+        );
+        // Apart, each has a row to itself.
+        state.options.order = Widgets::of(&[Widget::System, Widget::Clock, Widget::Storage]);
+        assert!(
+            rows(&state)
+                .iter()
+                .all(|&(_, left, wide)| (left, wide) == (0, 338))
+        );
+        // None of them touch.
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut state = panel();
+            state.scale = scale;
+            state.options.order = Widgets::of(Widget::ALL);
+            state.monitor.bottom = 9000;
+            let placed = state.plan().widgets;
+            assert_eq!(placed.len(), 5);
+            for (i, (_, a)) in placed.iter().enumerate() {
+                for (_, b) in &placed[i + 1..] {
+                    assert!(a[1] + a[3] < b[1] || a[0] + a[2] < b[0]);
+                }
+            }
         }
-        sheet.save_png("widgets.png").unwrap();
+    }
+
+    /// Draws the panel beside the design's, and while editing.
+    #[test]
+    #[ignore = "writes target/coast/widgets-*.png"]
+    fn preview() {
+        crate::glass::set_on(true);
+        const GB: u64 = 1 << 30;
+        let stats = widgets::Stats {
+            cpu: Some(0.12),
+            memory: Some((54 * GB / 10, 10 * GB)),
+            disk: Some((208 * GB, 512 * GB)),
+        };
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            for (name, reference, edits) in
+                [("widgets", "widgets", false), ("widgets-edit", "", true)]
+            {
+                let mut state = panel();
+                state.scale = 1.25;
+                state.stats = stats;
+                state.options.hour24 = false;
+                state.monitor.bottom = 2000;
+                state.note = vec!["Try Spotlight with the Windows key.".to_owned()];
+                state.options.order = Widgets::of(&[
+                    Widget::Calendar,
+                    Widget::System,
+                    Widget::Storage,
+                    Widget::Clock,
+                    Widget::Notes,
+                ]);
+                if edits {
+                    state.note = ["Shopping", "milk and eggs", "", "call the plumber"]
+                        .map(str::to_owned)
+                        .to_vec();
+                    state.click(Target::Edit);
+                    state.click(Target::Remove(Widget::Storage));
+                }
+                let m = state.px(MARGIN);
+                let wide = state.px(WIDTH) + 2.0 * m;
+                let tall = state.height() + 2.0 * m;
+                let picture = state.paint(wide as u32, tall as u32).unwrap();
+                let sheets: Vec<_> = (state.cards.iter())
+                    .map(|&([left, top, width, height], radius)| {
+                        let bar = crate::glass::Bar {
+                            left,
+                            top,
+                            width,
+                            height,
+                            radius,
+                        };
+                        (bar, crate::glass::CARD)
+                    })
+                    .collect();
+                let at = (1165 - m as i32, 45 - m as i32);
+                crate::reference::compare(name, reference, &picture, at, &sheets);
+            }
+        }
     }
 
     #[test]

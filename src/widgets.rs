@@ -1,14 +1,11 @@
-//! Notification Center's widgets, as macOS's: the system (processor and memory), storage, the
-//! month's calendar, a big clock and a note, each a square on a card of its own. Everything is
-//! read from this PC; the note is a text file beside the settings. `s` is the screen's scale.
+//! Notification Center's widgets: the system (processor and memory), storage, the month's
+//! calendar, the time and a note, each on a card of its own. Everything is read from this PC;
+//! the note is a text file beside the settings. `s` is the screen's scale.
 
 use std::io::Read;
 use std::path::PathBuf;
 
-use tiny_skia::{
-    Color, FillRule, GradientStop, LineCap, LinearGradient, Paint, PathBuilder, Pixmap, Point,
-    SpreadMode, Stroke, Transform,
-};
+use tiny_skia::{Color, Pixmap};
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK};
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -17,15 +14,18 @@ use windows::Win32::System::Threading::GetSystemTimes;
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::arrangement::{Arrangement, Item};
-use crate::render::{blit, blit_text, blit_text_on, circle, rounded_rect, tinted};
+use crate::render::{blit_text, blit_text_on, fill_rounded};
+use crate::signs::Sign;
 use crate::text;
 
-/// A widget's side, in points: two fit across Notification Center.
-pub const SIDE: f32 = 173.0;
+/// How wide a card that has a row to itself is, in points, and one of two in a row.
+pub const WIDE: f32 = 338.0;
+pub const HALF: f32 = 163.0;
+/// From a card's edge to what's on it.
+const PAD: f32 = 16.0;
 
-const RED: (u8, u8, u8) = (255, 69, 58);
-const GREEN: (u8, u8, u8) = (48, 209, 88);
-const ORANGE: (u8, u8, u8) = (255, 159, 10);
+/// Today in the calendar, and something nearly full.
+const RED: (u8, u8, u8) = (214, 53, 51);
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// A widget Notification Center can show.
@@ -47,6 +47,22 @@ impl Widget {
             Widget::Calendar => "Calendar",
             Widget::Clock => "Clock",
             Widget::Notes => "Notes",
+        }
+    }
+
+    /// Whether two of them share a row.
+    pub fn is_small(self) -> bool {
+        matches!(self, Widget::System | Widget::Storage)
+    }
+
+    /// How tall its card is, in points, in a month whose days take `weeks` rows and with
+    /// `lines` of the note to show.
+    pub fn height(self, weeks: u16, lines: usize) -> f32 {
+        match self {
+            Widget::System | Widget::Storage => 136.0,
+            Widget::Calendar => 86.0 + 29.0 * f32::from(weeks),
+            Widget::Clock => 68.0,
+            Widget::Notes => 76.0 + LINE * lines.max(1) as f32,
         }
     }
 }
@@ -79,9 +95,11 @@ pub fn default_widgets() -> Widgets {
     Widgets::of(&Widget::ALL[..4])
 }
 
-/// How much of the note's file is read, and how many of its lines the widget has room for.
+/// How much of the note's file is read, how many of its lines the widget has room for, and how
+/// far apart they are.
 const NOTE_BYTES: u64 = 4096;
 const NOTE_LINES: usize = 6;
+const LINE: f32 = 18.0;
 
 /// The note's file, beside the settings.
 pub fn note_path() -> Option<PathBuf> {
@@ -122,77 +140,35 @@ fn note_lines(bytes: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// The note under a yellow band, as macOS's widget: its first line bold, then what follows.
+/// The note's first lines.
 pub fn notes(canvas: &mut Pixmap, x: f32, y: f32, s: f32, lines: &[String]) {
-    let side = SIDE * s;
-    let (band, r) = (38.0 * s, 18.0 * s);
-    let mut path = PathBuilder::new();
-    path.move_to(x, y + band);
-    path.line_to(x, y + r);
-    path.quad_to(x, y, x + r, y);
-    path.line_to(x + side - r, y);
-    path.quad_to(x + side, y, x + side, y + r);
-    path.line_to(x + side, y + band);
-    path.close();
-    let yellow = LinearGradient::new(
-        Point::from_xy(x, y),
-        Point::from_xy(x, y + band),
-        vec![
-            GradientStop::new(0.0, Color::from_rgba8(255, 209, 48, 255)),
-            GradientStop::new(1.0, Color::from_rgba8(250, 170, 12, 255)),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
+    write(
+        canvas,
+        s,
+        "Notes",
+        (14.0, true),
+        (x + PAD * s, y + 24.5 * s),
+        None,
+        1.0,
     );
-    if let (Some(path), Some(shader)) = (path.finish(), yellow) {
-        let paint = Paint {
-            shader,
-            anti_alias: true,
-            ..Paint::default()
-        };
-        canvas.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-    if let Some((glyphs, _)) = text::render("Notes", &style(13.0, true, s), canvas.width()) {
-        blit(
-            canvas,
-            &tinted(&glyphs, (60, 40, 0)),
-            x + 14.0 * s,
-            y + (band - glyphs.height() as f32) / 2.0,
-            1.0,
-        );
-    }
-    // The dotted line under the band.
-    let mut across = 8.0;
-    while across < SIDE - 6.0 {
-        let dot = crate::theme::ink(70);
-        circle(canvas, x + across * s, y + band + 6.0 * s, 1.0 * s, dot);
-        across += 5.0;
-    }
-    let left = x + 14.0 * s;
-    let room = (side - 28.0 * s) as u32;
-    let top = y + band + 14.0 * s;
+    let (left, room) = (x + PAD * s, (WIDE - 2.0 * PAD) * s);
+    let first = y + 55.6 * s;
     if lines.is_empty() {
-        if let Some((glyphs, _)) =
-            text::render("Click to write a note", &style(12.0, false, s), room)
-        {
-            blit_text(canvas, &glyphs, left, top, 0.5);
-        }
-        return;
+        let words = "Click to write a note";
+        let faint = crate::theme::faint();
+        write(
+            canvas,
+            s,
+            words,
+            (13.0, false),
+            (left, first),
+            Some(room),
+            faint,
+        );
     }
     for (i, line) in lines.iter().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((glyphs, _)) = text::render(line, &style(12.0, i == 0, s), room) {
-            let y = top + 18.0 * s * i as f32;
-            blit_text(canvas, &glyphs, left, y, if i == 0 { 1.0 } else { 0.8 });
-        }
+        let at = (left, first + LINE * i as f32 * s);
+        write(canvas, s, line, (13.0, false), at, Some(room), 1.0);
     }
 }
 
@@ -288,314 +264,217 @@ pub fn slot(day: u16, first: u16, start: u16) -> (u16, u16) {
     (at % 7, at / 7)
 }
 
-fn style(points: f32, bold: bool, s: f32) -> text::Style {
-    text::Style {
-        size: points * s,
-        bold,
-    }
+/// How many rows the days of a month take that's `days` long and starts on weekday `first`.
+pub fn weeks(days: u16, first: u16) -> u16 {
+    slot(days, first, week_start()).1 + 1
 }
 
-fn solid((r, g, b): (u8, u8, u8), alpha: u8) -> Paint<'static> {
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
-    paint.set_color(Color::from_rgba8(r, g, b, alpha));
-    paint
-}
-
-/// Writes `words` at `(x, y)` in the colour of text and returns how wide they came out.
+/// Writes `words` of a size, in points at the screen's scale, and boldness from `x` on, their
+/// middle at `mid`, in at most `room`. Returns where they end.
 fn write(
     canvas: &mut Pixmap,
+    s: f32,
     words: &str,
-    style: &text::Style,
-    x: f32,
-    y: f32,
+    (size, bold): (f32, bool),
+    (x, mid): (f32, f32),
+    room: Option<f32>,
     opacity: f32,
 ) -> f32 {
-    let Some((glyphs, used)) = text::render(words, style, canvas.width()) else {
-        return 0.0;
+    let style = text::Style {
+        size: size * s,
+        bold,
     };
+    let room = room.map_or(canvas.width(), |room| room.max(1.0) as u32);
+    let Some((glyphs, used)) = text::render(words, &style, room) else {
+        return x;
+    };
+    // Letters stand a little low in their picture.
+    let y = mid - glyphs.height() as f32 / 2.0 - 0.7 * s;
     blit_text(canvas, &glyphs, x, y, opacity);
-    used as f32
+    x + used as f32
 }
 
-/// A ring `share` full, clockwise from the top, around `(cx, cy)`.
-fn ring(canvas: &mut Pixmap, cx: f32, cy: f32, radius: f32, width: f32, share: f32) {
-    let line = Stroke {
-        width,
-        line_cap: LineCap::Round,
-        ..Stroke::default()
-    };
-    let mut track = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
-    track.set_color(crate::theme::ink(36));
-    if let Some(whole) = PathBuilder::from_circle(cx, cy, radius) {
-        canvas.stroke_path(&whole, &track, &line, Transform::identity(), None);
-    }
-    let share = share.clamp(0.0, 1.0);
-    if share <= 0.0 {
-        return;
-    }
-    let colour = match share {
-        s if s > 0.9 => RED,
-        s if s > 0.75 => ORANGE,
-        _ => GREEN,
-    };
-    let mut path = PathBuilder::new();
-    crate::render::arc(&mut path, cx, cy, radius, 90.0, 90.0 - 360.0 * share, 48);
-    if let Some(path) = path.finish() {
-        canvas.stroke_path(
-            &path,
-            &solid(colour, 255),
-            &line,
-            Transform::identity(),
-            None,
-        );
-    }
-}
-
-/// The processor and memory, a ring and a figure each.
-pub fn system(canvas: &mut Pixmap, x: f32, y: f32, s: f32, stats: &Stats) {
-    let memory = stats
-        .memory
-        .filter(|&(_, all)| all > 0)
-        .map(|(used, all)| (used as f32 / all as f32, used, all));
-    let rows = [
-        ("CPU", stats.cpu, None),
-        (
-            "Memory",
-            memory.map(|m| m.0),
-            memory.map(|(_, used, all)| {
-                format!("{:.1} of {:.0} GB", used as f64 / GB, all as f64 / GB)
-            }),
-        ),
-    ];
-    for (i, (name, share, detail)) in rows.into_iter().enumerate() {
-        let top = y + (14.0 + 79.0 * i as f32) * s;
-        ring(
-            canvas,
-            x + 40.0 * s,
-            top + 33.0 * s,
-            23.0 * s,
-            6.0 * s,
-            share.unwrap_or(0.0),
-        );
-        let left = x + 76.0 * s;
-        write(
-            canvas,
-            name,
-            &style(11.0, true, s),
-            left,
-            top + 8.0 * s,
-            crate::theme::faint(),
-        );
-        let figure = share.map_or("—".to_owned(), |v| format!("{:.0}%", v * 100.0));
-        write(
-            canvas,
-            &figure,
-            &style(24.0, true, s),
-            left,
-            top + 22.0 * s,
-            1.0,
-        );
-        if let Some(detail) = detail {
-            write(
-                canvas,
-                &detail,
-                &style(10.0, false, s),
-                left,
-                top + 52.0 * s,
-                crate::theme::faint(),
-            );
-        }
-    }
-}
-
-/// The system drive: a ring of how full it is, and what's free.
-pub fn storage(canvas: &mut Pixmap, x: f32, y: f32, s: f32, stats: &Stats) {
-    let disk = stats.disk.filter(|&(_, size)| size > 0);
-    let used = disk.map_or(0.0, |(free, size)| 1.0 - free as f32 / size as f32);
-    let (cx, cy) = (x + 49.0 * s, y + 50.0 * s);
-    ring(canvas, cx, cy, 31.0 * s, 7.0 * s, used);
-    // A drive: a flat box with a light on it.
-    let line = Stroke {
-        width: 2.0 * s,
-        ..Stroke::default()
-    };
-    let mut ink = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
-    ink.set_color(crate::theme::ink(230));
-    if let Some(drive) = rounded_rect(cx - 14.0 * s, cy - 8.0 * s, 28.0 * s, 16.0 * s, 4.0 * s) {
-        canvas.stroke_path(&drive, &ink, &line, Transform::identity(), None);
-    }
-    circle(
-        canvas,
-        cx + 7.0 * s,
-        cy + 2.0 * s,
-        2.0 * s,
-        crate::theme::ink(230),
-    );
-
-    let left = x + 14.0 * s;
-    let figure = disk.map_or("—".to_owned(), |(free, _)| {
-        format!("{:.0} GB", free as f64 / GB)
-    });
+/// A small card: its name, a large figure with what it's of, how full that is, and a note.
+fn figure(
+    canvas: &mut Pixmap,
+    (x, y, w): (f32, f32, f32),
+    s: f32,
+    (name, figure, unit): (&str, &str, &str),
+    share: Option<f32>,
+    note: &str,
+) {
+    let (left, room) = (x + PAD * s, w - 2.0 * PAD * s);
+    let faint = crate::theme::faint();
     write(
         canvas,
-        &figure,
-        &style(30.0, true, s),
-        left,
-        y + 98.0 * s,
+        s,
+        name,
+        (14.0, true),
+        (left, y + 24.5 * s),
+        None,
         1.0,
     );
-    let detail = disk.map_or("Reading…".to_owned(), |(_, size)| {
-        format!("free of {:.0} GB on {}", size as f64 / GB, system_drive())
-    });
+    let end = write(
+        canvas,
+        s,
+        figure,
+        (26.0, true),
+        (left, y + 64.0 * s),
+        None,
+        1.0,
+    );
     write(
         canvas,
-        &detail,
-        &style(11.0, false, s),
+        s,
+        unit,
+        (12.0, true),
+        (end + 5.0 * s, y + 69.0 * s),
+        None,
+        1.0,
+    );
+    let (top, tall) = ((y + 89.0 * s).round(), (6.0 * s).round());
+    fill_rounded(
+        canvas,
         left,
-        y + 142.0 * s,
-        crate::theme::faint(),
+        top,
+        room,
+        tall,
+        tall / 2.0,
+        crate::theme::track(),
+    );
+    if let Some(share) = share {
+        // Nearly full, it says so by its colour.
+        let colour = match share > 0.9 {
+            true => Color::from_rgba8(RED.0, RED.1, RED.2, 255),
+            false => crate::theme::focus(),
+        };
+        let full = (room * share.clamp(0.0, 1.0)).max(tall);
+        fill_rounded(canvas, left, top, full, tall, tall / 2.0, colour);
+    }
+    let at = (left, y + 111.0 * s);
+    write(canvas, s, note, (12.0, false), at, Some(room), faint);
+}
+
+/// How busy the processor is, and how much of the memory is in use.
+pub fn system(canvas: &mut Pixmap, (x, y, w): (f32, f32, f32), s: f32, stats: &Stats) {
+    let cpu = stats
+        .cpu
+        .map_or("–".to_owned(), |v| format!("{:.0}%", v * 100.0));
+    let memory = stats.memory.filter(|&(_, all)| all > 0);
+    let note = memory.map_or("– memory".to_owned(), |(used, all)| {
+        let share = used as f64 / all as f64 * 100.0;
+        format!("{share:.0}% of {:.0} GB memory", all as f64 / GB)
+    });
+    figure(
+        canvas,
+        (x, y, w),
+        s,
+        ("System", &cpu, "CPU"),
+        stats.cpu,
+        &note,
     );
 }
 
-/// Today's month: its name in the accent, the weekdays from the region's first, weekends dimmer, and
-/// today circled. `first` is the weekday of the 1st, 0 Sunday.
-#[allow(clippy::too_many_arguments)]
+/// What's free on the system's drive, and how full it is.
+pub fn storage(canvas: &mut Pixmap, (x, y, w): (f32, f32, f32), s: f32, stats: &Stats) {
+    let disk = stats.disk.filter(|&(_, size)| size > 0);
+    let used = disk.map(|(free, size)| 1.0 - free as f32 / size as f32);
+    let free = disk.map_or("–".to_owned(), |(free, _)| {
+        format!("{:.0}", free as f64 / GB)
+    });
+    let note = disk.map_or("Reading…".to_owned(), |(_, size)| {
+        format!("{:.0} GB capacity", size as f64 / GB)
+    });
+    figure(
+        canvas,
+        (x, y, w),
+        s,
+        ("Storage", &free, "GB free"),
+        used,
+        &note,
+    );
+}
+
+/// Today's month under its name `month`: the weekdays from the region's first, the days, and
+/// today marked. `first` is the weekday of the 1st, 0 Sunday.
 pub fn calendar(
     canvas: &mut Pixmap,
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     s: f32,
     month: &str,
-    days: u16,
-    first: u16,
-    today: u16,
+    (days, first, today): (u16, u16, u16),
 ) {
+    write(
+        canvas,
+        s,
+        month,
+        (14.0, true),
+        (x + PAD * s, y + 24.5 * s),
+        None,
+        1.0,
+    );
     let start = week_start();
-    let left = x + 11.0 * s;
-    let cell_w = (SIDE - 22.0) * s / 7.0;
-    let cell_h = 20.0 * s;
-    if let Some((glyphs, _)) = text::render(month, &style(11.0, true, s), canvas.width()) {
-        blit(
-            canvas,
-            &tinted(&glyphs, crate::theme::accent_text_rgb()),
-            left + 3.0 * s,
-            y + 11.0 * s,
-            1.0,
-        );
-    }
-    let letters = ["S", "M", "T", "W", "T", "F", "S"];
-    let weekend = |weekday: u16| weekday == 0 || weekday == 6;
-    for column in 0..7u16 {
-        let weekday = (start + column) % 7;
-        if let Some((glyphs, used)) =
-            text::render(letters[weekday as usize], &style(10.0, true, s), 40)
-        {
-            let cx = left + cell_w * (f32::from(column) + 0.5);
-            let opacity = if weekend(weekday) {
-                0.55
-            } else {
-                crate::theme::faint()
-            };
-            blit_text(
-                canvas,
-                &glyphs,
-                cx - used as f32 / 2.0,
-                y + 29.0 * s,
-                opacity,
-            );
+    let mut cell = |column: u16, down: f32, words: &str, size: f32, marked: bool, opacity: f32| {
+        let cx = x + (36.6 + 44.14 * f32::from(column)) * s;
+        let cy = y + down * s;
+        if marked {
+            let (w, h) = (29.0 * s, 26.0 * s);
+            let red = Color::from_rgba8(RED.0, RED.1, RED.2, 255);
+            fill_rounded(canvas, cx - w / 2.0, cy - h / 2.0, w, h, h / 2.0, red);
         }
+        let style = text::Style {
+            size: size * s,
+            bold: marked,
+        };
+        if let Some((glyphs, used)) = text::render(words, &style, 60) {
+            let (left, top) = (cx - used as f32 / 2.0, cy - glyphs.height() as f32 / 2.0);
+            let top = top - 0.5 * s;
+            blit_text_on(canvas, &glyphs, left, top, opacity, marked);
+        }
+    };
+    let letters = ["S", "M", "T", "W", "T", "F", "S"];
+    for column in 0..7u16 {
+        let letter = letters[((start + column) % 7) as usize];
+        cell(column, 57.2, letter, 12.0, false, crate::theme::faint());
     }
-    let top = y + 45.0 * s;
     for day in 1..=days {
         let (column, row) = slot(day, first, start);
-        let cx = left + cell_w * (f32::from(column) + 0.5);
-        let cy = top + cell_h * (f32::from(row) + 0.5);
-        if day == today {
-            circle(canvas, cx, cy, 10.0 * s, crate::theme::accent(255));
-        }
-        if let Some((glyphs, used)) = text::render(&day.to_string(), &style(11.0, true, s), 40) {
-            let dim = weekend((start + column) % 7) && day != today;
-            blit_text_on(
-                canvas,
-                &glyphs,
-                cx - used as f32 / 2.0,
-                cy - glyphs.height() as f32 / 2.0,
-                if dim { 0.62 } else { 1.0 },
-                day == today,
-            );
-        }
+        let down = 86.2 + 29.0 * f32::from(row);
+        cell(column, down, &day.to_string(), 13.0, day == today, 1.0);
     }
 }
 
-/// The time in tall black figures on a white face ringed with ticks that count the seconds, as
-/// macOS's clock widget. `time` is the figures alone: AM or PM would crowd the face.
-pub fn clock(canvas: &mut Pixmap, x: f32, y: f32, s: f32, time: &str, second: u16) {
-    let side = SIDE * s;
-    if let Some(face) = rounded_rect(x, y, side, side, 18.0 * s) {
-        canvas.fill_path(
-            &face,
-            &solid((244, 244, 246), 245),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-    let (cx, cy) = (x + side / 2.0, y + side / 2.0);
-    let line = Stroke {
-        width: 1.8 * s,
-        line_cap: LineCap::Round,
-        ..Stroke::default()
-    };
-    for tick in 0..60 {
-        let angle = (f32::from(tick) * 6.0).to_radians();
-        let (dx, dy) = (angle.sin(), -angle.cos());
-        let outer = rim(dx, dy, side / 2.0 - 8.0 * s, 17.0 * s);
-        let inner = outer - 5.0 * s;
-        let mut path = PathBuilder::new();
-        path.move_to(cx + dx * inner, cy + dy * inner);
-        path.line_to(cx + dx * outer, cy + dy * outer);
-        if let Some(path) = path.finish() {
-            canvas.stroke_path(
-                &path,
-                &solid((28, 28, 30), tick_alpha(tick, second)),
-                &line,
-                Transform::identity(),
-                None,
-            );
-        }
-    }
-    let ink = solid((28, 28, 30), 255);
-    crate::figures::draw(canvas, time, (cx, cy), 138.0 * s, s, &ink);
-}
-
-/// How dark `tick` is at `second`: the second's own is black and those counted before it fade,
-/// so the next to be counted is the faintest.
-fn tick_alpha(tick: u16, second: u16) -> u8 {
-    let age = (second + 60 - tick) % 60;
-    255 - (u32::from(age) * 217 / 59) as u8
-}
-
-/// How far from the centre the way `(dx, dy)`, of length 1, meets a square of half side `half`
-/// whose corners are rounded by `radius`.
-fn rim(dx: f32, dy: f32, half: f32, radius: f32) -> f32 {
-    let (ax, ay) = (dx.abs(), dy.abs());
-    let straight = half / ax.max(ay);
-    // Where the corner's circle has its centre, both ways from the square's.
-    let centre = half - radius;
-    if straight * ax.min(ay) <= centre {
-        return straight;
-    }
-    let along = centre * (ax + ay);
-    along + (along * along - 2.0 * centre * centre + radius * radius).sqrt()
+/// The time over the day, beside a clock.
+pub fn clock(canvas: &mut Pixmap, x: f32, y: f32, s: f32, time: &str, day: &str) {
+    let ink = crate::theme::ink(255);
+    crate::signs::draw(
+        canvas,
+        Sign::Clock,
+        x + 31.0 * s,
+        y + 34.0 * s,
+        30.0 * s,
+        ink,
+    );
+    let left = x + 56.0 * s;
+    write(
+        canvas,
+        s,
+        time,
+        (14.0, true),
+        (left, y + 25.1 * s),
+        None,
+        1.0,
+    );
+    let faint = crate::theme::faint();
+    write(
+        canvas,
+        s,
+        day,
+        (12.0, false),
+        (left, y + 44.0 * s),
+        None,
+        faint,
+    );
 }
 
 #[cfg(test)]
@@ -623,20 +502,14 @@ mod tests {
     }
 
     #[test]
-    fn the_clocks_ticks_darken_up_to_the_second_and_fade_behind_it() {
-        assert_eq!(tick_alpha(20, 20), 255);
-        assert_eq!(tick_alpha(21, 20), 38);
-        assert!(tick_alpha(19, 20) > tick_alpha(18, 20));
-        // Across the minute's turn.
-        assert_eq!(tick_alpha(59, 0), tick_alpha(19, 20));
-    }
-
-    #[test]
-    fn the_clocks_ticks_follow_the_rounded_face() {
-        assert_eq!(rim(1.0, 0.0, 80.0, 16.0), 80.0);
-        let d = std::f32::consts::FRAC_1_SQRT_2;
-        // The corner's circle, centred 64 both ways.
-        assert!((rim(d, d, 80.0, 16.0) - (64.0 / d + 16.0)).abs() < 0.001);
+    fn a_calendar_is_as_tall_as_its_month() {
+        for (weeks, tall) in [(5, 231.0), (6, 260.0)] {
+            assert_eq!(Widget::Calendar.height(weeks, 0), tall);
+        }
+        assert!((4..=6).contains(&weeks(31, 5)));
+        // A note grows with its lines, and has room for the hint while it's empty.
+        assert_eq!(Widget::Notes.height(5, 0), Widget::Notes.height(5, 1));
+        assert!(Widget::Notes.height(5, 6) > Widget::Notes.height(5, 1));
     }
 
     #[test]

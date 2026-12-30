@@ -389,21 +389,6 @@ pub enum Left {
 
 /// The height of the buttons of editing.
 const CHIP_H: f32 = 30.0;
-/// Notification Center's button that starts editing: small, and only as wide as its words and
-/// the room at their ends.
-pub const EDIT_H: f32 = 23.0;
-pub const EDIT_TEXT: f32 = 11.0;
-const EDIT_END: f32 = 11.0;
-
-/// How wide the button that starts editing is with `words` on it, at screen scale `s`.
-pub fn edit_width(words: &str, s: f32) -> f32 {
-    let style = text::Style {
-        size: EDIT_TEXT * s,
-        bold: true,
-    };
-    let used = text::render(words, &style, 1024).map_or(0, |(_, used)| used);
-    used as f32 + 2.0 * EDIT_END * s
-}
 /// A remove badge's radius.
 const BADGE: f32 = 10.0;
 /// A row of a list in the controls' place, as Nearby Sharing's choices, the row over it that
