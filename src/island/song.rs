@@ -35,11 +35,11 @@ use crate::media::{self, Command, NowPlaying, Offers, Timeline};
 use crate::render::{Canvas, blit, circle, fill_rounded, paint, tinted};
 use crate::text;
 
-/// The island's timer, and how often it moves the bars: eleven times a second, which is six
-/// ticks of Windows' clock apart.
-pub const BEAT_TIMER: usize = 7;
 /// Looks for a click elsewhere while a click keeps the song open.
 pub const KEPT_TIMER: usize = 8;
+/// The island's timer, and how often it moves the bars: eight times a second, which is eight
+/// ticks of Windows' clock apart.
+pub const BEAT_TIMER: usize = 7;
 const BEAT_MS: u32 = 125;
 /// How often the time gone moves on while the bars stand still.
 const SECOND_MS: u32 = 1000;

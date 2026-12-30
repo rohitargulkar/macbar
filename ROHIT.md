@@ -30,6 +30,14 @@ Dock, glass, menu bar and Spotlight for this PC. Rohit's own version of [Limani]
 - Windows' own speaker, Bluetooth, network, battery and microphone icons are left out while Macbar shows the same (`doubles` in `tray.rs`).
 - The orange microphone dot goes by Windows' own microphone icon: this Windows no longer writes down who uses the microphone. The green camera dot doesn't work for the same reason.
 - Lighter at rest: the bar keeps its texts between drawings (`words` in `menubar.rs`), windows get only the part that changed (`surface.rs`), the glass is looked at when a window moves and otherwise every 2 seconds instead of 4 times a second (`stir` in `running.rs`, `lens_wait` in `main.rs`), and the network speed asks only the real adapters (`stats.rs`).
+- Much lighter in memory (about 14 MB, not 26): app icons are made by a short-lived helper and kept in small files next to the settings (`icon_helper.rs`, `icon_store.rs`, `dock_icons.rs`: `icons-dock.bin`, `icons-apps.bin`, made anew every week), so Windows' own large icon pictures never stay in Macbar. Apps keeps nothing while it's closed.
+- The apps are looked through only when one may have come or gone, and what's known of a window or an app is remembered for five minutes (`may_change_apps`, `KNOWN` in `running.rs`, `unpinned` in `apps.rs`).
+- Processor, memory and network are in Control Center ("System"), read only while it's open; the timer is there too (`control.rs`, `move_system` in `settings.rs`). Over an app, one sheet of glass lies under all its buttons.
+- Panels fade in and out (`fade.rs`), with the normal arrow pointer and pressed looks; sizes they share are in `design.rs`. Digits that change are all equally wide (`text.rs`). An open menu follows the pointer along the top bar (`opens_by_going_there` in `main.rs`).
+- A click on the island keeps the same player open until a click elsewhere (`keep_open`); a download or copy shows as a ring (`Task` in `island.rs`).
+- A window can't stay with its title under the top bar (`uncover` in `shell.rs`).
+- The calculator reads 1,250 as a thousand and some, 100+10% as 110, and "15% of 80" (`calc.rs`). The date goes by the region.
+- Rohit chose to keep Windows' font, Segoe, on 29 December 2026: the lightest choice.
 - `whole_bar.rs` is only tests: it paints the whole bar in thousands of states and looks for doubles, overlaps and icons out of reach.
 - "Check for Updates" goes nowhere, as an update would replace this build with the original (`OWN_BUILD` in `update.rs`).
 
@@ -41,7 +49,7 @@ target\release\macbar.exe --install --quiet
 ```
 Run the install from a normal terminal. Started from inside the Claude app, it gets a private copy of AppData and the registry.
 
-To find what blocks the Dock, or what it spends its time on: `cargo build --release --features trace` writes everything over 5 ms to `target/trace.log`, and every half minute what each kind of work took.
+To find what blocks the Dock, or what it spends its time on: `cargo build --release --features trace` writes everything over 5 ms to `target/trace.log`, every half minute what each kind of work took, and every minute what the memory is made of.
 
 Settings: `%APPDATA%\Macbar\settings.ini`, or Macbar Settings in the menu at the top left.
 Quit: right-click an empty part of the Dock. Uninstall: Windows Settings, Apps.
