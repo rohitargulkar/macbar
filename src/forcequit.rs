@@ -16,7 +16,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::w;
 
 use crate::dialog::{Buttons, Dialog, Look, MARGIN, Shown, line_height};
-use crate::render::rounded_rect;
 use crate::switcher::Entry;
 use crate::text;
 
@@ -324,33 +323,24 @@ impl State {
         // The list: a darker box, one row per app, the chosen one in the accent.
         let (left, top, list_width, list_height) = self.list_box();
         let (lx, ly) = (m + left as f32, m + top as f32);
-        if let Some(shape) = rounded_rect(
-            lx,
-            ly,
-            list_width as f32,
-            list_height as f32,
+        crate::design::piece(
+            &mut canvas,
+            (lx, ly, list_width as f32, list_height as f32),
             crate::design::BUTTON_RADIUS * s,
-        ) {
-            crate::render::Canvas::fill_shape(
-                &mut canvas,
-                &shape,
-                &crate::render::paint(crate::theme::group()),
-            );
-            crate::render::edge(&mut canvas, &shape, 24);
-        }
+            s,
+            crate::theme::group(),
+        );
         let row_h = self.px(ROW) as f32;
         let icon = self.px(24.0) as f32;
         for (shown, i) in (self.top..self.apps.len()).take(self.rows).enumerate() {
             let app = &self.apps[i];
             let ry = ly + self.px(4.0) as f32 + shown as f32 * row_h;
             if i == self.selected {
-                crate::render::fill_rounded(
+                crate::design::piece(
                     &mut canvas,
-                    lx + 4.0 * s,
-                    ry,
-                    list_width as f32 - 8.0 * s,
-                    row_h,
+                    (lx + 4.0 * s, ry, list_width as f32 - 8.0 * s, row_h),
                     crate::design::ROW_RADIUS * s,
+                    s,
                     crate::theme::accent_row(255),
                 );
             }

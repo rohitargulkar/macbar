@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 
 use crate::media::{self, Command, NowPlaying, Timeline};
-use crate::render::{circle, fill_rounded, rounded_picture, rounded_rect};
+use crate::render::{fill_rounded, rounded_picture, rounded_rect};
 use crate::surface::Surface;
 use crate::text;
 
@@ -33,6 +33,9 @@ const SHORT: f32 = 132.0;
 /// The room around the panel for its shadow.
 const MARGIN: f32 = 20.0;
 const RADIUS: f32 = crate::design::CARD_RADIUS;
+/// How much of the glass's light the edge has when the panel draws its own background: less, so
+/// that the fine dark line round it in light mode still shows.
+pub const OWN_EDGE: f32 = 0.6;
 /// The room between the menu bar and the panel, and at the screen's sides.
 const GAP: f32 = 6.0;
 /// The progress bar: its left edge, top and width.
@@ -367,6 +370,7 @@ impl State {
             fill_rounded(&mut canvas, m, m, w, h, radius, fill);
             if let Some(edge) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, radius) {
                 crate::render::edge(&mut canvas, &edge, 40);
+                crate::design::lit_edge(&mut canvas, &edge, (m, m, w, h), self.scale, OWN_EDGE);
             }
         }
 
@@ -429,6 +433,8 @@ impl State {
 
         for (command, cx, cy) in self.buttons() {
             let (cx, cy) = (m + self.px(cx), m + self.px(cy));
+            let round = self.px(19.0);
+            let disc = (cx - round, cy - round, 2.0 * round, 2.0 * round);
             if self.hovered == Some(Target::Button(command)) {
                 let pressed = self.pressed == self.hovered;
                 let ink = if pressed {
@@ -436,9 +442,10 @@ impl State {
                 } else {
                     crate::theme::hover()
                 };
-                circle(&mut canvas, cx, cy, self.px(19.0), ink);
+                crate::design::piece(&mut canvas, disc, round, self.scale, ink);
             } else if command == Command::PlayPause {
-                circle(&mut canvas, cx, cy, self.px(19.0), crate::theme::group());
+                let ink = crate::theme::group();
+                crate::design::piece(&mut canvas, disc, round, self.scale, ink);
             }
             crate::control::draw_media_button(
                 &mut canvas,
@@ -469,14 +476,16 @@ impl State {
         let inks = (crate::theme::track(), crate::theme::ink(210));
         draw_bar(canvas, (x, top, w, thick), share, inks);
         if timeline.can_seek {
-            let r = self.px(if held { 6.0 } else { 4.0 });
-            circle(
-                canvas,
-                x + w * share,
-                top + thick / 2.0,
-                r,
-                crate::theme::ink(255),
-            );
+            // A pill, as the island's has; bigger, with a ring round it, while it's held.
+            let mut knob = |more: f32, ink| {
+                let (wide, tall) = (self.px(14.0 + 2.0 * more), self.px(9.0 + 2.0 * more));
+                let (left, up) = (x + w * share - wide / 2.0, top + (thick - tall) / 2.0);
+                fill_rounded(canvas, left, up, wide, tall, tall / 2.0, ink);
+            };
+            if held {
+                knob(2.5, crate::theme::ink(48));
+            }
+            knob(if held { 1.0 } else { 0.0 }, crate::theme::ink(255));
         }
         let style = text::Style {
             size: self.px(crate::design::NOTE_TEXT),

@@ -8977,6 +8977,9 @@ fn run_action(action: actions::Action) {
             shell::empty_recycle_bin(bar);
             with_dock(|d| status::ask(true, d.menubar.main().hwnd, WM_STATUS));
         }
+        Action::PlayPause => media::send(media::Command::PlayPause),
+        Action::NextSong => media::send(media::Command::Next),
+        Action::PreviousSong => media::send(media::Command::Previous),
         Action::Mute => status::change_volume(|now| status::Volume {
             muted: !now.muted,
             ..now

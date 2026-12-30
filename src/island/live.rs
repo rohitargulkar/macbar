@@ -2,6 +2,8 @@
 //! ticks for what runs down or up, and a way with a mark that travels along it. Still pictures,
 //! drawn with the rest of the pill as its figures change, so they cost nothing in between.
 
+use std::time::Instant;
+
 use tiny_skia::{
     BlendMode, Color, GradientStop, LinearGradient, Paint, Pixmap, Point, RadialGradient, Rect,
     SpreadMode, Transform,
@@ -20,6 +22,29 @@ const APART: f32 = 3.6;
 pub(super) fn seconds(left: &str) -> Option<u32> {
     left.split(':')
         .try_fold(0, |sum, part| Some(sum * 60 + part.parse::<u32>().ok()?))
+}
+
+/// How long the timer is, as far as can be told from the times it had left.
+#[derive(Clone, Copy)]
+pub(super) struct Timed {
+    pub(super) longest: u32,
+    left: u32,
+    at: Instant,
+}
+
+impl Timed {
+    /// `known`, now that the timer has `left` seconds to go. One that has more than before, or
+    /// has lost more than the time that went by, is another timer, as long as it has left.
+    pub(super) fn seen(known: Option<Self>, left: u32, at: Instant) -> Self {
+        let longest = known
+            .filter(|known| {
+                let went_by = at.saturating_duration_since(known.at).as_secs() as u32;
+                // Started seconds count whole, on both sides.
+                left <= known.left && known.left - left <= went_by.saturating_add(2)
+            })
+            .map_or(left, |known| known.longest);
+        Self { longest, left, at }
+    }
 }
 
 /// Ticks from `from` to `to`, `tall` high round `cy`, lit in `ink` as far as `share`: dimmer at
@@ -154,6 +179,20 @@ mod tests {
         assert_eq!(seconds("12:08"), Some(728));
         assert_eq!(seconds("1:02:03"), Some(3723));
         assert_eq!(seconds("Done"), None);
+    }
+
+    #[test]
+    fn a_timer_started_in_place_of_another_has_a_length_of_its_own() {
+        let start = Instant::now();
+        let at = |seconds| start + std::time::Duration::from_secs(seconds);
+        let timer = Timed::seen(None, 600, start);
+        // It runs, is paused for long, and runs on while nobody looks, as over a film.
+        let timer = Timed::seen(Some(timer), 599, at(1));
+        let timer = Timed::seen(Some(timer), 599, at(500));
+        let timer = Timed::seen(Some(timer), 300, at(799));
+        assert_eq!(timer.longest, 600);
+        assert_eq!(Timed::seen(Some(timer), 60, at(800)).longest, 60);
+        assert_eq!(Timed::seen(Some(timer), 480, at(800)).longest, 480);
     }
 
     #[test]

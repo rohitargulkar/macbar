@@ -734,6 +734,8 @@ impl Overlay {
             paint.set_color(crate::theme::sheet());
             canvas.fill_shape(&shape, &paint);
             crate::render::edge(&mut canvas, &shape, 40);
+            let share = crate::player::OWN_EDGE;
+            crate::design::lit_edge(&mut canvas, &shape, (0.0, 0.0, w, h), s, share);
         }
         let white = |alpha: u8| {
             let mut p = Paint::default();
@@ -763,15 +765,7 @@ impl Overlay {
                 } else {
                     crate::theme::accent_row(255)
                 };
-                crate::render::fill_rounded(
-                    &mut canvas,
-                    x,
-                    y,
-                    bw,
-                    bh,
-                    crate::design::ACTION_RADIUS * s,
-                    color,
-                );
+                crate::design::piece(&mut canvas, (x, y, bw, bh), bh / 2.0, s, color);
                 let style = text::Style {
                     size: crate::design::BODY_TEXT * s,
                     bold: true,
@@ -788,18 +782,13 @@ impl Overlay {
                 }
                 continue;
             }
-            if (chosen || lit)
-                && let Some(shape) = rounded_rect(x, y, bw, bh, crate::design::ROW_RADIUS * s)
-            {
-                paint.set_color(if chosen {
+            if chosen || lit {
+                let color = if chosen {
                     crate::theme::accent_row(255)
                 } else {
                     crate::theme::hover()
-                });
-                canvas.fill_shape(&shape, &paint);
-                if chosen {
-                    crate::render::edge(&mut canvas, &shape, 32);
-                }
+                };
+                crate::design::piece(&mut canvas, (x, y, bw, bh), bh / 2.0, s, color);
             }
             let (mut cx, cy) = (x + bw / 2.0, y + bh / 2.0);
             if let Button::Mode(mode) = button

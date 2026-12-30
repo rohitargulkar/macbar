@@ -1562,6 +1562,41 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_glow_never_reaches_the_bars() {
+        for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+            for wide in [super::super::GROWN_LEAST, 315.0, super::super::GROWN.0] {
+                let mut island = playing(scale, song(true), film_time(true), ALL);
+                // A screen that leaves the pill just this much, and a song of the brightest colour.
+                let whole = ((wide + 2.0 * super::super::CLEAR) * scale).round() as i32;
+                let mut place = open();
+                place.monitor.right = place.monitor.left + whole;
+                island.song.as_mut().unwrap().tint = (255, 255, 255);
+                tell(&mut island, None, None, place);
+                settle(&mut island);
+                point(&mut island, 0.0, 12.0);
+                assert!((island.grown - wide).abs() < 1.0, "{} {wide}", island.grown);
+                // Without the bars there's nothing but the black they stand on.
+                let mut drawn = island.render().unwrap().0;
+                let across = drawn.width();
+                let pill = Pill {
+                    left: 0.0,
+                    width: across as f32,
+                    height: 0.0,
+                    growth: 1.0,
+                };
+                let area = island.sound(&pill).area();
+                let black = super::super::black().premultiply().to_color_u8();
+                // The columns just left of the bars take on more of the glow than those do.
+                let left = area.left as u32 - 1;
+                for y in area.top as u32..area.bottom as u32 {
+                    let pixel = drawn.pixels_mut()[(y * across + left) as usize];
+                    assert_eq!(pixel, black, "{left}, {y} at {scale}, {wide} wide");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_bars_look_alive() {
         let levels: Vec<[f32; BARS]> = (0..600)
             .map(|i| std::array::from_fn(|bar| level(bar, i as f32 / 12.0)))
@@ -1852,7 +1887,10 @@ pub(super) mod tests {
             let mut timer = island(s);
             let first = if paused { "1:30:00" } else { "12:00" };
             tell(&mut timer, None, Some((first.to_owned(), false)), open());
+            let whole = timer.timed;
             tell(&mut timer, None, Some((time.to_owned(), paused)), open());
+            // As if the time between had gone by.
+            timer.timed = whole;
             put(timer);
         }
         let mut copy = island(s);

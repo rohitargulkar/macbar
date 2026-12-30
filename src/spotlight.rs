@@ -750,6 +750,8 @@ impl Spot {
             crate::render::fill_rounded(&mut canvas, m, m, width, height, radius, sheet);
             let edge = rounded_rect(m + 0.5, m + 0.5, width - 1.0, height - 1.0, radius)?;
             crate::render::edge(&mut canvas, &edge, 46);
+            let place = (m, m, width, height);
+            crate::design::lit_edge(&mut canvas, &edge, place, s, crate::player::OWN_EDGE);
         }
 
         let ink = crate::theme::ink(255);
@@ -835,7 +837,7 @@ impl Spot {
                 (false, true) => crate::theme::pressed(),
                 (false, false) => crate::theme::hover(),
             };
-            crate::render::fill_rounded(canvas, x, y, w, h, h / 2.0, fill);
+            crate::design::piece(canvas, (x, y, w, h), h / 2.0, s, fill);
             let (cx, cy) = (x + w / 2.0, y + h / 2.0);
             let faint = crate::theme::faint();
             if knob == Knob::Clear {
@@ -890,7 +892,7 @@ impl Spot {
                         let (x, w) = (m + inset, width - 2.0 * inset);
                         let r = crate::design::ROW_RADIUS * s;
                         let accent = crate::theme::accent_row(255);
-                        crate::render::fill_rounded(canvas, x, top, w, h, r, accent);
+                        crate::design::piece(canvas, (x, top, w, h), r, s, accent);
                     }
                     self.paint_hit(canvas, hit, (top, h), (lit, leads[i]));
                 }
@@ -930,7 +932,7 @@ impl Spot {
         } else if let Some(sign) = sign_of(hit) {
             let size = match hit {
                 Hit::Entry(_) | Hit::Clip(_) => 23.0,
-                Hit::Web(_) => 20.0,
+                Hit::Web(_) | Hit::Spotify(_) => 20.0,
                 _ => 22.0,
             };
             if lit {
@@ -1108,6 +1110,7 @@ fn sign_of(hit: &Hit) -> Option<Sign> {
         Hit::Sum(_, how) if crate::calc::calculate(how).is_some() => Sign::Calculator,
         Hit::Sum(..) => Sign::Convert,
         Hit::Web(_) => Sign::Search,
+        Hit::Spotify(_) => Sign::Note,
         Hit::Clip(Clip::Text(_)) => Sign::Lines,
         Hit::Clip(Clip::Files(paths)) => {
             let first = paths.first().map_or("", String::as_str);
@@ -1115,6 +1118,9 @@ fn sign_of(hit: &Hit) -> Option<Sign> {
         }
         Hit::Clip(Clip::Picture(_)) => Sign::Picture,
         Hit::Action(action) => match action {
+            Action::PlayPause => Sign::Play,
+            Action::NextSong => Sign::Next,
+            Action::PreviousSong => Sign::Previous,
             Action::Sleep | Action::DoNotDisturb => Sign::Moon,
             Action::Lock => Sign::Lock,
             Action::Restart => Sign::Restart,
@@ -1157,7 +1163,7 @@ fn verb_of(hit: &Hit) -> &'static str {
         Hit::Entry(e) if e.kind == Kind::Window => "Show",
         Hit::Entry(_) => "Open",
         Hit::Sum(..) => "Copy",
-        Hit::Web(_) => "Search",
+        Hit::Web(_) | Hit::Spotify(_) => "Search",
         Hit::Clip(_) => "Paste",
         Hit::Action(action) => action.verb(),
     }
@@ -1215,6 +1221,10 @@ fn describe(hit: &Hit) -> (String, String) {
         }
         Hit::Sum(answer, how) => (answer.clone(), how.clone()),
         Hit::Web(query) => (format!("Search the web for “{query}”"), String::new()),
+        Hit::Spotify(query) => (
+            format!("Search Spotify for “{query}”"),
+            "Opens the Spotify app".to_owned(),
+        ),
         Hit::Clip(clip) => (clip.title(), clip.detail()),
         Hit::Action(action) => {
             let name = match action {
@@ -1502,6 +1512,11 @@ fn open_selected(how: How) {
             crate::clipboard::set_text(hwnd, &answer);
         }
         Hit::Web(query) => shell_open(&web_address(ENGINE.get(), browser().as_deref(), &query)),
+        // Spaces aren't pluses there.
+        Hit::Spotify(query) => {
+            let words = url_encode(&query).replace('+', "%20");
+            shell_open(&format!("spotify:search:{words}"));
+        }
         Hit::Clip(_) | Hit::Action(_) => {}
     }
 }

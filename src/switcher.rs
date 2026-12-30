@@ -455,32 +455,19 @@ impl State {
             fill_rounded(&mut canvas, m, m, w, h, radius, crate::theme::sheet());
             if let Some(edge) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, radius) {
                 crate::render::edge(&mut canvas, &edge, 40);
+                let share = crate::player::OWN_EDGE;
+                crate::design::lit_edge(&mut canvas, &edge, (m, m, w, h), s, share);
             }
         }
         for (i, entry) in self.entries.iter().enumerate() {
             let r = self.icon_rect(i);
             if i == self.selected {
                 let grow = 5.0 * s;
-                fill_rounded(
-                    &mut canvas,
-                    r.left as f32 - grow,
-                    r.top as f32 - grow,
-                    self.icon + 2.0 * grow,
-                    self.icon + 2.0 * grow,
-                    (self.icon * 0.25 + grow).min(crate::design::CARD_RADIUS * s),
-                    crate::theme::group(),
-                );
-                crate::design::focus_ring(
-                    &mut canvas,
-                    (
-                        r.left as f32 - grow,
-                        r.top as f32 - grow,
-                        self.icon + 2.0 * grow,
-                        self.icon + 2.0 * grow,
-                    ),
-                    (self.icon * 0.25 + grow).min(crate::design::CARD_RADIUS * s),
-                    s,
-                );
+                let side = self.icon + 2.0 * grow;
+                let mark = (r.left as f32 - grow, r.top as f32 - grow, side, side);
+                let corner = (self.icon * 0.25 + grow).min(crate::design::CARD_RADIUS * s);
+                crate::design::piece(&mut canvas, mark, corner, s, crate::theme::group());
+                crate::design::focus_ring(&mut canvas, mark, corner, s);
             }
             if let Some(icon) = &entry.icon {
                 let (x, y) = (r.left as f32, r.top as f32);
@@ -512,13 +499,11 @@ impl State {
                 let (x, y) = (r.left as f32, r.top as f32);
                 let (rw, rh) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
                 if i == list.chosen {
-                    fill_rounded(
+                    crate::design::piece(
                         &mut canvas,
-                        x,
-                        y + 1.0 * s,
-                        rw,
-                        rh - 2.0 * s,
+                        (x, y + 1.0 * s, rw, rh - 2.0 * s),
                         crate::design::ROW_RADIUS * s,
+                        s,
                         crate::theme::accent_row(255),
                     );
                 }

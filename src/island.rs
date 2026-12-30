@@ -63,9 +63,10 @@ const TITLE_TEXT: f32 = 15.0;
 const FIGURE: f32 = 106.0;
 /// How high a grown timer is, and where its buttons and its time stand.
 const TIMER_HIGH: f32 = 112.0;
-/// How far a colour reaches in the grown pill's glass. A song's stays clear of its bars, which
-/// are drawn on black by themselves.
+/// How far a colour reaches in the grown pill's glass, and how far from the pill's right end a
+/// song's stops at the latest: its bars are drawn on black by themselves.
 const GLOW: f32 = 215.0;
+const GLOW_CLEAR: f32 = 48.0;
 const TIMER_ROW: f32 = 76.0;
 /// How faint the second line is.
 const SECOND: f32 = 0.73;
@@ -425,8 +426,8 @@ pub struct Island {
     notices: notice::Notices,
     /// What there is to tell, most important first.
     news: Vec<Content>,
-    /// The most seconds the timer had left since it was first seen: how long it is.
-    timed: u32,
+    /// How long the timer is, while there's one.
+    timed: Option<live::Timed>,
     place: Place,
     /// What the pill shows, what's in the bubble beside it, and what the pill showed before,
     /// while that fades away.
@@ -486,7 +487,7 @@ impl Island {
             paused_at: None,
             notices: notice::Notices::new(),
             news: Vec::new(),
-            timed: 0,
+            timed: None,
             place: Place::default(),
             main: None,
             beside: None,
@@ -605,6 +606,10 @@ impl Island {
         song: bool,
         place: Place,
     ) {
+        // Over a film the timer runs on though it isn't among the news.
+        self.timed = (timer.as_ref())
+            .and_then(|(left, _)| live::seconds(left))
+            .map(|left| live::Timed::seen(self.timed, left, Instant::now()));
         let song = self.song.clone().filter(|_| song);
         let notice = self.notices.showing().filter(|_| self.on).cloned();
         let news = call
@@ -622,18 +627,18 @@ impl Island {
         if news == self.news && place == self.place && !self.song_reshapes() {
             return;
         }
-        // A timer has at least as long as it was first seen with; more is another one.
-        let left = news.iter().find_map(|content| match content {
-            Content::Timer { left, .. } => live::seconds(left),
-            _ => None,
-        });
-        self.timed = left.map_or(0, |left| left.max(self.timed));
         let elsewhere = place.monitor != self.place.monitor;
         self.news = news;
         self.place = place;
         let changed = self.arrange();
-        if !self.moving && self.visible && (changed || elsewhere) {
-            self.draw();
+        if !self.moving {
+            if self.visible && (changed || elsewhere) {
+                self.draw();
+            } else {
+                // Measuring keeps what it drew, which only drawing lets go of: without room for
+                // the island, every song's title would stay.
+                self.words.borrow_mut().clear();
+            }
         }
     }
 
@@ -1146,7 +1151,11 @@ impl Island {
             } else {
                 pill.left + x * s
             };
-            live::glow(&mut canvas, (x, y * s), GLOW * s, ink, 0.32 * growth);
+            let reach = match main {
+                Content::Song(_) => GLOW.min(self.grown - GLOW_CLEAR - COVER_INSET - COVER / 2.0),
+                _ => GLOW,
+            };
+            live::glow(&mut canvas, (x, y * s), reach * s, ink, 0.32 * growth);
         }
         // From one song to the next only the picture fades, over the last one's.
         let next_song = self.changes_song();
@@ -1509,8 +1518,9 @@ impl Island {
             }
             Content::Timer { left, paused } => {
                 let opacity = if *paused { 0.72 } else { 1.0 };
-                let gone =
-                    live::seconds(left).map_or(1.0, |left| left as f32 / self.timed.max(1) as f32);
+                let gone = (live::seconds(left).zip(self.timed)).map_or(1.0, |(left, timed)| {
+                    left as f32 / timed.longest.max(1) as f32
+                });
                 let across = (pill.left + 24.0 * s, right - 24.0 * s);
                 let ink = if *paused { (150, 118, 80) } else { DEEP };
                 live::gauge(canvas, across, (31.0 * s, 22.0), s, gone, ink);
@@ -1885,6 +1895,19 @@ mod tests {
         assert!(!island.visible && island.picture.is_none());
         assert!(island.main.is_none() && island.words.borrow().is_empty());
         assert!(island.told().is_none(), "nothing to keep clear of the bar");
+    }
+
+    #[test]
+    fn songs_that_come_without_room_for_the_island_leave_no_words() {
+        let mut island = island(1.0);
+        for title in ["One", "Two", "Three"] {
+            let mut now = song(true);
+            now.title = title.to_owned();
+            island.set_song(Some(now));
+            tell(&mut island, None, None, free(0.0, 0.0));
+            assert!(!island.visible);
+            assert!(island.words.borrow().is_empty());
+        }
     }
 
     #[test]

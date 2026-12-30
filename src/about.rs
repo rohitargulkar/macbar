@@ -423,13 +423,11 @@ impl State {
         let left = m + 32.0 * s;
         let group_y = self.rows_top() as f32 - self.px(10.0) as f32;
         let group_h = self.button().1 as f32 - group_y - self.px(12.0) as f32;
-        crate::render::fill_rounded(
+        crate::design::piece(
             &mut canvas,
-            m + 16.0 * s,
-            m + group_y,
-            size.0 as f32 - 32.0 * s,
-            group_h,
+            (m + 16.0 * s, m + group_y, size.0 as f32 - 32.0 * s, group_h),
             crate::design::GROUP_RADIUS * s,
+            s,
             crate::theme::group(),
         );
         let value_x = left + (label_w + self.px(10.0)) as f32;

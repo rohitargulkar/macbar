@@ -20,11 +20,15 @@ pub enum Action {
     /// A timer of so many seconds.
     Timer(u32),
     CancelTimer,
+    /// What plays, in Spotify or any other app.
+    PlayPause,
+    NextSong,
+    PreviousSong,
 }
 
 /// Those that need nothing more said, with the words each is found by; the first of them is
 /// what it's called.
-const PLAIN: [(Action, &[&str]); 12] = [
+const PLAIN: [(Action, &[&str]); 15] = [
     (Action::Sleep, &["Sleep"]),
     (Action::Lock, &["Lock Screen", "Lock"]),
     (Action::Restart, &["Restart…", "Reboot"]),
@@ -56,7 +60,33 @@ const PLAIN: [(Action, &[&str]); 12] = [
         &["Screenshot of a Part", "Snip", "Capture Part"],
     ),
     (Action::CancelTimer, &["Cancel Timer", "Stop Timer"]),
+    (
+        Action::PlayPause,
+        &[
+            "Play or Pause",
+            "Play",
+            "Pause",
+            "Resume",
+            "Pause Music",
+            "Play Music",
+        ],
+    ),
+    (
+        Action::NextSong,
+        &["Next Song", "Skip Song", "Next Track", "Skip"],
+    ),
+    (
+        Action::PreviousSong,
+        &["Previous Song", "Previous Track", "Last Song"],
+    ),
 ];
+
+/// What's to be looked for in Spotify: "spotify lofi" is lofi.
+pub fn spotify(query: &str) -> Option<&str> {
+    let (first, rest) = query.trim().split_once(char::is_whitespace)?;
+    let rest = rest.trim();
+    (first.eq_ignore_ascii_case("spotify") && !rest.is_empty()).then_some(rest)
+}
 
 impl Action {
     /// What it says in the list.
@@ -99,6 +129,7 @@ impl Action {
             Action::Screenshot => "The whole screen",
             Action::ScreenshotPart => "Drag over the part to take",
             Action::Timer(_) | Action::CancelTimer => "Timer",
+            Action::PlayPause | Action::NextSong | Action::PreviousSong => "What's playing",
         }
     }
 
@@ -114,6 +145,8 @@ impl Action {
             Action::Screenshot | Action::ScreenshotPart => "Take",
             Action::Timer(_) => "Start",
             Action::CancelTimer => "Cancel",
+            Action::PlayPause => "Switch",
+            Action::NextSong | Action::PreviousSong => "Skip",
         }
     }
 }
@@ -313,6 +346,16 @@ mod tests {
         ] {
             assert!(!matches!(find(query).0[..], [Action::Volume(_)]), "{query}");
         }
+    }
+
+    #[test]
+    fn what_plays_is_steered_and_spotify_searched() {
+        assert_eq!(find("pause"), (vec![Action::PlayPause], true));
+        assert_eq!(find("next song"), (vec![Action::NextSong], true));
+        assert_eq!(find("previous track").0[0], Action::PreviousSong);
+        assert_eq!(spotify("Spotify lofi beats "), Some("lofi beats"));
+        assert_eq!((spotify("spotify"), spotify("spotify ")), (None, None));
+        assert_eq!(spotify("spotifylofi x"), None);
     }
 
     #[test]

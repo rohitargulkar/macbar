@@ -1394,6 +1394,7 @@ impl Pad {
         );
         canvas.fill_shape(panel, &crate::render::paint(crate::theme::sheet()));
         crate::render::edge(canvas, panel, 46);
+        crate::design::lit_edge(canvas, panel, (m, m, pw, ph), s, crate::player::OWN_EDGE);
     }
 
     /// The whole window, shadow and all.
@@ -1489,13 +1490,10 @@ impl Pad {
                 canvas.stroke_shape(&shape, &crate::render::paint(crate::theme::ink(215)), &pen);
             }
         }
-        let mut circle = PathBuilder::new();
-        circle.push_circle(bx, by, 15.0 * s);
-        if let Some(circle) = circle.finish() {
-            let lit = self.press == Some(Press::More) || self.menu_open;
-            paint.set_color(crate::theme::ink(if lit { 50 } else { 24 }));
-            canvas.fill_shape(&circle, &paint);
-        }
+        let lit = self.press == Some(Press::More) || self.menu_open;
+        let fill = crate::theme::ink(if lit { 50 } else { 24 });
+        let r = 15.0 * s;
+        crate::design::piece(canvas, (bx - r, by - r, 2.0 * r, 2.0 * r), r, s, fill);
         for dx in [-6.0, 0.0, 6.0] {
             let mut dot = PathBuilder::new();
             dot.push_circle(bx + dx * s, by, 1.7 * s);
@@ -1516,7 +1514,6 @@ impl Pad {
             return;
         };
         let id = Transform::identity();
-        let mut paint = Paint::default();
         let h = self.px(28.0);
         let top = ((strip_h - h) / 2.0 - self.px(2.0)).round();
         let chosen = self.category;
@@ -1529,17 +1526,14 @@ impl Pad {
             if x + w < 0.0 || x > strip_w {
                 continue;
             }
-            if let Some(pill) = rounded_rect(x, top, w, h, h / 2.0) {
-                let colour = if category == chosen {
-                    crate::theme::accent_row(255)
-                } else if pressed == Some(i) {
-                    crate::theme::ink(50)
-                } else {
-                    crate::theme::hover()
-                };
-                paint.set_color(colour);
-                strip.fill_shape(&pill, &paint);
-            }
+            let colour = if category == chosen {
+                crate::theme::accent_row(255)
+            } else if pressed == Some(i) {
+                crate::theme::ink(50)
+            } else {
+                crate::theme::hover()
+            };
+            crate::design::piece(&mut strip, (x, top, w, h), h / 2.0, self.scale, colour);
             let used = (w - self.px(28.0)).max(1.0) as u32;
             if let Some(part) =
                 IntRect::from_xywh(0, 0, used, glyphs.height()).and_then(|r| glyphs.clone_rect(r))
@@ -1651,32 +1645,21 @@ impl Pad {
             match self.view {
                 View::Grid => {
                     if marked {
-                        if let Some(mark) = rounded_rect(
-                            cell.x + 6.0 * s,
-                            y + 2.0 * s,
-                            cell.w - 12.0 * s,
-                            cell.h - 4.0 * s,
-                            crate::design::GROUP_RADIUS * s,
-                        ) {
-                            paint.set_color(if self.pointed {
-                                crate::theme::hover()
-                            } else {
-                                crate::theme::group()
-                            });
-                            view.fill_shape(&mark, &paint);
-                            if !self.pointed {
-                                crate::design::focus_ring(
-                                    &mut view,
-                                    (
-                                        cell.x + 8.0 * s,
-                                        y + 4.0 * s,
-                                        cell.w - 16.0 * s,
-                                        cell.h - 8.0 * s,
-                                    ),
-                                    crate::design::BUTTON_RADIUS * s,
-                                    s,
-                                );
-                            }
+                        let fill = if self.pointed {
+                            crate::theme::hover()
+                        } else {
+                            crate::theme::group()
+                        };
+                        let inside = |by: f32| {
+                            let by = by * s;
+                            let (x, y) = (cell.x + 4.0 * s + by, y + by);
+                            (x, y, cell.w - 8.0 * s - 2.0 * by, cell.h - 2.0 * by)
+                        };
+                        let r = crate::design::GROUP_RADIUS * s;
+                        crate::design::piece(&mut view, inside(2.0), r, s, fill);
+                        if !self.pointed {
+                            let r = crate::design::BUTTON_RADIUS * s;
+                            crate::design::focus_ring(&mut view, inside(4.0), r, s);
                         }
                     }
                     let icon = self.px(GRID_ICON);
@@ -1700,12 +1683,10 @@ impl Pad {
                 }
                 View::List => {
                     if marked {
-                        if let Some(mark) =
-                            rounded_rect(cell.x, y, cell.w, cell.h, crate::design::ROW_RADIUS * s)
-                        {
-                            paint.set_color(crate::theme::accent_row(255));
-                            view.fill_shape(&mark, &paint);
-                        }
+                        let row = (cell.x, y, cell.w, cell.h);
+                        let r = crate::design::ROW_RADIUS * s;
+                        let fill = crate::theme::accent_row(255);
+                        crate::design::piece(&mut view, row, r, s, fill);
                     }
                     let icon = self.px(LIST_ICON);
                     let ix = cell.x + self.px(10.0);

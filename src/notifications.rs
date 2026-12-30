@@ -664,6 +664,8 @@ impl State {
                     canvas.fill_shape(&shape, &paint);
                 }
                 crate::render::edge(canvas, &shape, 36);
+                let share = crate::player::OWN_EDGE;
+                crate::design::lit_edge(canvas, &shape, (x, y, w, h), s, share);
             }
         };
 
@@ -726,7 +728,7 @@ impl State {
                 } else {
                     crate::theme::accent_row(255)
                 };
-                crate::render::fill_rounded(&mut canvas, x, top, w, h, h / 2.0, fill);
+                crate::design::piece(&mut canvas, area.into(), h / 2.0, s, fill);
             }
             let words = match target {
                 Target::Edit => "Edit Widgets".to_owned(),

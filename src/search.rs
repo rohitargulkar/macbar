@@ -280,6 +280,8 @@ pub enum Hit {
     Sum(String, String),
     /// Search the web for the query.
     Web(String),
+    /// Search Spotify's own app for it.
+    Spotify(String),
     /// Something copied earlier, from the clipboard history.
     Clip(Clip),
     /// Something it can do.
@@ -396,6 +398,10 @@ pub fn find<'a>(
 
     let mut rest = scored.iter().map(|(_, e)| *e);
     let top = rest.next();
+    if let Some(words) = crate::actions::spotify(query).filter(|_| !sources.only_files) {
+        let look = Line::Hit(Hit::Spotify(words.to_owned()));
+        lines.extend([Line::Heading(ACTION), look]);
+    }
     if let Some(action) = meant {
         let act = [Line::Heading(ACTION), Line::Hit(Hit::Action(action))];
         lines.extend(act);
@@ -1500,6 +1506,7 @@ mod tests {
                 Line::Hit(Hit::Entry(e)) => e.name.clone(),
                 Line::Hit(Hit::Sum(s, _)) => format!("= {s}"),
                 Line::Hit(Hit::Web(w)) => format!("web {w}"),
+                Line::Hit(Hit::Spotify(w)) => format!("spotify {w}"),
                 Line::Hit(Hit::Clip(c)) => format!("clip {}", c.title()),
                 Line::Hit(Hit::Action(a)) => format!("do {}", a.title()),
             })

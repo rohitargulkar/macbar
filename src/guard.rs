@@ -50,6 +50,13 @@ const HUNG: Duration = Duration::from_secs(5);
 /// A Dock that ran this long before it crashed is started again. One that crashes sooner
 /// would only do so over and over.
 const STEADY: Duration = Duration::from_secs(20);
+/// One that crashes again within this time of its start counts as the same trouble, and after
+/// this many starts in a row it stays away until Alt+/: the taskbar would only come and go.
+const SETTLED: Duration = Duration::from_secs(600);
+const MOST_STARTS: u32 = 3;
+/// How often in a row the Dock was started after a crash. The Dock hands it on to its guard,
+/// as every program does with its environment.
+const STARTS: &str = "MACBAR_STARTED_AFTER_CRASH";
 
 /// Sends away the copy that waits for Alt+/ while Windows has its own look, if there is one.
 /// Returns whether there was.
@@ -185,8 +192,15 @@ fn wait_for_return(mut switch: Switch) {
     // The new Dock's guard takes the keys over.
     drop(switch);
     if !sent_away && let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).spawn();
+        let _ = Command::new(exe).env_remove(STARTS).spawn();
     }
+}
+
+/// Which start in a row it is if a Dock that crashed after `lasted` is started again, with
+/// `before` such starts before it. None if it's to stay away.
+fn next_start(lasted: Duration, before: u32) -> Option<u32> {
+    let before = if lasted >= SETTLED { 0 } else { before };
+    (lasted >= STEADY && before < MOST_STARTS).then_some(before + 1)
 }
 
 /// The process this copy of Macbar is to guard, if that's what it was started for.
@@ -234,7 +248,9 @@ pub fn run(dock: u32) {
     }
     let switching = asked.is_some();
     let quit = ended_well(process);
-    let comes_back = !switching && crashed(process) && since.elapsed() >= STEADY;
+    let before = std::env::var(STARTS).ok().and_then(|n| n.parse().ok());
+    let comes_back =
+        next_start(since.elapsed(), before.unwrap_or(0)).filter(|_| !switching && crashed(process));
     unsafe {
         let _ = CloseHandle(process);
     }
@@ -262,8 +278,10 @@ pub fn run(dock: u32) {
         running::set_minimize_animation(true);
     }
     // A crash isn't the end of it: the Dock comes back by itself.
-    if comes_back && let Ok(exe) = std::env::current_exe() {
-        let _ = Command::new(exe).spawn();
+    if let Some(start) = comes_back
+        && let Ok(exe) = std::env::current_exe()
+    {
+        let _ = Command::new(exe).env(STARTS, start.to_string()).spawn();
         return;
     }
     // Alt+/ still brings the Dock back.
@@ -308,6 +326,17 @@ mod tests {
     use super::*;
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
+
+    #[test]
+    fn a_dock_that_keeps_crashing_stays_away_in_the_end() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(next_start(Duration::from_secs(5), 0), None);
+        assert_eq!(next_start(minute, 0), Some(1));
+        assert_eq!(next_start(minute, MOST_STARTS - 1), Some(MOST_STARTS));
+        assert_eq!(next_start(minute, MOST_STARTS), None);
+        // Now and then in a night is no such trouble.
+        assert_eq!(next_start(90 * minute, MOST_STARTS), Some(1));
+    }
 
     #[test]
     fn only_quitting_counts_as_quitting() {

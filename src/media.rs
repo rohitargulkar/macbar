@@ -6,7 +6,7 @@
 //! Every app that reports something is listened to, not only the one Windows calls current:
 //! that one may have been paused long ago while another plays (see `preferred`).
 
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -171,15 +171,24 @@ pub fn ticks() -> i64 {
     (i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime)
 }
 
+/// From the least to the most there is to look at: each covers those before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Event {
-    /// An app came or went, or another's session became the current one.
-    SessionChanged,
-    /// The title, the playback state or the buttons changed.
-    Changed,
     /// The position moved.
     Moved,
+    /// The title, the playback state or the buttons changed.
+    Changed,
+    /// An app came or went, or another's session became the current one.
+    SessionChanged,
     /// Ask Windows for everything afresh.
     Again,
+}
+
+/// `first` and all that wait after it as one. An app tells of a new song several times at
+/// once, and each would have its picture decoded; and while one app is slow to answer they
+/// would pile up.
+fn together(first: Event, waiting: &Receiver<Event>) -> Event {
+    waiting.try_iter().fold(first, Event::max)
 }
 
 /// How long an app has to answer: its picture comes from the app itself, which may hang.
@@ -249,6 +258,8 @@ struct Watched {
     app: String,
     tokens: [i64; 3],
     told: Arc<Mutex<Told>>,
+    /// It has been asked how it stands, which is done once only.
+    asked: bool,
 }
 
 /// What a session last said of itself.
@@ -425,7 +436,7 @@ fn listen(manager: &Manager, notify: usize, message: u32) -> bool {
         } else {
             received.recv().map_err(|_| RecvTimeoutError::Disconnected)
         };
-        event = match next {
+        event = match next.map(|first| together(first, &received)) {
             Ok(Event::Again) => break true,
             // One that moves on may be read by now too.
             Ok(Event::Moved) if (1..=TRIES).contains(&tries) => Event::Changed,
@@ -523,7 +534,7 @@ fn sessions(manager: &Manager, mut known: Vec<Watched>, events: &Sender<Event>) 
     };
     let found = (0..all.Size().unwrap_or(0)).filter_map(|i| all.GetAt(i).ok());
     let mut new = false;
-    let watched: Vec<Watched> = found
+    let mut watched: Vec<Watched> = found
         .map(|session| {
             if let Some(i) = known.iter().position(|w| w.session == session) {
                 return known.swap_remove(i);
@@ -535,13 +546,15 @@ fn sessions(manager: &Manager, mut known: Vec<Watched>, events: &Sender<Event>) 
                 app: id(&session),
                 session,
                 told,
+                asked: false,
             }
         })
         .collect();
     known.iter().for_each(unwatch);
     if new {
         std::thread::sleep(QUIET);
-        for w in &watched {
+        for w in watched.iter_mut().filter(|w| !w.asked) {
+            w.asked = true;
             let told = w.told();
             // Not asked while the lock is held: its events wait for that.
             let playback = told.playback.or_else(|| read_playback(&w.session));
@@ -789,6 +802,22 @@ mod tests {
         assert_eq!(latest(sought, newer), newer);
         let another = at(0.0, 100, 240.0);
         assert_eq!(latest(sought, another), another);
+    }
+
+    #[test]
+    fn events_that_wait_are_taken_as_one() {
+        use Event::{Again, Changed, Moved, SessionChanged};
+        let (events, received) = channel();
+        let after = |first, more: &[Event]| {
+            more.iter().for_each(|event| events.send(*event).unwrap());
+            let one = together(first, &received);
+            assert!(received.try_recv().is_err(), "none is left");
+            one
+        };
+        assert_eq!(after(Moved, &[]), Moved);
+        assert_eq!(after(Changed, &[Moved; 500]), Changed);
+        assert_eq!(after(Moved, &[SessionChanged, Changed]), SessionChanged);
+        assert_eq!(after(Changed, &[Again, SessionChanged]), Again);
     }
 
     #[test]

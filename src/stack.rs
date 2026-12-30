@@ -454,13 +454,11 @@ impl State {
                 } else {
                     crate::theme::sheet()
                 };
-                fill_rounded(
+                crate::design::piece(
                     canvas,
-                    pill_left,
-                    mid - pill_h / 2.0,
-                    pill_w,
-                    pill_h,
+                    (pill_left, mid - pill_h / 2.0, pill_w, pill_h),
                     pill_h / 2.0,
+                    s,
                     colour,
                 );
                 crate::render::blit_text_on(
@@ -494,7 +492,8 @@ impl State {
                     } else {
                         crate::theme::sheet()
                     };
-                    fill_rounded(canvas, cx - r, mid - r, 2.0 * r, 2.0 * r, r, colour);
+                    let disc = (cx - r, mid - r, 2.0 * r, 2.0 * r);
+                    crate::design::piece(canvas, disc, r, s, colour);
                     let ink = if lit {
                         Color::WHITE
                     } else {
@@ -540,6 +539,8 @@ impl State {
             fill_rounded(canvas, m, m, w, h, CARD_RADIUS * s, crate::theme::sheet());
             if let Some(panel) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, CARD_RADIUS * s) {
                 crate::render::edge(canvas, &panel, 40);
+                let share = crate::player::OWN_EDGE;
+                crate::design::lit_edge(canvas, &panel, (m, m, w, h), s, share);
             }
         }
         let title = text::Style {
@@ -592,13 +593,12 @@ impl State {
             match target {
                 Target::File(i) => {
                     if lit {
-                        fill_rounded(
+                        let tall = (area.bottom - area.top) as f32 - 4.0 * s;
+                        crate::design::piece(
                             canvas,
-                            left + 4.0 * s,
-                            top,
-                            cell_w - 8.0 * s,
-                            (area.bottom - area.top) as f32 - 4.0 * s,
+                            (left + 4.0 * s, top, cell_w - 8.0 * s, tall),
                             crate::design::BUTTON_RADIUS * s,
+                            s,
                             if pressed {
                                 crate::theme::pressed()
                             } else {
@@ -637,15 +637,8 @@ impl State {
                         crate::theme::group()
                     };
                     let height = (area.bottom - area.top) as f32;
-                    fill_rounded(
-                        canvas,
-                        left,
-                        top,
-                        cell_w,
-                        height,
-                        crate::design::ACTION_RADIUS * s,
-                        colour,
-                    );
+                    let place = (left, top, cell_w, height);
+                    crate::design::piece(canvas, place, height / 2.0, s, colour);
                     if let Some((text, used)) =
                         text::render("Open in File Explorer", &style, cell_w as u32)
                     {
