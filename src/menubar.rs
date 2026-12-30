@@ -1287,7 +1287,7 @@ impl MenuBar {
                 radius: 0.0,
             };
             let _bending = crate::trace::Span::new("  bending the bar's glass");
-            self.lens.paint(&mut pixmap, position, &bar, self.scale);
+            self.lens.paint(&mut pixmap, position, &bar);
         }
         let area = RECT {
             left: position.x,

@@ -276,8 +276,8 @@ fn score(entry: &Entry, query: &str, uses: &HashMap<String, u32>) -> i32 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
     Entry(Entry),
-    /// A sum and its answer.
-    Sum(String),
+    /// A sum's answer, and how it came to that.
+    Sum(String, String),
     /// Search the web for the query.
     Web(String),
     /// Something copied earlier, from the clipboard history.
@@ -363,10 +363,10 @@ pub fn find<'a>(
     if sources.calculator {
         if let Some(answer) = crate::calc::calculate(query) {
             lines.push(Line::Heading("Calculator"));
-            lines.push(Line::Hit(Hit::Sum(answer)));
-        } else if let Some(Answer::Is(answer)) = crate::units::convert(query, None) {
-            lines.push(Line::Heading("Conversion"));
-            lines.push(Line::Hit(Hit::Sum(answer)));
+            lines.push(Line::Hit(Hit::Sum(answer, query.to_owned())));
+        } else if let Some(Answer::Is(answer, how)) = crate::units::convert(query, None) {
+            lines.push(Line::Heading(CONVERSION));
+            lines.push(Line::Hit(Hit::Sum(answer, how)));
         }
     }
     let (mut actions, sure) = match sources.only_files {
@@ -374,7 +374,7 @@ pub fn find<'a>(
         false => crate::actions::find(query),
     };
     if sure {
-        lines.push(Line::Heading(ACTIONS));
+        lines.push(Line::Heading(ACTION));
         lines.push(Line::Hit(Hit::Action(actions.remove(0))));
     }
     // Those that only may be meant come after the apps.
@@ -392,7 +392,7 @@ pub fn find<'a>(
 
     let mut rest = scored.iter().map(|(_, e)| *e);
     if let Some(top) = rest.next() {
-        lines.push(Line::Heading("Top Hit"));
+        lines.push(Line::Heading(TOP_HIT));
         lines.push(Line::Hit(Hit::Entry(top.clone())));
     }
     let rest: Vec<&Entry> = rest.collect();
@@ -430,6 +430,10 @@ pub fn find<'a>(
 
 /// The heading of the clipboard history's rows.
 pub const CLIPBOARD: &str = "Clipboard History";
+pub const CONVERSION: &str = "Conversion";
+/// The headings of a first hit, which has two lines: the best match, and what it's told to do.
+pub const TOP_HIT: &str = "Top Hit";
+pub const ACTION: &str = "Action";
 const ACTIONS: &str = "Actions";
 
 /// Pages of Windows Settings, with words that find them.
@@ -1469,7 +1473,7 @@ mod tests {
             .map(|l| match l {
                 Line::Heading(h) => format!("# {h}"),
                 Line::Hit(Hit::Entry(e)) => e.name.clone(),
-                Line::Hit(Hit::Sum(s)) => format!("= {s}"),
+                Line::Hit(Hit::Sum(s, _)) => format!("= {s}"),
                 Line::Hit(Hit::Web(w)) => format!("web {w}"),
                 Line::Hit(Hit::Clip(c)) => format!("clip {}", c.title()),
                 Line::Hit(Hit::Action(a)) => format!("do {}", a.title()),
@@ -1487,7 +1491,7 @@ mod tests {
         assert_eq!(
             all("sleep"),
             [
-                "# Actions",
+                "# Action",
                 "do Sleep",
                 "# Top Hit",
                 "Sleep Sounds",
@@ -1510,7 +1514,7 @@ mod tests {
                 "web slee"
             ]
         );
-        assert_eq!(all("volume 40")[..2], ["# Actions", "do Set Volume to 40%"]);
+        assert_eq!(all("volume 40")[..2], ["# Action", "do Set volume to 40%"]);
         // Ctrl+2 finds files only.
         let files = find(
             &entries,

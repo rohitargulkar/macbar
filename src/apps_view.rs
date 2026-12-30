@@ -859,8 +859,6 @@ struct Pad {
     /// The window in front before Apps opened, given the front back when nothing was started.
     previous: Option<HWND>,
     glass: crate::glass::Glass,
-    /// What was on the screen where Apps opened, which its edge bends.
-    behind: Option<crate::lens::Picture>,
 }
 
 thread_local! {
@@ -1013,24 +1011,7 @@ fn open() {
         labels: HashMap::new(),
         previous: (!front.is_invalid() && front != hwnd).then_some(front),
         glass: crate::glass::Glass::new(crate::glass::PANEL),
-        behind: None,
     };
-    // Before the panel shows.
-    if crate::lens::on() {
-        let panel = windows::Win32::Foundation::RECT {
-            left: origin.x + m as i32,
-            top: origin.y + m as i32,
-            right: origin.x + (m + pw) as i32,
-            bottom: origin.y + (m + ph) as i32,
-        };
-        let flat = crate::lens::over_app(panel);
-        pad.glass.set_flat(flat);
-        pad.behind = if flat {
-            None
-        } else {
-            crate::lens::behind(crate::lens::widened(panel), crate::lens::PANEL)
-        };
-    }
     pad.refilter();
     PAD.with_borrow_mut(|p| *p = Some(pad));
     listen(hwnd, true);
@@ -1362,7 +1343,7 @@ impl Pad {
     }
 
     fn draw(&mut self) {
-        let Some(mut canvas) = self.render() else {
+        let Some(canvas) = self.render() else {
             return;
         };
         let m = self.margin();
@@ -1374,10 +1355,6 @@ impl Pad {
             height: ph,
             radius: self.px(RADIUS),
         };
-        if let Some(behind) = &self.behind {
-            let style = crate::lens::PANEL;
-            crate::lens::paint(&mut canvas, behind, self.origin, &bar, style, self.scale);
-        }
         if let Some(surface) = &self.surface {
             let opacity = self.opacity();
             surface.present_faded(self.hwnd, &canvas, self.origin, (opacity * 255.0) as u8);
@@ -2416,7 +2393,6 @@ mod tests {
             .collect();
         let pad = |view, query: &str, category| {
             let mut p = Pad {
-                behind: None,
                 hwnd: HWND::default(),
                 scale: 1.0,
                 origin: POINT::default(),

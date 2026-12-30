@@ -22,6 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, ShowWi
 
 use crate::media::{Command, NowPlaying};
 use crate::render::{Canvas, Icon, blit, circle, fill_rounded, paint, rounded_picture};
+use crate::signs::Sign;
 use crate::surface::Surface;
 use crate::text;
 
@@ -50,14 +51,25 @@ const COVER_INSET: f32 = 14.0;
 /// And for an app's icon.
 const APP: f32 = 46.0;
 const APP_INSET: f32 = 19.0;
-/// The timer's clock at rest.
-const CLOCK: f32 = 14.0;
+/// The timer's sign at rest, and how far what's in a pill keeps from its ends.
+const CLOCK: f32 = 16.0;
+const ENDS: f32 = 10.0;
 const TEXT: f32 = 13.0;
 const SMALL_TEXT: f32 = 12.0;
+/// A song's name, once grown.
+const TITLE_TEXT: f32 = 15.0;
+/// How wide a pill with only a sign and a figure is.
+const FIGURE: f32 = 106.0;
 /// How faint the second line is.
-const SECOND: f32 = 0.6;
+const SECOND: f32 = 0.73;
 /// How far the pill overshoots at most, as a share of its size: the picture has room for it.
-const OVERSHOOT: f32 = 0.05;
+const OVERSHOOT: f32 = 0.02;
+/// The pointer has to stay this long for the pill to grow, so that it doesn't as it only
+/// passes; and it shrinks only this long after the pointer has left. Each has a timer.
+pub const HOVER_TIMER: usize = 9;
+pub const HOVER_MS: u32 = 160;
+pub const LEAVE_TIMER: usize = 10;
+pub const LEAVE_MS: u32 = 240;
 /// How far above the middle of its line the middle of a capital or a digit is drawn, as a share
 /// of the text's size: text is centred by those, not by the line.
 const LIFT: f32 = 0.065;
@@ -67,11 +79,11 @@ const TURN_SECONDS: f32 = 0.25;
 pub const LINGER: Duration = Duration::from_secs(8);
 
 /// The radius of the ring that says how much of a task is done, at rest.
-const RING: f32 = 6.6;
+const RING: f32 = 6.0;
 
 const WHITE: Color = Color::WHITE;
-const ORANGE: (u8, u8, u8) = (255, 159, 10);
-const BLUE: (u8, u8, u8) = crate::theme::BLUE;
+const ORANGE: (u8, u8, u8) = (255, 182, 93);
+const BLUE: (u8, u8, u8) = (116, 185, 255);
 
 /// What the island can show, most important first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,9 +365,9 @@ impl Spring {
         // How quick it is, and how much it's held back: just enough for it not to go past its
         // target when 1.
         let (pull, hold) = if self.loose {
-            (17.0, 0.78)
+            (21.0, 0.83)
         } else {
-            (19.0, 1.0)
+            (23.0, 1.0)
         };
         let steps = (elapsed / 0.004).ceil().max(1.0);
         let dt = elapsed / steps;
@@ -415,6 +427,9 @@ pub struct Island {
     moving: bool,
     /// The pointer is on the island, and what it's over, which is what has grown.
     inside: bool,
+    /// Where the pointer is in the window, and that it has been there for a moment.
+    pointer: (i32, i32),
+    stays: bool,
     over: Option<Kind>,
     /// A click keeps what's playing open, wherever the pointer goes.
     kept: bool,
@@ -462,6 +477,8 @@ impl Island {
             most: (TALL, TALL),
             moving: false,
             inside: false,
+            pointer: (0, 0),
+            stays: false,
             over: None,
             quiet: false,
             kept: false,
@@ -613,14 +630,14 @@ impl Island {
                     .map(|c| if c.is_ascii_digit() { '0' } else { c })
                     .collect();
                 let text = long(&digits, true);
-                let around = (TALL - CLOCK) / 2.0 + CLOCK + 9.0;
-                (around + 26.0 + text, around + 6.0 + text)
+                let around = 2.0 * ENDS + CLOCK + 6.0;
+                ((around + text).max(FIGURE), around + text)
             }
             Content::Notice(notice) => self.notice_wants(notice),
             Content::Song(song) => self.song_wants(song),
             Content::Task(_) => {
-                let least = ART_INSET + ART + 8.0 + 2.0 * RING + 6.0;
-                (least + 26.0, least)
+                let least = ART_INSET + ART + 8.0 + 2.0 * RING + ENDS;
+                (FIGURE, least)
             }
         }
     }
@@ -785,10 +802,12 @@ impl Island {
             self.drag(x);
             return came;
         }
+        self.pointer = (x, y);
         if came {
+            self.stays = false;
             self.look();
         }
-        if !self.quiet && self.over.is_none() && self.seen.target > 0.0 {
+        if self.stays && !self.quiet && self.over.is_none() && self.seen.target > 0.0 {
             let bubble = self.bubble_left();
             let on_bubble = self.rest.bubble && self.from_middle(x) >= bubble;
             let content = if on_bubble { &self.beside } else { &self.main };
@@ -805,6 +824,20 @@ impl Island {
             }
         }
         came
+    }
+
+    /// The pointer has been on it for a moment: it grows.
+    pub fn stay(&mut self) {
+        if self.inside {
+            self.stays = true;
+            let (x, y) = self.pointer;
+            self.point_at(x, y);
+        }
+    }
+
+    /// Whether it's grown for the pointer.
+    pub fn open(&self) -> bool {
+        self.over.is_some()
     }
 
     /// The pointer has left: the pill shrinks back.
@@ -1042,7 +1075,7 @@ impl Island {
             growth,
         };
         let radius = between(TALL / 2.0, GROWN_RADIUS, growth) * s;
-        fill_rounded(&mut canvas, pill.left, 0.0, w, h, radius, Color::BLACK);
+        fill_rounded(&mut canvas, pill.left, 0.0, w, h, radius, black());
         // From one song to the next only the picture fades, over the last one's.
         let next_song = self.changes_song();
         if let Some(leaving) = &self.leaving {
@@ -1071,7 +1104,7 @@ impl Island {
             return;
         };
         let middle = side / 2.0;
-        circle(&mut bubble, middle, middle, middle, Color::BLACK);
+        circle(&mut bubble, middle, middle, middle, black());
         let pill = Pill {
             left: 0.0,
             width: side,
@@ -1204,8 +1237,11 @@ impl Island {
             Content::Timer { paused, .. } => {
                 let mut ink = colour(ORANGE, if *paused { 0.55 } else { 1.0 });
                 ink.apply_opacity((1.0 - 2.5 * growth).clamp(0.0, 1.0));
-                let middle = TALL / 2.0 * s;
-                crate::glyphs::timer(canvas, pill.left + middle, middle, s, ink);
+                let middle = TALL / 2.0;
+                // In the middle of a circle, and with room round it in a wider pill.
+                let out = ((pill.width / s - TALL) / 24.0).clamp(0.0, 1.0);
+                let x = pill.left + between(middle, ENDS + CLOCK / 2.0, out) * s;
+                crate::signs::draw(canvas, Sign::Timer, x, middle * s, CLOCK * s, ink);
             }
         }
     }
@@ -1249,8 +1285,8 @@ impl Island {
                 }
             }
             Content::Timer { left, paused } => {
-                if let Some(words) = self.words(left, TEXT, true, 120.0) {
-                    let at = (right - 9.0 * s, middle);
+                if let Some(words) = self.words(left, SMALL_TEXT, true, 120.0) {
+                    let at = (right - ENDS * s, middle);
                     let opacity = if *paused { 0.55 } else { 1.0 };
                     self.write(canvas, &words, at, true, Some(ORANGE), opacity);
                 }
@@ -1258,8 +1294,17 @@ impl Island {
             Content::Notice(notice) => self.paint_notice_rest(canvas, notice, pill),
             Content::Song(song) => self.paint_said(canvas, song, pill),
             Content::Task(task) => {
-                let at = (right - (RING + 7.0) * s, middle);
-                draw_ring(canvas, at, RING * s, 2.4 * s, task);
+                let at = (right - (RING + ENDS) * s, middle);
+                draw_ring(canvas, at, RING * s, 2.0 * s, task);
+                // In the middle between its picture and the ring, where there's room for it.
+                let share = format!("{}%", task.done);
+                let words = self.words(&share, SMALL_TEXT, true, 60.0);
+                if let Some(words) = words.filter(|_| self.rest.width >= FIGURE - 1.0) {
+                    let from = pill.left + (ART_INSET + ART) * s;
+                    let to = right - (2.0 * RING + ENDS) * s;
+                    let at = ((from + to - words.1) / 2.0, middle);
+                    self.write(canvas, &words, at, false, None, 1.0);
+                }
             }
         }
     }
@@ -1430,6 +1475,11 @@ fn draw_ring(canvas: &mut Pixmap, (cx, cy): (f32, f32), r: f32, wide: f32, task:
         };
         canvas.stroke_shape(&path, &crate::render::paint(ink), &pen);
     }
+}
+
+/// The pill itself.
+fn black() -> Color {
+    Color::from_rgba8(7, 7, 9, 255)
 }
 
 /// `share` of the way from `from` to `to`.
@@ -1691,6 +1741,7 @@ mod tests {
     pub(super) fn point(island: &mut Island, x: f32, y: f32) {
         let (x, y) = at(island, x, y);
         island.point_at(x, y);
+        island.stay();
         settle(island);
     }
 
@@ -1843,6 +1894,8 @@ mod tests {
             let (x, y) = at(&island, 0.0, 12.0);
             assert!(island.point_at(x, y), "it has just come");
             assert!(!island.point_at(x, y));
+            assert!(island.settled() && !island.open(), "it waits a moment");
+            island.stay();
             assert!(!island.settled());
             // A little past its size on the way, and never out of its picture.
             let mut most: f32 = 0.0;
@@ -1853,7 +1906,7 @@ mod tests {
                 assert!(island.wide.at * scale <= picture.width() as f32);
                 assert!(island.tall.at * scale <= picture.height() as f32);
             }
-            assert!(most > GROWN.0 + 1.0 && most < GROWN.0 * (1.0 + OVERSHOOT));
+            assert!(most > GROWN.0 && most < GROWN.0 * (1.0 + OVERSHOOT));
             let (picture, _) = island.picture.as_ref().unwrap();
             assert_eq!(picture.width() as f32, GROWN.0 * scale);
             assert_eq!(picture.height() as f32, GROWN.1 * scale);
@@ -1917,13 +1970,14 @@ mod tests {
     }
 
     #[test]
-    fn a_move_takes_about_a_third_of_a_second() {
+    fn a_move_takes_about_a_quarter_of_a_second() {
         let mut island = island(1.0);
         island.set_song(Some(song(true)));
         tell(&mut island, None, None, open());
         settle(&mut island);
         let (x, y) = at(&island, 0.0, 12.0);
         island.point_at(x, y);
+        island.stay();
         let mut arrived = None;
         let mut frames = 0;
         while !island.settled() {
@@ -1933,8 +1987,8 @@ mod tests {
                 arrived.get_or_insert(frames);
             }
         }
-        assert!((12..=24).contains(&arrived.unwrap()), "{arrived:?}");
-        assert!(frames <= 45, "{frames}");
+        assert!((10..=18).contains(&arrived.unwrap()), "{arrived:?}");
+        assert!(frames <= 34, "{frames}");
     }
 
     #[test]

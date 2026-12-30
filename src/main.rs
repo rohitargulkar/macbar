@@ -1927,8 +1927,7 @@ impl Dock {
         let bending = trace::Span::new("  bending the glass");
         if scene.glass {
             let bar = self.bar(drop);
-            self.lens
-                .paint(&mut self.canvas, self.position, &bar, self.scale);
+            self.lens.paint(&mut self.canvas, self.position, &bar);
         }
         std::mem::drop(bending);
         // Coming back from solid: the glass is there before the bar turns see-through.
@@ -5704,7 +5703,13 @@ fn icon_menu(hwnd: HWND, index: usize) {
     };
     let mut jump_opens = Vec::new();
 
+    use signs::Sign;
     let mut menu = menu::Menu::new();
+    // What it's for, then a line before what can be done.
+    if app.kind != apps::Kind::Spacer && !app.name.is_empty() {
+        menu.title(menu_text(&app.name));
+        menu.separator();
+    }
     match app.kind {
         apps::Kind::App => {
             for group in &jump {
@@ -5746,17 +5751,14 @@ fn icon_menu(hwnd: HWND, index: usize) {
                 } else {
                     "New Window"
                 },
-            );
-            menu.separator();
+            )
+            .icon(menu::Icon::Sign(Sign::Screen));
             let mut options = menu::Menu::new();
             options.add(ICON_KEEP, "Keep in Dock").checked(docked);
             if docked {
                 options.add(ICON_ADD_SPACER, "Add Spacer After");
                 options.add(ICON_ADD_SMALL_SPACER, "Add Small Spacer After");
             }
-            options
-                .add(ICON_SHOW_FILE, "Show in File Explorer")
-                .enabled(app.file().is_some());
             if with_dock(|d| d.settings.has(Feature::CustomIcons)).unwrap_or(false) {
                 options.separator();
                 options.add(ICON_CHANGE_ICON, "Change Icon…");
@@ -5764,11 +5766,17 @@ fn icon_menu(hwnd: HWND, index: usize) {
                     .add(ICON_DEFAULT_ICON, "Use Default Icon")
                     .enabled(custom_icons::has(&app.key()));
             }
-            menu.submenu("Options", options);
+            menu.submenu("Options", options)
+                .icon(menu::Icon::Sign(Sign::Sliders));
+            menu.separator();
+            menu.add(ICON_SHOW_FILE, "Show in File Explorer")
+                .enabled(app.file().is_some())
+                .icon(menu::Icon::Sign(Sign::Folder));
             if !windows.is_empty() {
-                menu.separator();
-                menu.add(ICON_HIDE, "Hide");
-                menu.add(ICON_QUIT, if force_quit { "Force Quit" } else { "Quit" });
+                menu.add(ICON_HIDE, "Hide")
+                    .icon(menu::Icon::Sign(Sign::Moon));
+                menu.add(ICON_QUIT, if force_quit { "Force Quit" } else { "Quit" })
+                    .icon(menu::Icon::Sign(Sign::Power));
             }
         }
         apps::Kind::Downloads | apps::Kind::Stack => {
@@ -5788,11 +5796,13 @@ fn icon_menu(hwnd: HWND, index: usize) {
                 menu.add(0, empty).enabled(false);
             }
             menu.separator();
-            menu.add(ICON_OPEN_FOLDER, "Open in File Explorer");
+            menu.add(ICON_OPEN_FOLDER, "Open in File Explorer")
+                .icon(menu::Icon::Sign(Sign::Folder));
             menu.separator();
             menu.add(ICON_ADD_FOLDER, "Add Folder to Dock…");
             if app.kind == apps::Kind::Stack {
-                menu.add(ICON_REMOVE_FOLDER, "Remove from Dock");
+                menu.add(ICON_REMOVE_FOLDER, "Remove from Dock")
+                    .icon(menu::Icon::Sign(Sign::Close));
             }
         }
         apps::Kind::Group => {
@@ -5818,25 +5828,27 @@ fn icon_menu(hwnd: HWND, index: usize) {
             menu.add(ICON_REMOVE_SPACER, "Remove Spacer");
         }
         apps::Kind::Window => {
-            menu.add(ICON_OPEN, "Open");
-            menu.separator();
-            menu.add(ICON_QUIT, "Close Window");
+            menu.add(ICON_OPEN, "Open")
+                .icon(menu::Icon::Sign(Sign::Screen));
+            menu.add(ICON_QUIT, "Close Window")
+                .icon(menu::Icon::Sign(Sign::Close));
         }
-        apps::Kind::AllApps => {
-            menu.add(ICON_OPEN, "Open");
-            menu.separator();
-            menu.add(ICON_REMOVE_ALL_APPS, "Remove from Dock");
-        }
-        apps::Kind::Start => {
-            menu.add(ICON_OPEN, "Open");
-            menu.separator();
-            menu.add(ICON_REMOVE_START, "Remove from Dock");
+        apps::Kind::AllApps | apps::Kind::Start => {
+            menu.add(ICON_OPEN, "Open")
+                .icon(menu::Icon::Sign(Sign::Screen));
+            let remove = match app.kind {
+                apps::Kind::Start => ICON_REMOVE_START,
+                _ => ICON_REMOVE_ALL_APPS,
+            };
+            menu.add(remove, "Remove from Dock")
+                .icon(menu::Icon::Sign(Sign::Close));
         }
         apps::Kind::RecycleBin => {
-            menu.add(ICON_OPEN, "Open");
-            menu.separator();
+            menu.add(ICON_OPEN, "Open")
+                .icon(menu::Icon::Sign(Sign::Folder));
             menu.add(ICON_EMPTY_BIN, "Empty Recycle Bin")
-                .enabled(apps::recycle_bin_full());
+                .enabled(apps::recycle_bin_full())
+                .icon(menu::Icon::Sign(Sign::Bin));
         }
     }
     let choice = menu::show(hwnd, &menu, at);
@@ -6848,6 +6860,24 @@ unsafe extern "system" fn bar_edge_proc(
     }
 }
 
+thread_local! {
+    /// The pointer has left the island, which is about to shrink.
+    static ISLAND_LEFT: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The pointer has left the island at `hwnd` for good.
+fn island_left(hwnd: HWND) {
+    let handled = with_dock(|d| {
+        d.island.leave();
+        // A song paused a while ago stayed for the pointer.
+        d.island_sync();
+        d.start_animating();
+    });
+    if handled.is_none() {
+        retry_later(hwnd, WM_MOUSELEAVE);
+    }
+}
+
 /// The island: it grows under the pointer, and its buttons do what they say.
 unsafe extern "system" fn island_proc(
     hwnd: HWND,
@@ -6858,6 +6888,11 @@ unsafe extern "system" fn island_proc(
     match message {
         WM_MOUSEMOVE => {
             let (x, y) = win::point(lparam);
+            // It's back before the island has shrunk.
+            if ISLAND_LEFT.replace(false) {
+                win::stop_timer(hwnd, island::LEAVE_TIMER);
+                track_leave(hwnd);
+            }
             let came = with_dock(|d| {
                 let came = d.island.point_at(x, y);
                 d.start_animating();
@@ -6865,7 +6900,16 @@ unsafe extern "system" fn island_proc(
             });
             if came == Some(true) {
                 track_leave(hwnd);
+                win::start_timer(hwnd, island::HOVER_TIMER, island::HOVER_MS);
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == island::HOVER_TIMER => {
+            win::stop_timer(hwnd, island::HOVER_TIMER);
+            with_dock(|d| {
+                d.island.stay();
+                d.start_animating();
+            });
             LRESULT(0)
         }
         WM_MOUSELEAVE => {
@@ -6874,14 +6918,20 @@ unsafe extern "system" fn island_proc(
                 track_leave(hwnd);
                 return LRESULT(0);
             }
-            let handled = with_dock(|d| {
-                d.island.leave();
-                // A song paused a while ago stayed for the pointer.
-                d.island_sync();
-                d.start_animating();
-            });
-            if handled.is_none() {
-                retry_later(hwnd, message);
+            win::stop_timer(hwnd, island::HOVER_TIMER);
+            // Grown, it waits a moment for the pointer to come back.
+            if with_dock(|d| d.island.open()) == Some(true) {
+                ISLAND_LEFT.set(true);
+                win::start_timer(hwnd, island::LEAVE_TIMER, island::LEAVE_MS);
+            } else {
+                island_left(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == island::LEAVE_TIMER => {
+            win::stop_timer(hwnd, island::LEAVE_TIMER);
+            if ISLAND_LEFT.replace(false) {
+                island_left(hwnd);
             }
             LRESULT(0)
         }
@@ -8541,9 +8591,9 @@ fn sound_menu(hwnd: HWND) {
         menu.heading("Output");
         for (i, output) in outputs.iter().enumerate() {
             let icon = match output.kind {
-                sound::Kind::Speakers => menu::Icon::Speaker,
-                sound::Kind::Headphones => menu::Icon::Headphones,
-                sound::Kind::Display => menu::Icon::Computer,
+                sound::Kind::Speakers => menu::Icon::Sign(signs::Sign::Sound),
+                sound::Kind::Headphones => menu::Icon::Sign(signs::Sign::Headphones),
+                sound::Kind::Display => menu::Icon::Sign(signs::Sign::Screen),
             };
             menu.add(MENU_OUTPUT_FIRST + i, menu_text(&output.name))
                 .badge(icon)
@@ -8677,20 +8727,28 @@ fn system_menu(hwnd: HWND) {
     })
     .flatten();
     let items: [(usize, &str, Icon); 14] = [
-        (MENU_ABOUT, "About This PC", Icon::Computer),
-        (0, "", Icon::Computer),
+        (MENU_ABOUT, "About This PC", Icon::Sign(signs::Sign::Screen)),
+        (0, "", Icon::Sign(signs::Sign::Screen)),
         (MENU_SETTINGS, "System Settings…", Icon::Gear),
         (MENU_STORE, "Microsoft Store", Icon::Store),
-        (MENU_MACBAR_SETTINGS, "Macbar Settings…", Icon::Macbar),
-        (MENU_BAR_ITEMS, "Choose Top Bar Icons…", Icon::Switches),
+        (
+            MENU_MACBAR_SETTINGS,
+            "Macbar Settings…",
+            Icon::Sign(signs::Sign::Anchor),
+        ),
+        (
+            MENU_BAR_ITEMS,
+            "Choose Top Bar Icons…",
+            Icon::Sign(signs::Sign::Sliders),
+        ),
         (MENU_TASK_MANAGER, "Task Manager…", Icon::Activity),
-        (0, "", Icon::Computer),
-        (MENU_SLEEP, "Sleep", Icon::Moon),
-        (MENU_RESTART, "Restart…", Icon::Restart),
-        (MENU_SHUT_DOWN, "Shut Down…", Icon::Power),
-        (0, "", Icon::Computer),
-        (MENU_LOCK, "Lock Screen", Icon::Lock),
-        (MENU_LOG_OUT, "Log Out…", Icon::Person),
+        (0, "", Icon::Sign(signs::Sign::Screen)),
+        (MENU_SLEEP, "Sleep", Icon::Sign(signs::Sign::Moon)),
+        (MENU_RESTART, "Restart…", Icon::Sign(signs::Sign::Restart)),
+        (MENU_SHUT_DOWN, "Shut Down…", Icon::Sign(signs::Sign::Power)),
+        (0, "", Icon::Sign(signs::Sign::Screen)),
+        (MENU_LOCK, "Lock Screen", Icon::Sign(signs::Sign::Lock)),
+        (MENU_LOG_OUT, "Log Out…", Icon::Sign(signs::Sign::Person)),
     ];
     let recent = with_dock(|d| d.settings.recent_count > 0).unwrap_or(false);
     let force_quit = with_dock(|d| d.settings.has(Feature::ForceQuitWindow)).unwrap_or(false);
@@ -8726,7 +8784,7 @@ fn system_menu(hwnd: HWND) {
         if id == MENU_TASK_MANAGER && recent {
             menu.separator();
             let item = menu.submenu("Recent Items", std::mem::take(&mut recent_menu));
-            item.icon(Icon::Clock);
+            item.icon(Icon::Sign(signs::Sign::Clock));
         }
         if id == MENU_TASK_MANAGER && force_quit {
             menu.separator();

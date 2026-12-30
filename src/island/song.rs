@@ -28,8 +28,8 @@ use windows::core::{BOOL, GUID};
 
 use super::{
     ART_INSET, Action, COVER, COVER_INSET, Content, GROWN, Island, Kind, LIFT, Pill, Rest, SECOND,
-    SMALL_TEXT, Song, TALL, TEXT, WHITE, between, buttons, colour, draw_transport, round_line,
-    triangle,
+    SMALL_TEXT, Song, TALL, TEXT, TITLE_TEXT, WHITE, between, buttons, colour, draw_transport,
+    round_line, triangle,
 };
 use crate::media::{self, Command, NowPlaying, Offers, Timeline};
 use crate::render::{Canvas, blit, circle, fill_rounded, paint, tinted};
@@ -73,11 +73,16 @@ const SOUND_INSET_GROWN: f32 = 22.0;
 const SOUND_GROWS: f32 = 1.35;
 /// How tall the pill grows with a progress line, and the middles of the line and the buttons.
 const TALL_WITH_LINE: f32 = 138.0;
-const LINE: f32 = 86.0;
-const BUTTONS: f32 = 113.0;
+const LINE: f32 = 85.0;
+const BUTTONS: f32 = 116.0;
+/// How far apart the buttons are.
+const BUTTON_STEP: f32 = 46.0;
 /// How far from the pill's sides the times stand, and their size.
-const SIDE: f32 = 18.0;
+const SIDE: f32 = 19.0;
 const TIME_TEXT: f32 = 11.0;
+/// The line's thickness, and the radius of the knob on it.
+const THICK: f32 = 4.0;
+const KNOB: f32 = 5.0;
 /// Longer than this it's a broadcast without an end, and has no line.
 const LONGEST: f64 = 24.0 * 3600.0;
 /// How far a skip goes, in seconds.
@@ -698,7 +703,7 @@ impl Island {
         ];
         if self.play.timeline.is_some() {
             let middle = self.grown / 2.0;
-            let places = [middle - 56.0, middle, middle + 56.0];
+            let places = [middle - BUTTON_STEP, middle, middle + BUTTON_STEP];
             let row = row.into_iter().zip(places);
             row.filter_map(|(action, x)| Some((action?, x, BUTTONS, 17.0)))
                 .collect()
@@ -716,7 +721,7 @@ impl Island {
     /// The room for the times left and right of the line, which starts and ends at these.
     fn line(&self) -> (f32, f32) {
         let hours = self.play.timeline.is_some_and(|t| t.length >= 3600.0);
-        let time = if hours { 54.0 } else { 42.0 };
+        let time = if hours { 48.0 } else { 34.0 };
         (SIDE + time, self.grown - SIDE - time)
     }
 
@@ -995,12 +1000,13 @@ impl Island {
             Some(_) => COVER_INSET + COVER / 2.0,
             None => pill.height / 2.0 / s,
         };
+        let title = song.now.title.as_str();
         let lines = if song.now.artist.trim().is_empty() {
-            [(song.now.title.as_str(), TEXT, true, middle, 1.0)].to_vec()
+            [(title, TITLE_TEXT, true, middle, 1.0)].to_vec()
         } else {
             [
-                (song.now.title.as_str(), TEXT, true, middle - 9.0, 1.0),
-                (&song.now.artist, SMALL_TEXT, false, middle + 9.0, SECOND),
+                (title, TITLE_TEXT, true, middle - 9.0, 1.0),
+                (&song.now.artist, SMALL_TEXT, false, middle + 11.0, SECOND),
             ]
             .to_vec()
         };
@@ -1011,7 +1017,7 @@ impl Island {
             }
         }
         if let Some(timeline) = line {
-            self.paint_line(canvas, song, pill, timeline);
+            self.paint_line(canvas, pill, timeline);
         }
         // Those beside the words keep to the pill's right end as it moves, those under the line
         // to its middle.
@@ -1043,22 +1049,22 @@ impl Island {
     }
 
     /// The line, with the time gone before it and the time left after it.
-    fn paint_line(&self, canvas: &mut Pixmap, song: &Song, pill: &Pill, timeline: Timeline) {
+    fn paint_line(&self, canvas: &mut Pixmap, pill: &Pill, timeline: Timeline) {
         let s = self.scale;
         let (from, to) = self.line();
         let off = pill.left + (pill.width - self.grown * s) / 2.0;
         let held = self.play.dragging.is_some() || self.hovered == Some(Action::Line);
-        let thick = if held { 6.0 } else { 4.0 } * s;
         let elapsed = self.elapsed();
-        let share = (elapsed / timeline.length) as f32;
-        let place = (
-            off + from * s,
-            LINE * s - thick / 2.0,
-            (to - from) * s,
-            thick,
-        );
-        let inks = (colour((255, 255, 255), 0.22), colour(song.tint, 1.0));
+        let share = (elapsed / timeline.length).clamp(0.0, 1.0) as f32;
+        let (x, wide, thick) = (off + from * s, (to - from) * s, THICK * s);
+        let place = (x, LINE * s - thick / 2.0, wide, thick);
+        let inks = (colour((255, 255, 255), 0.27), WHITE);
         crate::player::draw_bar(canvas, place, share, inks);
+        // Only a song that can be sought in has something to take hold of.
+        if timeline.can_seek {
+            let r = if held { KNOB + 1.0 } else { KNOB } * s;
+            circle(canvas, x + wide * share, LINE * s, r, WHITE);
+        }
         let (gone, left) = crate::player::times(elapsed, timeline.length);
         let sides = [(gone, SIDE, false), (left, self.grown - SIDE, true)];
         for (time, x, ends) in sides {
@@ -1673,6 +1679,68 @@ pub(super) mod tests {
         settle(&mut island);
         assert_eq!(island.main.as_ref().unwrap().kind(), Kind::Call);
         assert_eq!(island.play.pace, None, "its bars aren't there to be seen");
+    }
+
+    /// Draws the island beside the design's.
+    #[test]
+    #[ignore = "writes target/coast/island-*.png"]
+    fn preview_design() {
+        crate::theme::set_dark(false);
+        let s = 1.25;
+        let art = crate::reference::part("island-light", (606, 21, 68, 68));
+        let playing = NowPlaying {
+            title: "Afterglow".to_owned(),
+            artist: "Pacific Avenue".to_owned(),
+            art: art.map(Arc::new),
+            ..song(true)
+        };
+        use super::super::{Icon, Task, notice};
+        use std::rc::Rc;
+        let show = |name: &str, reference: &str, island: Island| {
+            if let Some((picture, x, y)) = island.landed() {
+                let at = (x as i32, y as i32);
+                crate::reference::compare(name, reference, &picture, at, &[]);
+            }
+        };
+        let mut small = island(s);
+        small.set_song(Some(playing.clone()));
+        tell(&mut small, None, None, open());
+        settle(&mut small);
+        said(&mut small);
+        show("island-music", "desk", small);
+        let mut grown = island(s);
+        let line = Timeline::reported(86.0, 243.0, true, true);
+        hear(&mut grown, Some(line), ALL);
+        grown.set_song(Some(playing));
+        tell(&mut grown, None, None, open());
+        settle(&mut grown);
+        said(&mut grown);
+        point(&mut grown, 0.0, 12.0);
+        show("island-grown", "island", grown);
+        let mut timer = island(s);
+        let left = Some(("12:08".to_owned(), false));
+        tell(&mut timer, None, left, open());
+        show("island-timer", "islandtimer", timer);
+        let mut copy = island(s);
+        let icon = crate::reference::part("islandcopy-light", (746, 7, 21, 21));
+        copy.set_task(Some(Task {
+            name: "File Pilot".to_owned(),
+            icon: Some(Rc::new(Icon {
+                small: icon,
+                large: None,
+            })),
+            done: 75,
+            state: crate::badges::State::Normal,
+        }));
+        tell(&mut copy, None, None, open());
+        show("island-copy", "islandcopy", copy);
+        let mut loud = island(s);
+        loud.show_notice(notice::Notice::Volume(crate::volume::Level {
+            percent: 42,
+            muted: false,
+        }));
+        tell(&mut loud, None, None, open());
+        show("island-volume", "islandvolume", loud);
     }
 
     /// Draws every form a song has, over a dark menu bar and a light one.

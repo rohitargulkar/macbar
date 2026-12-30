@@ -111,8 +111,6 @@ struct State {
     apps: bool,
     /// Under the grid's panel.
     glass: RefCell<crate::glass::Glass>,
-    /// What was on the screen where the grid opened, which its edge bends.
-    behind: Option<crate::lens::Picture>,
     coming: crate::fade::Coming,
     /// What the button went down on.
     pressed: Option<Target>,
@@ -221,34 +219,11 @@ fn open(
         answer: None,
         apps,
         glass: RefCell::new(crate::glass::Glass::new(crate::glass::PANEL)),
-        behind: None,
         coming: Default::default(),
         pressed: None,
     };
     state.lay_out(anchor);
     state.surface = Surface::new(state.size.0 as u32, state.size.1 as u32);
-    // Before the grid shows; a fan or a list has no panel to bend.
-    if view == View::Grid && crate::lens::on() {
-        let m = state.px(MARGIN);
-        let flat = crate::lens::over_app(rect(
-            state.position.x as f32 + m,
-            state.position.y as f32 + m,
-            state.size.0 as f32 - 2.0 * m,
-            state.size.1 as f32 - 2.0 * m,
-        ));
-        state.glass.borrow_mut().set_flat(flat);
-        let area = crate::lens::widened(rect(
-            state.position.x as f32,
-            state.position.y as f32,
-            state.size.0 as f32,
-            state.size.1 as f32,
-        ));
-        state.behind = if flat {
-            None
-        } else {
-            crate::lens::behind_over_dock(area)
-        };
-    }
     state.coming.start(hwnd);
     state.draw();
     crate::win::raise(hwnd, SWP_SHOWWINDOW);
@@ -425,19 +400,7 @@ impl State {
 
     fn draw(&self) {
         let Some(surface) = &self.surface else { return };
-        if let Some(mut canvas) = self.render() {
-            if let Some(behind) = &self.behind {
-                let m = self.px(MARGIN);
-                let bar = crate::glass::Bar {
-                    left: m,
-                    top: m,
-                    width: self.size.0 as f32 - 2.0 * m,
-                    height: self.size.1 as f32 - 2.0 * m,
-                    radius: self.px(CARD_RADIUS),
-                };
-                let style = crate::lens::PANEL;
-                crate::lens::paint(&mut canvas, behind, self.position, &bar, style, self.scale);
-            }
+        if let Some(canvas) = self.render() {
             surface.present_faded(self.hwnd, &canvas, self.position, self.coming.alpha());
             if self.view == View::Grid {
                 let m = self.px(MARGIN);
@@ -801,7 +764,6 @@ mod tests {
                 _ => FAN_ICON,
             };
             let mut state = State {
-                behind: None,
                 coming: Default::default(),
                 pressed: None,
                 hwnd: HWND::default(),

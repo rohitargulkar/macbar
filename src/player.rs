@@ -10,7 +10,7 @@ use std::cell::RefCell;
 
 use tiny_skia::{Color, Pixmap};
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
 use windows::Win32::UI::Shell::{SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
@@ -68,10 +68,6 @@ struct State {
     dragging: Option<f32>,
     done: bool,
     glass: crate::glass::Glass,
-    /// It opened over an app: its glass is flat.
-    flat: bool,
-    /// What was on the screen where the panel opened, which its glass bends.
-    behind: Option<crate::lens::Picture>,
     coming: crate::fade::Coming,
 }
 
@@ -111,19 +107,9 @@ pub fn show(anchor: POINT) {
         dragging: None,
         done: false,
         glass: crate::glass::Glass::new(crate::glass::PANEL),
-        flat: false,
-        behind: None,
         coming: Default::default(),
     };
     state.lay_out();
-    // Before anything of the panel shows.
-    if crate::lens::on() {
-        state.flat = crate::lens::over_app(state.outline());
-        if !state.flat {
-            let area = crate::lens::widened(state.outline());
-            state.behind = crate::lens::behind(area, crate::lens::PANEL);
-        }
-    }
     state.coming.start(hwnd);
     state.draw();
     crate::win::raise(hwnd, SWP_SHOWWINDOW);
@@ -197,7 +183,7 @@ fn clock(seconds: i64) -> String {
 /// by a progress bar.
 pub fn times(elapsed: f64, length: f64) -> (String, String) {
     let gone = elapsed as i64;
-    let left = format!("-{}", clock((length as i64 - gone).max(0)));
+    let left = format!("\u{2212}{}", clock((length as i64 - gone).max(0)));
     (clock(gone), left)
 }
 
@@ -223,19 +209,6 @@ impl State {
 
     fn height(&self) -> f32 {
         if self.timeline.is_some() { TALL } else { SHORT }
-    }
-
-    /// The panel itself on the screen, without the room for its shadow.
-    fn outline(&self) -> RECT {
-        let m = self.px(MARGIN).round() as i32;
-        let left = self.position.x + m;
-        let top = self.position.y + m;
-        RECT {
-            left,
-            top,
-            right: left + self.px(WIDTH).round() as i32,
-            bottom: top + self.px(self.height()).round() as i32,
-        }
     }
 
     /// Sizes the window and hangs it under the anchor, kept on the anchor's screen.
@@ -356,7 +329,7 @@ impl State {
 
     fn draw(&mut self) {
         self.second = self.elapsed() as i64;
-        let Some(mut canvas) = self.render() else {
+        let Some(canvas) = self.render() else {
             return;
         };
         let Some(surface) = &self.surface else { return };
@@ -367,13 +340,8 @@ impl State {
             height: self.px(self.height()),
             radius: self.px(RADIUS),
         };
-        if let Some(behind) = &self.behind {
-            let style = crate::lens::PANEL;
-            crate::lens::paint(&mut canvas, behind, self.position, &bar, style, self.scale);
-        }
         surface.present_faded(self.hwnd, &canvas, self.position, self.coming.alpha());
         let size = (canvas.width(), canvas.height());
-        self.glass.set_flat(self.flat);
         self.glass.sync_panel(self.hwnd, self.position, size, bar);
         self.glass.fade(self.coming.opacity());
     }

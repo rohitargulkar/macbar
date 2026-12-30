@@ -10,9 +10,11 @@ pub enum Sign {
     Anchor,
     Bin,
     Bluetooth,
+    Calculator,
     Check,
     Clock,
     Close,
+    Code,
     Convert,
     Dark,
     /// A dial without its hand.
@@ -20,6 +22,7 @@ pub enum Sign {
     Edit,
     Enter,
     File,
+    Film,
     Folder,
     Gauge,
     Headphones,
@@ -35,6 +38,7 @@ pub enum Sign {
     Note,
     Pause,
     Person,
+    Picture,
     Play,
     Power,
     Previous,
@@ -60,15 +64,20 @@ impl Sign {
             }
             Sign::Bin => "M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
             Sign::Bluetooth => "M6 7l12 10-6 5V2l6 5L6 17",
+            Sign::Calculator => {
+                "M5 2h14v20H5ZM8.5 6h7v3h-7ZM8.5 13.5h.1m3.3 0h.1m3.3 0h.1M8.5 17.5h.1m3.3 0h.1m3.3 0h.1"
+            }
             Sign::Check => "M4 12l5 5L20 6",
             Sign::Clock => "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 6v6l4 2",
             Sign::Close => "M6 6l12 12M18 6 6 18",
+            Sign::Code => "M8 8l-5 4 5 4m8-8 5 4-5 4m-3-11-2 14",
             Sign::Convert => "M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5",
             Sign::Dark => "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 3v18",
             Sign::Dial => "M4 18a10 10 0 1 1 16 0Z",
             Sign::Edit => "M3 21l1-5L17 3l4 4L8 20ZM14 6l4 4",
             Sign::Enter => "M20 5v9H4m5-5-5 5 5 5",
             Sign::File => "M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6m-6 4h5",
+            Sign::Film => "M2 5h20v14H2ZM10 9l5 3-5 3Z",
             Sign::Folder => "M2 6q0-2 2-2h5l2 3h9q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20",
             Sign::Gauge => "M4 18a10 10 0 1 1 16 0ZM12 14l5-6",
             Sign::Headphones => {
@@ -90,6 +99,9 @@ impl Sign {
             }
             Sign::Pause => "M5 4h5v16H5zm9 0h5v16h-5z",
             Sign::Person => "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21q0-7 8-7t8 7",
+            Sign::Picture => {
+                "M3 4h18v16H3ZM3 16l5-5 5 5 3-3 5 5M17 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"
+            }
             Sign::Play => "M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z",
             Sign::Power => "M12 2v9M6 5a9 9 0 1 0 12 0",
             Sign::Previous => "M11 12l10-7v14zM2 12l10-7v14Z",
@@ -288,7 +300,11 @@ fn arc(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), r: f32, large: 
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 42] = [
+    const ALL: [Sign; 46] = [
+        Sign::Calculator,
+        Sign::Code,
+        Sign::Film,
+        Sign::Picture,
         Sign::Anchor,
         Sign::Bin,
         Sign::Bluetooth,

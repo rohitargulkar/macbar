@@ -45,6 +45,18 @@ impl Rates {
         self.each.get(code).copied()
     }
 
+    /// The day they're of, as "Dec 29".
+    pub fn day(&self) -> String {
+        const MONTHS: [&str; 12] = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ];
+        let mut parts = self.date.split('-').skip(1).map(str::parse::<usize>);
+        match (parts.next(), parts.next()) {
+            (Some(Ok(month @ 1..=12)), Some(Ok(day))) => format!("{} {day}", MONTHS[month - 1]),
+            _ => self.date.clone(),
+        }
+    }
+
     /// Reads the file they're kept in.
     pub fn parse(text: &str) -> Option<Self> {
         let mut rates = Self {

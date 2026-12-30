@@ -33,8 +33,6 @@ pub struct Preview {
     size: (u32, u32),
     surface: Option<Surface>,
     glass: std::cell::RefCell<crate::glass::Glass>,
-    /// The strip of screen above the Dock as the panel opened, which its edge bends.
-    behind: Option<crate::lens::Picture>,
 }
 
 /// One window in the panel.
@@ -91,7 +89,6 @@ impl Preview {
             position: POINT::default(),
             size: (0, 0),
             surface: None,
-            behind: None,
             glass: std::cell::RefCell::new(crate::glass::Glass::new(crate::glass::PANEL)),
         }
     }
@@ -156,48 +153,9 @@ impl Preview {
                 centred(anchor.y, height, screen.top, screen.bottom),
             ),
         };
-        let bottom = top + height as i32;
+
         self.position = POINT { x: left, y: top };
         self.size = (width, height);
-        // As the panel opens, before anything of it shows. It then slides from icon to icon,
-        // so the picture takes the screen's whole width, and the height of full-size cards.
-        if self.app.is_none() && crate::lens::on() {
-            let flat = crate::lens::over_app(windows::Win32::Foundation::RECT {
-                left,
-                top: self.position.y,
-                right: left + width as i32,
-                bottom,
-            });
-            self.glass.borrow_mut().set_flat(flat);
-            let full = Metrics::new(self.scale);
-            let tallest = (2.0 * full.pad + full.title + full.title_gap + full.height).ceil();
-            // Down a side the panel slides up and down, not across.
-            let area = crate::lens::widened(if side.vertical() {
-                let widest = width.max((5.0 * full.width) as u32) as i32;
-                let (left, right) = match side {
-                    DockSide::Right => (anchor.x - widest, anchor.x),
-                    _ => (anchor.x, anchor.x + widest),
-                };
-                windows::Win32::Foundation::RECT {
-                    left: left.max(screen.left),
-                    top: screen.top,
-                    right: right.min(screen.right),
-                    bottom: screen.bottom,
-                }
-            } else {
-                windows::Win32::Foundation::RECT {
-                    left: screen.left,
-                    top: bottom - tallest as i32,
-                    right: screen.right,
-                    bottom,
-                }
-            });
-            self.behind = if flat {
-                None
-            } else {
-                crate::lens::behind_over_dock(area)
-            };
-        }
         self.app = Some(app);
         self.hovered = None;
 
@@ -243,7 +201,6 @@ impl Preview {
         self.cards.clear();
         self.app = None;
         self.hovered = None;
-        self.behind = None;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
@@ -466,10 +423,6 @@ impl Preview {
             height: height as f32,
             radius: m.radius,
         };
-        if let Some(behind) = &self.behind {
-            let style = crate::lens::PANEL;
-            crate::lens::paint(&mut canvas, behind, self.position, &bar, style, self.scale);
-        }
         surface.present(self.hwnd, &canvas, self.position);
         self.glass
             .borrow_mut()

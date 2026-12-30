@@ -118,8 +118,6 @@ struct State {
     /// Where the row of icons starts, centring it when the window list is wider.
     icons_left: f32,
     list: Option<WindowList>,
-    /// What was on the screen as the switcher showed, which its edge bends.
-    behind: Option<crate::lens::Picture>,
 }
 
 thread_local! {
@@ -166,7 +164,6 @@ pub fn start(entries: Vec<Entry>, backwards: bool) {
         size: (0, 0),
         icons_left: 0.0,
         list: None,
-        behind: None,
     };
     state.lay_out();
     STATE.with_borrow_mut(|s| *s = Some(state));
@@ -398,31 +395,6 @@ impl State {
             return;
         }
         self.shown = true;
-        // Before it shows. A list of windows makes it wider and taller, so the picture takes
-        // the room for one, over the whole height of the screen.
-        if crate::lens::on() {
-            let m = self.px(MARGIN) as i32;
-            let flat = crate::lens::over_app(RECT {
-                left: self.position.x + m,
-                top: self.position.y + m,
-                right: self.position.x + self.size.0 as i32 - m,
-                bottom: self.position.y + self.size.1 as i32 - m,
-            });
-            GLASS.with_borrow_mut(|glass| glass.set_flat(flat));
-            let width = self.size.0.max(self.px(LIST_W + 2.0 * MARGIN) as i32);
-            let left = (self.screen.left + self.screen.right - width) / 2;
-            let area = crate::lens::widened(RECT {
-                left,
-                top: self.screen.top,
-                right: left + width,
-                bottom: self.screen.bottom,
-            });
-            self.behind = if flat {
-                None
-            } else {
-                crate::lens::behind(area, crate::lens::PANEL)
-            };
-        }
         self.draw();
         crate::win::raise(self.hwnd, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         GLASS.with_borrow(|glass| glass.restack(self.hwnd));
@@ -432,7 +404,7 @@ impl State {
         if !self.shown {
             return;
         }
-        let (Some(surface), Some(mut canvas)) = (&self.surface, self.render()) else {
+        let (Some(surface), Some(canvas)) = (&self.surface, self.render()) else {
             return;
         };
         let m = self.px(MARGIN);
@@ -443,10 +415,6 @@ impl State {
             height: self.size.1 as f32 - 2.0 * m,
             radius: 18.0 * self.scale,
         };
-        if let Some(behind) = &self.behind {
-            let style = crate::lens::PANEL;
-            crate::lens::paint(&mut canvas, behind, self.position, &bar, style, self.scale);
-        }
         surface.present(self.hwnd, &canvas, self.position);
         let size = (canvas.width(), canvas.height());
         GLASS.with_borrow_mut(|glass| glass.sync_panel(self.hwnd, self.position, size, bar));
@@ -649,7 +617,6 @@ mod tests {
 
     fn state(count: usize, screen_width: i32) -> State {
         let mut state = State {
-            behind: None,
             hwnd: HWND::default(),
             entries: (0..count)
                 .map(|i| Entry {

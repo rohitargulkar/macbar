@@ -27,18 +27,18 @@ const LOW: [u8; 2] = [20, 10];
 /// At rest, in units: where a sign's middle is, where what's beside it starts, how far the text
 /// keeps from the pill's end, and the room for "100%", which is kept whatever the number so the
 /// line beside it doesn't twitch.
-const SIGN: f32 = 17.0;
-const FROM: f32 = 31.0;
+const SIGN: f32 = 17.5;
+const FROM: f32 = 35.0;
 const END: f32 = 10.0;
-const PERCENT: f32 = 35.0;
+const PERCENT: f32 = 30.0;
 /// A device's name isn't cut shorter than this for its charge, nor shown any shorter.
-const NAME_LEAST: f32 = 48.0;
+const NAME_LEAST: f32 = 44.0;
 /// The volume's pill, its line's thickness, and the least a line is worth drawing in.
-const VOLUME_WIDE: f32 = 196.0;
-const LINE: f32 = 5.0;
+const VOLUME_WIDE: f32 = 150.0;
+const LINE: f32 = 4.0;
 const LINE_LEAST: f32 = 18.0;
 /// The other pills that say only a word or a number.
-const WIDE: f32 = 124.0;
+const WIDE: f32 = super::FIGURE;
 /// The most a device's name asks for.
 const NAME: f32 = 170.0;
 /// Grown, where a sign's middle is, how much bigger it is, and where the rest starts and ends.
@@ -395,7 +395,7 @@ impl Island {
         let (middle, right) = (TALL / 2.0 * s, pill.left + pill.width);
         let end = (right - END * s, middle);
         let at_end = |canvas: &mut Pixmap, text: &str, ink, opacity| {
-            if let Some(words) = self.words(text, TEXT, true, 80.0) {
+            if let Some(words) = self.words(text, SMALL_TEXT, true, 80.0) {
                 self.write(canvas, &words, end, true, Some(ink), opacity);
             }
         };
@@ -493,7 +493,7 @@ impl Island {
         // On whole pixels, so its edges are sharp.
         let (from, thick) = (from.round(), thick.round().max(2.0));
         let (wide, top) = (to.round() - from, (cy - thick / 2.0).round());
-        let track = colour(PLAIN, 0.24);
+        let track = colour(PLAIN, 0.25);
         fill_rounded(canvas, from, top, wide, thick, thick / 2.0, track);
         let full = wide * share.clamp(0.0, 1.0);
         if full >= 0.5 {
@@ -1008,6 +1008,7 @@ pub mod tests {
         settle(&mut island);
         let (x, y) = at(&island, 0.0, 12.0);
         island.point_at(x, y);
+        island.stay();
         assert!(time_is_up(&mut island).is_some());
         island.leave();
         assert!(island.notices.showing().is_none());

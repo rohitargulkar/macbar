@@ -14,7 +14,7 @@ pub fn compare(
     reference: &str,
     panel: &Pixmap,
     (x, y): (i32, i32),
-    sheets: &[(Bar, crate::glass::Look, bool)],
+    sheets: &[(Bar, crate::glass::Look)],
 ) {
     let look = if crate::theme::dark() {
         "dark"
@@ -28,8 +28,8 @@ pub fn compare(
         plain.fill(Color::from_rgba8(96, 132, 160, 255));
         plain
     });
-    for (bar, look, flat) in sheets {
-        glass(&mut screen, (x, y), bar, *look, *flat);
+    for (bar, look) in sheets {
+        glass(&mut screen, (x, y), bar, *look);
     }
     screen.draw_pixmap(
         x,
@@ -81,7 +81,7 @@ pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
 
 /// Draws on `screen` what Windows does for a panel's glass: a shadow, what's behind blurred with
 /// its colours lifted, the tint and the edge.
-fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass::Look, flat: bool) {
+fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass::Look) {
     let (left, top) = (x as f32 + bar.left, y as f32 + bar.top);
     let (w, h, r) = (bar.width, bar.height, bar.radius);
     let blurred = blur(screen, look.saturation);
@@ -104,16 +104,13 @@ fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass:
         Transform::identity(),
         Some(&mask),
     );
-    let tint = if flat {
-        crate::glass::FLAT_TINT
-    } else {
-        look.tint
-    };
+    let tint = look.tint;
     let tint = crate::theme::rgba(tint.0, tint.1);
     crate::render::fill_rounded(screen, left, top, w, h, r, tint);
     if look.rim {
         let edge = crate::render::rounded_rect(left + 0.5, top + 0.5, w - 1.0, h - 1.0, r).unwrap();
-        let rim = crate::theme::rgba([255, 255, 255, 70], [255, 255, 255, 191]);
+        let (on_dark, on_light) = crate::glass::RIM;
+        let rim = crate::theme::rgba([255, 255, 255, on_dark], [255, 255, 255, on_light]);
         let line = tiny_skia::Stroke::default();
         let paint = crate::render::paint(rim);
         screen.stroke_path(&edge, &paint, &line, Transform::identity(), None);

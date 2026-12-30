@@ -23,21 +23,32 @@ use windows::core::w;
 
 use crate::render::Canvas;
 use crate::render::rounded_rect;
+use crate::signs::Sign;
 use crate::surface::Surface;
 use crate::text;
 
 /// Sizes at 100% scaling, as macOS's menus have them. The panel's corners:
 const RADIUS: f32 = crate::design::MENU_RADIUS;
 /// The room between the panel's edge and its rows.
-const PAD: f32 = 5.0;
+const PAD: f32 = 6.0;
 /// The marked row's corners, which turn round the same points as the panel's.
-const MARK_RADIUS: f32 = RADIUS - PAD;
-const ROW: f32 = 24.0;
+const MARK_RADIUS: f32 = crate::design::ITEM_RADIUS;
+const ROW: f32 = 29.0;
 /// A device's or network's row, with room for its disc.
-const BADGE_ROW: f32 = 30.0;
+const BADGE_ROW: f32 = 34.0;
+/// The menu's name, and that with a switch or a slider.
+const TITLE_ROW: f32 = 31.0;
+const CONTROL_ROW: f32 = 34.0;
 const SEPARATOR: f32 = 11.0;
-/// From a row's edge to the words of titles and headings, and to the ends of separators.
-const INDENT: f32 = 8.0;
+/// From a row's edge to its icon and to the words of titles and headings, and to the ends of
+/// separators.
+const INDENT: f32 = 11.0;
+const RULE: f32 = 9.0;
+/// An icon's size, and from the row's edge to the words after it.
+const ICON: f32 = 16.0;
+const WORDS: f32 = INDENT + ICON + 10.0;
+/// The least a menu with icons is across, and one without.
+const LEAST: (f32, f32) = (258.0, 150.0);
 /// The arrow at an end of a menu that's taller than its room, in place of the rows past it.
 const ARROW: f32 = 18.0;
 /// How far the wheel turns to scroll such a menu by a row: a notch, 120, is three.
@@ -104,28 +115,13 @@ pub struct Item {
 /// A small line drawing to the left of an item's name, as macOS's menus have.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Icon {
-    /// A screen on a stand.
-    Computer,
     Gear,
     /// A shopping bag, for Microsoft Store.
     Store,
-    /// Macbar's mark, an anchor.
-    Macbar,
     /// A pulse line, for Task Manager.
     Activity,
-    Moon,
-    /// A circling arrow.
-    Restart,
-    Power,
-    Lock,
-    /// A person in a circle.
-    Person,
-    /// A clock face, for Recent Items.
-    Clock,
     /// A cross in a circle, for Force Quit.
     ForceQuit,
-    Speaker,
-    Headphones,
     /// A Bluetooth device, by what it is.
     Device(crate::devices::Kind),
     Globe,
@@ -134,15 +130,8 @@ pub enum Icon {
     Trophy,
     /// The Wi-Fi mark with this many of its three bars lit.
     Wifi(usize),
-    /// Two switches, for choosing the menu bar's items.
-    Switches,
-    /// Lines of text, for words copied.
-    Lines,
-    /// A circle half light and half dark.
-    Halves,
-    Bin,
-    /// The corners of a frame, for a screenshot.
-    Frame,
+    /// One of the signs Control Center and Spotlight have.
+    Sign(Sign),
 }
 
 impl Item {
@@ -209,19 +198,31 @@ impl Item {
         self
     }
 
-    /// Where its picture starts, from the row's left: past the check mark, if it can have both.
-    fn picture_at(&self) -> f32 {
-        if self.change.is_some() { 24.0 } else { 4.0 }
+    /// Whether it has something in front of its words.
+    fn leads(&self) -> bool {
+        self.badge
+            || self.icon.is_some()
+            || self.picture.is_some()
+            || self.change.is_some()
+            || self.checked.get()
     }
 
-    /// Where its words start.
-    fn words_at(&self) -> f32 {
+    /// Where its picture starts, from the row's left: past the check mark, if it can have both.
+    fn picture_at(&self) -> f32 {
+        INDENT + if self.change.is_some() { 24.0 } else { 0.0 }
+    }
+
+    /// Where its words start, in a menu some of whose items have an icon or a check mark, or
+    /// one without.
+    fn words_at(&self, led: bool) -> f32 {
         if self.badge {
-            36.0
+            WORDS + 6.0
         } else if self.change.is_some() && self.picture.is_some() {
-            46.0
+            WORDS + 24.0
+        } else if led {
+            WORDS
         } else {
-            24.0
+            INDENT
         }
     }
 }
@@ -233,6 +234,13 @@ impl Menu {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Whether some of its items have an icon or a check mark, which the words of all stand
+    /// clear of.
+    fn led(&self) -> bool {
+        let leads = |entry: &Entry| matches!(entry, Entry::Item(item) if item.leads());
+        self.entries.iter().any(leads)
     }
 
     pub fn title(&mut self, text: impl Into<String>) {
@@ -779,8 +787,6 @@ struct Level<'a> {
     from: Option<usize>,
     surface: Option<Surface>,
     glass: std::cell::RefCell<crate::glass::Glass>,
-    /// What was on the screen where the menu opened, which its edge bends.
-    behind: Option<crate::lens::Picture>,
 }
 
 impl<'a> Level<'a> {
@@ -795,6 +801,7 @@ impl<'a> Level<'a> {
         let mut shortcuts = std::collections::HashMap::new();
         let mut widest = 0;
         let mut y = px(PAD);
+        let led = menu.led();
         for entry in &menu.entries {
             match entry {
                 Entry::Item(item) => {
@@ -802,14 +809,15 @@ impl<'a> Level<'a> {
                     let room = if item.badge { 230.0 } else { 420.0 };
                     let rendered = text::render(&item.text, &style, px(room) as u32);
                     // A disc takes more room than a check mark, across and down.
-                    let (indent, h) = if item.badge {
-                        (px(10.0), px(BADGE_ROW))
-                    } else {
-                        (px(item.words_at() - 24.0), px(ROW))
-                    };
+                    let h = px(if item.badge { BADGE_ROW } else { ROW });
+                    let indent = px(item.words_at(led));
                     let mut indent = indent + if item.lock { px(20.0) } else { 0 };
+                    let small = text::Style {
+                        size: crate::design::LABEL_TEXT * scale,
+                        bold: false,
+                    };
                     if let Some(keys) = &item.shortcut
-                        && let Some((picture, used)) = text::render(keys, &style, px(160.0) as u32)
+                        && let Some((picture, used)) = text::render(keys, &small, px(160.0) as u32)
                     {
                         indent += px(28.0) + used as i32;
                         shortcuts.insert(texts.len(), (picture, used));
@@ -830,11 +838,12 @@ impl<'a> Level<'a> {
                         .as_ref()
                         .and_then(|d| text::render(d, &detail_style(scale), px(420.0) as u32))
                         .map_or(0, |(_, used)| px(24.0) + used as i32);
+                    let aside = aside + px(INDENT);
                     widest =
                         widest.max(aside + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
                     texts.push(rendered.and_then(words));
-                    heights.push(px(24.0));
-                    y += px(24.0);
+                    heights.push(px(TITLE_ROW));
+                    y += px(TITLE_ROW);
                 }
                 Entry::Switch(title, _) => {
                     let bold = text::Style {
@@ -843,15 +852,15 @@ impl<'a> Level<'a> {
                     };
                     let rendered = text::render(title, &bold, px(420.0) as u32);
                     widest = widest
-                        .max(px(60.0) + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
+                        .max(px(70.0) + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
                     texts.push(rendered.and_then(words));
-                    heights.push(px(28.0));
-                    y += px(28.0);
+                    heights.push(px(CONTROL_ROW));
+                    y += px(CONTROL_ROW);
                 }
                 Entry::Slider(_) => {
                     texts.push(None);
-                    heights.push(px(28.0));
-                    y += px(28.0);
+                    heights.push(px(CONTROL_ROW));
+                    y += px(CONTROL_ROW);
                 }
                 Entry::Separator => {
                     texts.push(None);
@@ -860,7 +869,8 @@ impl<'a> Level<'a> {
                 }
                 Entry::Heading(title) => {
                     let rendered = text::render(title, &heading_style(scale), px(420.0) as u32);
-                    widest = widest.max(rendered.as_ref().map_or(0, |(_, used)| *used as i32));
+                    let used = rendered.as_ref().map_or(0, |(_, used)| *used as i32);
+                    widest = widest.max(px(INDENT) + used);
                     texts.push(rendered.and_then(words));
                     // A little air above it, as it starts a new part of the menu.
                     let h = if y > px(PAD) { px(24.0) } else { px(20.0) };
@@ -870,7 +880,7 @@ impl<'a> Level<'a> {
                 Entry::Fold(title, _) => {
                     let rendered = text::render(title, &heading_style(scale), px(420.0) as u32);
                     widest = widest
-                        .max(px(14.0) + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
+                        .max(px(38.0) + rendered.as_ref().map_or(0, |(_, used)| *used as i32));
                     texts.push(rendered.and_then(words));
                     heights.push(px(ROW));
                     y += px(ROW);
@@ -881,9 +891,9 @@ impl<'a> Level<'a> {
             .entries
             .iter()
             .any(|e| matches!(e, Entry::Item(i) if i.submenu.is_some()));
-        let width =
-            (px(PAD) * 2 + px(24.0) + widest + px(16.0) + if has_submenu { px(14.0) } else { 0 })
-                .max(px(150.0));
+        let least = if led { LEAST.0 } else { LEAST.1 };
+        let after = px(INDENT) + if has_submenu { px(18.0) } else { 0 };
+        let width = (px(PAD) * 2 + widest + after).max(px(least));
         let slides = menu.entries.iter().any(|e| matches!(e, Entry::Slider(_)));
         let width = if slides { width.max(px(260.0)) } else { width };
         // A menu with a switch is a status menu: not a sliver while it has little to list.
@@ -917,7 +927,6 @@ impl<'a> Level<'a> {
             from,
             surface: None,
             glass: std::cell::RefCell::new(crate::glass::Glass::new(crate::glass::PANEL)),
-            behind: None,
         })
     }
 
@@ -1039,29 +1048,6 @@ impl<'a> Level<'a> {
             bottom: top + height,
         };
         self.home = top;
-        // Before the menu shows.
-        if crate::lens::on() {
-            let flat = crate::lens::over_app(self.panel);
-            self.glass.borrow_mut().set_flat(flat);
-            // With room for whatever unfolds, as it can't be looked behind once the menu is
-            // there.
-            let full = (self.heights.iter().sum::<i32>() + 2 * self.pad()).min(self.most);
-            let highest = risen(top, full, screen);
-            let area = crate::lens::widened(RECT {
-                top: highest,
-                bottom: self.panel.bottom.max(highest + full),
-                ..self.panel
-            });
-            let from = POINT {
-                x: self.panel.left,
-                y: self.panel.top,
-            };
-            self.behind = if flat {
-                None
-            } else {
-                crate::lens::behind_menu(area, from)
-            };
-        }
         self.draw();
         // Above every window, even ones that also stay on top (Task Manager).
         crate::win::raise(self.hwnd, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -1073,7 +1059,8 @@ impl<'a> Level<'a> {
         let s = self.scale;
         let (width, height) = crate::design::SWITCH;
         let (width, height) = (width * s, height * s);
-        (self.size.0 as f32 - width - 13.0 * s, width, height)
+        let end = (PAD + INDENT) * s;
+        (self.size.0 as f32 - width - end, width, height)
     }
 
     /// Flips the fold in `row`, resizing the panel to the rows left showing.
@@ -1140,8 +1127,7 @@ impl<'a> Level<'a> {
     fn on_track(&self, row: usize, pt: POINT) -> bool {
         let (left, right) = self.track();
         let x = (pt.x - self.panel.left) as f32;
-        let knob = 7.0 * self.scale;
-        self.menu.slider_at(row).is_some() && x >= left - knob && x <= right + knob
+        self.menu.slider_at(row).is_some() && x >= left && x <= right
     }
 
     /// Moves the slider in `row` to screen point `pt`.
@@ -1150,7 +1136,8 @@ impl<'a> Level<'a> {
             return;
         };
         let (left, right) = self.track();
-        let level = (((pt.x - self.panel.left) as f32 - left) / (right - left)).clamp(0.0, 1.0);
+        let x = (pt.x - self.panel.left) as f32;
+        let level = crate::design::slider_at(x, left, right - left, self.scale);
         if level != slider.level.get() {
             slider.level.set(level);
             (slider.change)(level);
@@ -1182,7 +1169,7 @@ impl<'a> Level<'a> {
     fn draw(&self) {
         let Some(surface) = &self.surface else { return };
         let (sw, sh) = surface.size();
-        let Some(mut canvas) = self.paint(sw, sh) else {
+        let Some(canvas) = self.paint(sw, sh) else {
             return;
         };
         let s = self.scale;
@@ -1198,10 +1185,6 @@ impl<'a> Level<'a> {
             height: self.size.1 as f32,
             radius: RADIUS * s,
         };
-        if let Some(behind) = &self.behind {
-            let style = crate::lens::MENU;
-            crate::lens::paint(&mut canvas, behind, position, &bar, style, s);
-        }
         surface.present(self.hwnd, &canvas, position);
         self.glass.borrow_mut().sync_panel(
             self.hwnd,
@@ -1244,7 +1227,7 @@ impl<'a> Level<'a> {
             paint.set_color(Color::from_rgba8(0, 0, 0, 1));
             canvas.fill_shape(&panel, &paint);
         } else {
-            paint.set_color(crate::theme::rgba([34, 34, 38, 236], [246, 246, 248, 236]));
+            paint.set_color(crate::theme::sheet());
             canvas.fill_shape(&panel, &paint);
             crate::render::edge(&mut canvas, &panel, 44);
         }
@@ -1270,6 +1253,7 @@ impl<'a> Level<'a> {
         // Headings are small: on light glass, half as dark as the rest would be hard to read.
         let grey = crate::theme::faint();
         let view = self.view();
+        let led = self.menu.led();
         // The arrows, where there are more rows than there's room for.
         let more = [
             (view.top > 0, view.top as f32 / 2.0, 1.0),
@@ -1294,12 +1278,12 @@ impl<'a> Level<'a> {
             match entry {
                 Entry::Separator => {
                     if let Some(rule) = tiny_skia::Rect::from_xywh(
-                        m + pad + INDENT * s,
+                        m + pad + RULE * s,
                         (mid - 0.5).round(),
-                        width - 2.0 * (pad + INDENT * s),
+                        width - 2.0 * (pad + RULE * s),
                         1.0,
                     ) {
-                        paint.set_color(crate::theme::ink(40));
+                        paint.set_color(crate::theme::line());
                         canvas.fill_rect(rule, &paint, id, None);
                     }
                 }
@@ -1426,7 +1410,7 @@ impl<'a> Level<'a> {
                         } else {
                             crate::theme::ink(if lit { 70 } else { 36 })
                         };
-                        if let Some(shape) = PathBuilder::from_circle(x + 18.0 * s, mid, 12.0 * s) {
+                        if let Some(shape) = PathBuilder::from_circle(x + 21.0 * s, mid, 12.0 * s) {
                             paint.set_color(disc);
                             canvas.fill_shape(&shape, &paint);
                         }
@@ -1435,23 +1419,15 @@ impl<'a> Level<'a> {
                             crate::render::blit_text_on(
                                 &mut canvas,
                                 &picture,
-                                x + 18.0 * s - half,
+                                x + 21.0 * s - half,
                                 mid - half,
                                 opacity,
                                 lit || item.checked.get(),
                             );
                         }
                     } else if item.checked.get() {
-                        line(
-                            &mut canvas,
-                            &[
-                                (x + 8.0 * s, mid),
-                                (x + 11.0 * s, mid + 3.5 * s),
-                                (x + 16.5 * s, mid - 4.0 * s),
-                            ],
-                            1.7 * s,
-                            ink,
-                        );
+                        let at = x + (INDENT + ICON / 2.0) * s;
+                        crate::signs::draw(&mut canvas, Sign::Check, at, mid, ICON * s, ink);
                     }
                     if let Some(picture) = &item.picture {
                         let half = picture.width() as f32 / 2.0;
@@ -1467,20 +1443,13 @@ impl<'a> Level<'a> {
                         && let Some(picture) = icon_picture(icon, s)
                     {
                         let half = picture.width() as f32 / 2.0;
-                        let (x, y) = (x + 12.0 * s - half, mid - half);
-                        crate::render::blit_text_on(
-                            &mut canvas,
-                            &picture,
-                            x,
-                            y,
-                            opacity * 0.92,
-                            lit,
-                        );
+                        let (x, y) = (x + (INDENT + ICON / 2.0) * s - half, mid - half);
+                        crate::render::blit_text_on(&mut canvas, &picture, x, y, opacity, lit);
                     }
                     if let Some(glyphs) = &self.texts[row] {
                         let (tx, ty) = (
-                            x + item.words_at() * s,
-                            (mid - glyphs.height() as f32 / 2.0).round(),
+                            x + item.words_at(led) * s,
+                            (mid - glyphs.height() as f32 / 2.0 - 0.7 * s).round(),
                         );
                         crate::render::blit_text_on(
                             &mut canvas,
@@ -1492,8 +1461,8 @@ impl<'a> Level<'a> {
                         );
                     }
                     if let Some((keys, used)) = self.shortcuts.get(&row) {
-                        let right = m + width - pad - 9.0 * s;
-                        let ty = (mid - keys.height() as f32 / 2.0).round();
+                        let right = m + width - pad - INDENT * s;
+                        let ty = (mid - keys.height() as f32 / 2.0 - 0.7 * s).round();
                         let faint = if lit { 0.85 } else { crate::theme::faint() };
                         let left = (right - *used as f32).floor();
                         crate::render::blit_text_on(
@@ -1506,7 +1475,7 @@ impl<'a> Level<'a> {
                         );
                     }
                     if item.lock
-                        && let Some(picture) = icon_picture(Icon::Lock, s * 0.85)
+                        && let Some(picture) = icon_picture(Icon::Sign(Sign::Lock), s * 0.85)
                     {
                         let half = picture.width() as f32 / 2.0;
                         crate::render::blit_text_on(
@@ -1519,17 +1488,8 @@ impl<'a> Level<'a> {
                         );
                     }
                     if item.submenu.is_some() {
-                        let right = m + width - pad - 9.0 * s;
-                        line(
-                            &mut canvas,
-                            &[
-                                (right - 3.5 * s, mid - 4.5 * s),
-                                (right + 0.5 * s, mid),
-                                (right - 3.5 * s, mid + 4.5 * s),
-                            ],
-                            1.6 * s,
-                            ink,
-                        );
+                        let at = m + width - pad - (INDENT + 6.0) * s;
+                        crate::signs::draw(&mut canvas, Sign::Right, at, mid, 12.0 * s, ink);
                     }
                 }
             }
@@ -1665,6 +1625,10 @@ pub fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
         crate::glyphs::device(&mut canvas, kind, cx, cy, s, Color::WHITE);
         return Some(canvas);
     }
+    if let Icon::Sign(sign) = icon {
+        crate::signs::draw(&mut canvas, sign, cx, cy, ICON * s, Color::WHITE);
+        return Some(canvas);
+    }
     let white = {
         let mut paint = Paint::default();
         paint.set_color(Color::WHITE);
@@ -1681,47 +1645,7 @@ pub fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
     let mut fill = PathBuilder::new();
     let mut width = 1.4;
     match icon {
-        Icon::Device(_) => {}
-        Icon::Lines => {
-            for (y, long) in [(-4.0, 5.0), (0.0, 5.0), (4.0, 1.5)] {
-                stroke.move_to(cx - 5.0 * s, cy + y * s);
-                stroke.line_to(cx + long * s, cy + y * s);
-            }
-        }
-        Icon::Halves => crate::control::draw_dark_mode(&mut canvas, cx, cy, s, Color::WHITE),
-        Icon::Bin => {
-            // The lid with its handle, and the can narrowing down.
-            stroke.move_to(cx - 5.5 * s, cy - 3.8 * s);
-            stroke.line_to(cx + 5.5 * s, cy - 3.8 * s);
-            stroke.move_to(cx - 1.8 * s, cy - 5.8 * s);
-            stroke.line_to(cx + 1.8 * s, cy - 5.8 * s);
-            stroke.move_to(cx - 4.4 * s, cy - 3.8 * s);
-            stroke.line_to(cx - 3.6 * s, cy + 6.0 * s);
-            stroke.line_to(cx + 3.6 * s, cy + 6.0 * s);
-            stroke.line_to(cx + 4.4 * s, cy - 3.8 * s);
-            for x in [-1.3, 1.3] {
-                stroke.move_to(cx + x * s, cy - 1.0 * s);
-                stroke.line_to(cx + x * s, cy + 3.4 * s);
-            }
-            width = 1.2;
-        }
-        Icon::Frame => {
-            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
-                let (out, near) = (5.8 * s, 2.6 * s);
-                stroke.move_to(cx + x * out, cy + y * near);
-                stroke.line_to(cx + x * out, cy + y * out);
-                stroke.line_to(cx + x * near, cy + y * out);
-            }
-        }
-        Icon::Computer => {
-            if let Some(screen) =
-                rounded_rect(cx - 6.0 * s, cy - 5.5 * s, 12.0 * s, 8.5 * s, 1.8 * s)
-            {
-                stroke.push_path(&screen);
-            }
-            stroke.move_to(cx - 3.0 * s, cy + 5.5 * s);
-            stroke.line_to(cx + 3.0 * s, cy + 5.5 * s);
-        }
+        Icon::Device(_) | Icon::Sign(_) => {}
         Icon::Gear => {
             // Eight square teeth around a ring with a hole.
             for i in 0..8 {
@@ -1745,10 +1669,6 @@ pub fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
             }
             crate::render::arc(&mut stroke, cx, cy - 2.5 * s, 3.0 * s, 0.0, 180.0, 16);
         }
-        Icon::Macbar => {
-            crate::glyphs::anchor(&mut canvas, cx, cy, 14.0 * s, Color::WHITE);
-        }
-        Icon::Switches => crate::glyphs::switches(&mut canvas, cx, cy, s, Color::WHITE),
         Icon::Activity => {
             let points = [
                 (-6.5, 0.0),
@@ -1762,70 +1682,6 @@ pub fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
             for (x, y) in &points[1..] {
                 stroke.line_to(cx + x * s, cy + y * s);
             }
-        }
-        Icon::Moon => {
-            if let Some(disc) = PathBuilder::from_circle(cx - 0.5 * s, cy + 0.5 * s, 6.0 * s) {
-                canvas.fill_shape(&disc, &white);
-            }
-            // Bite a smaller disc out of it.
-            if let Some(bite) = PathBuilder::from_circle(cx + 3.0 * s, cy - 2.5 * s, 5.0 * s) {
-                let clear = Paint {
-                    blend_mode: tiny_skia::BlendMode::Clear,
-                    ..Paint::default()
-                };
-                canvas.fill_shape(&bite, &clear);
-            }
-        }
-        Icon::Restart => {
-            // Round the long way from the top, ending in an arrowhead pointing on.
-            let (r, from, to) = (5.2 * s, 95.0f32, 395.0f32);
-            crate::render::arc(&mut stroke, cx, cy + 0.5 * s, r, from, to, 24);
-            let a = to.to_radians();
-            let (ex, ey) = (cx + r * a.cos(), cy + 0.5 * s - r * a.sin());
-            // Which way the arc runs at its end, and across it.
-            let (tx, ty) = (-a.sin(), -a.cos());
-            let (nx, ny) = (-ty, tx);
-            fill.move_to(ex + 2.6 * s * tx, ey + 2.6 * s * ty);
-            fill.line_to(
-                ex - 1.2 * s * tx + 3.0 * s * nx,
-                ey - 1.2 * s * ty + 3.0 * s * ny,
-            );
-            fill.line_to(
-                ex - 1.2 * s * tx - 3.0 * s * nx,
-                ey - 1.2 * s * ty - 3.0 * s * ny,
-            );
-            fill.close();
-        }
-        Icon::Power => {
-            crate::render::arc(&mut stroke, cx, cy + 0.5 * s, 5.5 * s, 125.0, 415.0, 24);
-            stroke.move_to(cx, cy - 6.5 * s);
-            stroke.line_to(cx, cy - 0.5 * s);
-            width = 1.5;
-        }
-        Icon::Lock => {
-            if let Some(body) = rounded_rect(cx - 5.0 * s, cy - 1.0 * s, 10.0 * s, 7.5 * s, 1.6 * s)
-            {
-                fill.push_path(&body);
-            }
-            stroke.move_to(cx - 3.2 * s, cy - 1.0 * s);
-            stroke.line_to(cx - 3.2 * s, cy - 3.0 * s);
-            crate::render::arc(&mut stroke, cx, cy - 3.0 * s, 3.2 * s, 180.0, 0.0, 24);
-            stroke.line_to(cx + 3.2 * s, cy - 1.0 * s);
-        }
-        Icon::Person => {
-            crate::render::arc(&mut stroke, cx, cy, 6.5 * s, 0.0, 360.0, 24);
-            if let Some(head) = PathBuilder::from_circle(cx, cy - 1.8 * s, 2.3 * s) {
-                fill.push_path(&head);
-            }
-            crate::render::arc(&mut stroke, cx, cy + 6.2 * s, 4.0 * s, 35.0, 145.0, 24);
-            width = 1.2;
-        }
-        Icon::Clock => {
-            crate::render::arc(&mut stroke, cx, cy, 6.3 * s, 0.0, 360.0, 24);
-            stroke.move_to(cx, cy - 3.8 * s);
-            stroke.line_to(cx, cy);
-            stroke.line_to(cx + 2.8 * s, cy + 1.6 * s);
-            width = 1.3;
         }
         Icon::ForceQuit => {
             crate::render::arc(&mut stroke, cx, cy, 6.3 * s, 0.0, 360.0, 24);
@@ -1903,26 +1759,6 @@ pub fn icon_picture(icon: Icon, s: f32) -> Option<Pixmap> {
             let faint = Color::from_rgba8(255, 255, 255, 90);
             crate::glyphs::wifi(&mut canvas, cx, cy, s * 0.85, bars, solid, faint);
         }
-        Icon::Speaker => {
-            fill.move_to(cx - 6.0 * s, cy - 2.2 * s);
-            fill.line_to(cx - 3.5 * s, cy - 2.2 * s);
-            fill.line_to(cx - 0.2 * s, cy - 5.2 * s);
-            fill.line_to(cx - 0.2 * s, cy + 5.2 * s);
-            fill.line_to(cx - 3.5 * s, cy + 2.2 * s);
-            fill.line_to(cx - 6.0 * s, cy + 2.2 * s);
-            fill.close();
-            crate::render::arc(&mut stroke, cx - 0.2 * s, cy, 3.2 * s, -50.0, 50.0, 12);
-            crate::render::arc(&mut stroke, cx - 0.2 * s, cy, 5.8 * s, -50.0, 50.0, 16);
-            width = 1.3;
-        }
-        Icon::Headphones => {
-            crate::render::arc(&mut stroke, cx, cy + 0.5 * s, 5.8 * s, 0.0, 180.0, 24);
-            for left in [cx - 6.6 * s, cx + 3.6 * s] {
-                if let Some(cup) = rounded_rect(left, cy, 3.0 * s, 5.5 * s, 1.4 * s) {
-                    fill.push_path(&cup);
-                }
-            }
-        }
     }
     if let Some(path) = fill.finish() {
         canvas.fill_shape(&path, &white);
@@ -1950,7 +1786,6 @@ fn register_class() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tiny_skia::PixmapPaint;
 
     fn sample() -> Menu {
         let mut menu = Menu::new();
@@ -1979,43 +1814,62 @@ mod tests {
         assert_eq!(menu.next_selectable(None, true), None);
     }
 
-    /// Draws every icon large on a dark backdrop, for a look.
+    /// Draws a menu beside the design's: the top bar's and one of the Dock's.
     #[test]
-    #[ignore = "writes menu-icons.png"]
-    fn preview_icons() {
-        let icons = [
-            Icon::Computer,
-            Icon::Gear,
-            Icon::Macbar,
-            Icon::Activity,
-            Icon::Moon,
-            Icon::Restart,
-            Icon::Power,
-            Icon::Lock,
-            Icon::Person,
-            Icon::Lines,
-            Icon::Halves,
-            Icon::Bin,
-            Icon::Frame,
-            Icon::Speaker,
-            Icon::Clock,
-        ];
-        let scale = 4.0;
-        let cell = (18.0 * scale) as u32 + 8;
-        let mut sheet = Pixmap::new(cell * icons.len() as u32, cell).unwrap();
-        sheet.fill(crate::theme::rgba([34, 34, 38, 255], [246, 246, 248, 255]));
-        for (i, icon) in icons.into_iter().enumerate() {
-            let picture = icon_picture(icon, scale).unwrap();
-            sheet.draw_pixmap(
-                (i as u32 * cell + 4) as i32,
-                4,
-                picture.as_ref(),
-                &PixmapPaint::default(),
-                Transform::identity(),
-                None,
-            );
+    #[ignore = "writes target/coast/menu-*.png"]
+    fn preview() {
+        register_class();
+        crate::glass::set_on(true);
+        let sign = |sign| Icon::Sign(sign);
+        let mut system = Menu::new();
+        system.add(1, "About Macbar").icon(sign(Sign::Anchor));
+        system.separator();
+        system.add(2, "Macbar Settings…").icon(sign(Sign::Sliders));
+        system.add(3, "Control Center").icon(sign(Sign::Task));
+        system
+            .add(4, "Spotlight")
+            .icon(sign(Sign::Search))
+            .shortcut("Win S");
+        system.separator();
+        system
+            .add(5, "Switch to Windows")
+            .icon(sign(Sign::Screen))
+            .shortcut("Alt /");
+        system.add(6, "Quit Macbar").icon(sign(Sign::Power));
+        let mut dock = Menu::new();
+        dock.title("Claude");
+        dock.separator();
+        dock.add(1, "Open").icon(sign(Sign::Screen));
+        let mut options = Menu::new();
+        options.add(9, "Keep in Dock").checked(true);
+        dock.submenu("Options", options).icon(sign(Sign::Sliders));
+        dock.separator();
+        dock.add(2, "Show in File Explorer")
+            .icon(sign(Sign::Folder));
+        dock.add(3, "Hide").icon(sign(Sign::Moon));
+        dock.add(4, "Quit").icon(sign(Sign::Power));
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            for (name, reference, menu, at) in [
+                ("menu-system", "menu", &system, (10, 43)),
+                ("menu-dock", "dock", &dock, (629, 613)),
+            ] {
+                let level = Level::open(menu, 1.25, None).unwrap();
+                let m = level.margin();
+                let (w, h) = level.size;
+                let bar = crate::glass::Bar {
+                    left: m as f32,
+                    top: m as f32,
+                    width: w as f32,
+                    height: h as f32,
+                    radius: RADIUS * 1.25,
+                };
+                let picture = level.paint((w + 2 * m) as u32, (h + 2 * m) as u32).unwrap();
+                let at = (at.0 - m, at.1 - m);
+                let sheets = [(bar, crate::glass::PANEL)];
+                crate::reference::compare(name, reference, &picture, at, &sheets);
+            }
         }
-        sheet.save_png("menu-icons.png").unwrap();
     }
 
     #[test]
@@ -2093,28 +1947,31 @@ mod tests {
         menu.slider(0.45, |_| {});
         menu.separator();
         menu.heading("Output");
-        menu.add(1, "Speakers").badge(Icon::Speaker).checked(true);
+        menu.add(1, "Speakers")
+            .badge(Icon::Sign(Sign::Sound))
+            .checked(true);
         menu.add(2, "A headset whose name goes on and on, far past the menu")
-            .badge(Icon::Headphones);
-        menu.add(3, "1 - F27G3xTF").badge(Icon::Computer);
+            .badge(Icon::Sign(Sign::Headphones));
+        menu.add(3, "1 - F27G3xTF").badge(Icon::Sign(Sign::Screen));
         menu.separator();
         menu.add(4, "Sound Settings…");
         save(&menu, "macbar-sound-menu.png");
 
         let mut menu = Menu::new();
-        menu.add(1, "About This PC").icon(Icon::Computer);
+        menu.add(1, "About This PC").icon(Icon::Sign(Sign::Screen));
         menu.separator();
         menu.add(2, "Settings…").icon(Icon::Gear).shortcut("Ctrl+,");
         menu.add(3, "Keep in Dock").checked(true);
         let mut recent = Menu::new();
         recent.add(4, "Notes");
-        menu.submenu("Recent Items", recent).icon(Icon::Clock);
+        menu.submenu("Recent Items", recent)
+            .icon(Icon::Sign(Sign::Clock));
         menu.add(5, "Force Quit…")
             .icon(Icon::ForceQuit)
             .enabled(false);
         menu.separator();
         menu.add(6, "Lock Screen")
-            .icon(Icon::Lock)
+            .icon(Icon::Sign(Sign::Lock))
             .shortcut("Win+L");
         save(&menu, "macbar-plain-menu.png");
     }
@@ -2189,11 +2046,22 @@ mod tests {
         let mut menu = Menu::new();
         let picture = || Pixmap::new(16, 16).unwrap();
         let instead = menu.add(1, "A file").picture(picture());
-        assert_eq!((instead.picture_at(), instead.words_at()), (4.0, 24.0));
+        assert_eq!(
+            (instead.picture_at(), instead.words_at(true)),
+            (INDENT, WORDS)
+        );
         let beside = menu.add(2, "An app").picture(picture()).stays_open(|_| {});
-        assert_eq!((beside.picture_at(), beside.words_at()), (24.0, 46.0));
+        assert_eq!(
+            (beside.picture_at(), beside.words_at(true)),
+            (INDENT + 24.0, WORDS + 24.0)
+        );
         let without = menu.add(3, "The bar's own").stays_open(|_| {});
-        assert_eq!(without.words_at(), 24.0);
+        assert_eq!(without.words_at(true), WORDS);
+        // Where none has anything in front of it, the words start further left.
+        let mut plain = Menu::new();
+        plain.add(1, "Remove Spacer");
+        assert!(menu.led() && !plain.led());
+        assert_eq!(plain.item(0).unwrap().words_at(false), INDENT);
     }
 
     #[test]
@@ -2233,18 +2101,18 @@ mod tests {
     #[test]
     fn a_menu_that_fits_has_no_arrows() {
         let menu = sample();
-        let rows = [(5, 24), (29, 11), (40, 24), (64, 24)];
+        let rows = [(6, 29), (35, 11), (46, 29), (75, 29)];
         let all = View {
             offset: 0,
             top: 0,
-            bottom: 93,
+            bottom: 110,
         };
-        assert_eq!(view(&rows, 0, 93, 5, 18), all);
-        assert_eq!(view(&rows, 3, 93, 5, 18), all, "there's nowhere to scroll");
-        let mut level = short(&menu, 93);
+        assert_eq!(view(&rows, 0, 110, 6, 18), all);
+        assert_eq!(view(&rows, 3, 110, 6, 18), all, "there's nowhere to scroll");
+        let mut level = short(&menu, 110);
         assert!(!level.scroll(1) && !level.scroll(-1));
-        assert_eq!(level.arrow_at(POINT { x: 9, y: 92 }), 0);
-        assert_eq!(level.hit(POINT { x: 9, y: 70 }), Some(Some(3)));
+        assert_eq!(level.arrow_at(POINT { x: 9, y: 109 }), 0);
+        assert_eq!(level.hit(POINT { x: 9, y: 85 }), Some(Some(3)));
     }
 
     #[test]
@@ -2275,7 +2143,7 @@ mod tests {
         }
         assert_eq!(row, Some(last));
         assert_eq!((level.arrow_at(up), level.arrow_at(down)), (-1, 0));
-        assert_eq!(level.place_of(last), Some((271, 24)), "at the panel's end");
+        assert_eq!(level.place_of(last), Some((265, 29)), "at the panel's end");
         level.go_to(menu.next_selectable(row, true));
         assert_eq!(level.view().offset, 0, "with its heading");
         // And up from the top to the end.

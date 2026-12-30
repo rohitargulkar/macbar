@@ -15,8 +15,7 @@ use windows::Graphics::Effects::{
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBrush, CompositionColorSpace, CompositionEffectBrush,
-    CompositionEffectSourceParameter, CompositionLinearGradientBrush,
+    CompositionBrush, CompositionEffectBrush, CompositionEffectSourceParameter,
     CompositionRoundedRectangleGeometry, CompositionVisualSurface, Compositor, ContainerVisual,
     ShapeVisual, SpriteVisual,
 };
@@ -51,14 +50,12 @@ pub struct Bar {
 }
 
 /// What a panel's glass looks like: its tint as red, green, blue and alpha, in dark and in
-/// light, and how it catches the light. All of it has a sheen along the top.
+/// light, and its edge.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     pub tint: ([u8; 4], [u8; 4]),
-    /// A fine edge, bright at the top left and bottom right and faint between.
+    /// A plain fine edge, the same all round.
     pub rim: bool,
-    /// Light held just inside that edge, fading inwards, so the glass looks thick.
-    pub bevel: bool,
     /// A soft shadow under it: blur radius, how far down, and how dark (alpha).
     pub shadow: Option<(f32, f32, u8)>,
     /// How much the colours behind are lifted: 1 leaves them, 1.4 is CSS's `saturate(140%)`.
@@ -82,57 +79,47 @@ fn scale() -> f32 {
     unsafe { GetDpiForSystem() as f32 / 96.0 }
 }
 
-/// Control Center's tiles: clear, thick glass.
-pub const TILE: Look = Look {
-    tint: ([40, 40, 44, 52], [255, 255, 255, 80]),
-    rim: true,
-    bevel: true,
-    shadow: Some((12.0, 3.0, 48)),
-    saturation: 1.4,
-};
-
-/// The Dock: the same glass, standing higher off the desktop.
+/// The Dock: thin, as it only holds icons, so the wallpaper comes through.
 pub const DOCK: Look = Look {
-    shadow: Some((30.0, 12.0, 64)),
-    ..TILE
+    tint: ([22, 25, 38, 120], [230, 237, 255, 86]),
+    rim: true,
+    shadow: Some((18.0, 5.0, 52)),
+    saturation: 1.55,
 };
 
-/// The menu bar: clear glass with no edge, which would run along the screen's own.
+/// The menu bar: thin too, but for its words, with no edge, which would run along the
+/// screen's own.
 pub const MENU_BAR: Look = Look {
-    tint: ([20, 20, 24, 130], [255, 255, 255, 150]),
+    tint: ([11, 16, 37, 120], [250, 250, 255, 120]),
     rim: false,
-    bevel: false,
     shadow: None,
-    saturation: 1.4,
+    saturation: 1.45,
 };
 
-/// Panels full of words, such as menus, Spotlight and Apps: a little denser than the tiles,
-/// so they read over a window as well as over the wallpaper.
+/// Panels, all of them full of words: dense enough to read over a window as well as over the
+/// wallpaper.
 pub const PANEL: Look = Look {
-    tint: ([40, 40, 44, 88], [246, 246, 248, 112]),
+    tint: ([27, 29, 36, 217], [244, 246, 250, 204]),
+    rim: true,
     shadow: Some((34.0, 14.0, 52)),
-    ..DOCK
+    saturation: 1.45,
 };
 
-/// Cards that stand in a column, such as Notification Center's: the panel glass with a shorter
+/// Cards that stand in a column, such as Notification Center's: the same with a shorter
 /// shadow, which would otherwise fall on the card below.
 pub const CARD: Look = Look {
-    shadow: Some((12.0, 3.0, 48)),
+    shadow: Some((12.0, 4.0, 40)),
     ..PANEL
 };
 
-/// Small labels, such as an app's name over its Dock icon: too small to look thick, with a
-/// small shadow.
+/// Small labels, such as an app's name over its Dock icon, with a small shadow.
 pub const LABEL: Look = Look {
-    bevel: false,
     shadow: Some((8.0, 2.0, 40)),
     ..PANEL
 };
 
-/// A panel's sheet of glass: its tint in dark and in light, dense enough for words, and a plain
-/// fine edge, the same all round, with no sheen or thickness.
-pub const FLAT_TINT: ([u8; 4], [u8; 4]) = ([27, 29, 36, 217], [244, 246, 250, 204]);
-const FLAT_RIM: ([u8; 4], [u8; 4]) = ([70; 4], [191; 4]);
+/// How bright the edge is, in dark and in light.
+pub const RIM: (u8, u8) = (70, 191);
 
 /// The Glass setting is on. Off until Macbar reads its settings, and so in tests' pictures.
 static ON: AtomicBool = AtomicBool::new(false);
@@ -206,10 +193,6 @@ pub struct Glass {
     bar: Option<Bar>,
     /// The `GENERATION` the scene was made in.
     generation: u32,
-    /// It opened over an app.
-    flat: bool,
-    /// What its panel found as it opened, for glass that doesn't look for itself.
-    told: Option<bool>,
     /// The compositor couldn't make it: the panel draws its own background.
     failed: bool,
 }
@@ -226,14 +209,8 @@ struct Scene {
     outline: CompositionRoundedRectangleGeometry,
     rim: ShapeVisual,
     rim_outline: CompositionRoundedRectangleGeometry,
-    /// The white along the top, whose depth `fit` sets.
-    sheen: CompositionLinearGradientBrush,
-    /// The bands of light inside the edge, each with how far in its path runs.
-    bands: Vec<(CompositionRoundedRectangleGeometry, f32)>,
     /// Whether it was made for the dark look.
     dark: bool,
-    /// Whether it was made for opening over an app.
-    flat: bool,
 }
 
 impl Glass {
@@ -245,8 +222,6 @@ impl Glass {
             placed: None,
             bar: None,
             generation: 0,
-            flat: false,
-            told: None,
             failed: false,
         }
     }
@@ -255,11 +230,6 @@ impl Glass {
     /// keeping it clickable.
     pub fn shows(&self) -> bool {
         on() && !self.failed
-    }
-
-    /// Says whether its panel opens over an app, so that all of a panel's glass looks alike.
-    pub fn set_flat(&mut self, flat: bool) {
-        self.told = Some(flat);
     }
 
     /// Whether the glass is on the screen.
@@ -361,26 +331,10 @@ impl Glass {
             return;
         };
         self.window = Some(window);
-        // Looked at as it opens, unless the panel has said. The Dock and the menu bar go
-        // solid over apps instead.
-        if let Some(flat) = self.told {
-            self.flat = flat;
-        } else if self.placed.is_none() && self.look != DOCK && self.look != MENU_BAR {
-            let at = |from: i32, by: f32| from + by.round() as i32;
-            self.flat = crate::lens::over_app(RECT {
-                left: at(area.left, bar.left),
-                top: at(area.top, bar.top),
-                right: at(area.left, bar.left + bar.width),
-                bottom: at(area.top, bar.top + bar.height),
-            });
-        }
         let dark = crate::theme::dark();
         let generation = GENERATION.load(Ordering::Relaxed);
         if self.generation != generation
-            || self
-                .scene
-                .as_ref()
-                .is_none_or(|scene| scene.dark != dark || scene.flat != self.flat)
+            || self.scene.as_ref().is_none_or(|scene| scene.dark != dark)
         {
             self.drop_scene();
             self.generation = generation;
@@ -394,7 +348,7 @@ impl Glass {
                     size_of::<BOOL>() as u32,
                 );
             }
-            self.scene = Scene::new(window, dark, self.flat, look).ok();
+            self.scene = Scene::new(window, dark, look).ok();
             if self.scene.is_none() {
                 self.failed = true;
                 self.hide();
@@ -454,11 +408,7 @@ fn make_window() -> windows::core::Result<HWND> {
 }
 
 impl Scene {
-    fn new(window: HWND, dark: bool, flat: bool, look: Look) -> windows::core::Result<Self> {
-        let pick = |(on_dark, on_light): ([u8; 4], [u8; 4])| {
-            let [r, g, b, a] = if dark { on_dark } else { on_light };
-            rgba(r, g, b, a)
-        };
+    fn new(window: HWND, dark: bool, look: Look) -> windows::core::Result<Self> {
         let c: Compositor = crate::compositor::get()?;
         let target = unsafe {
             c.cast::<ICompositorDesktopInterop>()?
@@ -495,16 +445,11 @@ impl Scene {
         let glass = c.CreateContainerVisual()?;
         let outline = c.CreateRoundedRectangleGeometry()?;
         glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
+        let (on_dark, on_light) = look.tint;
+        let [r, g, b, a] = tint(if dark { on_dark } else { on_light }, tinted());
         let fills: [CompositionBrush; 2] = [
             saturated_backdrop(&c, look.saturation)?.cast()?,
-            c.CreateColorBrushWithColor(if flat {
-                // Nearly solid already.
-                pick(FLAT_TINT)
-            } else {
-                let (on_dark, on_light) = look.tint;
-                pick((tint(on_dark, tinted()), tint(on_light, tinted())))
-            })?
-            .cast()?,
+            c.CreateColorBrushWithColor(rgba(r, g, b, a))?.cast()?,
         ];
         for brush in fills {
             let fill = c.CreateSpriteVisual()?;
@@ -512,46 +457,18 @@ impl Scene {
             fill.SetBrush(&brush)?;
             glass.Children()?.InsertAtTop(&fill)?;
         }
-        // The sheen: white along the top, gone a little way down.
-        let (sheen_light, rim_light) = match (flat, dark) {
-            (true, true) => (0, FLAT_RIM.0),
-            (true, false) => (0, FLAT_RIM.1),
-            (false, true) => (60, [220, 70, 20, 185]),
-            (false, false) => (76, [245, 95, 25, 220]),
-        };
-        let sheen = white_gradient(&c, v2(0.0, 1.0), &[(0.0, sheen_light), (1.0, 0)])?;
-        let fill = c.CreateSpriteVisual()?;
-        fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
-        fill.SetBrush(&sheen)?;
-        glass.Children()?.InsertAtTop(&fill)?;
 
-        // A fine edge, lit from the top left.
+        // A fine edge.
         let rim_outline = c.CreateRoundedRectangleGeometry()?;
         let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_outline)?;
         if look.rim {
-            let stops = [0.0, 0.35, 0.65, 1.0];
-            let stops: [_; 4] = std::array::from_fn(|i| (stops[i], rim_light[i]));
-            rim_shape.SetStrokeBrush(&white_gradient(&c, v2(1.0, 1.0), &stops)?)?;
+            let alpha = if dark { RIM.0 } else { RIM.1 };
+            let white = rgba(255, 255, 255, alpha);
+            rim_shape.SetStrokeBrush(&c.CreateColorBrushWithColor(white)?)?;
         }
         rim_shape.SetStrokeThickness(1.0)?;
         let rim = c.CreateShapeVisual()?;
         rim.Shapes()?.Append(&rim_shape)?;
-        // Thickness: wider, fainter lines inside the lit edge.
-        let mut bands = Vec::new();
-        if look.rim && look.bevel && !flat {
-            let s = scale();
-            for (inset, share) in [(2.0 * s, 0.34), (4.0 * s, 0.16), (6.0 * s, 0.07)] {
-                let outline = c.CreateRoundedRectangleGeometry()?;
-                let shape = c.CreateSpriteShapeWithGeometry(&outline)?;
-                let stops = [0.0, 0.35, 0.65, 1.0];
-                let stops: [_; 4] =
-                    std::array::from_fn(|i| (stops[i], (f32::from(rim_light[i]) * share) as u8));
-                shape.SetStrokeBrush(&white_gradient(&c, v2(1.0, 1.0), &stops)?)?;
-                shape.SetStrokeThickness(2.0 * s)?;
-                rim.Shapes()?.Append(&shape)?;
-                bands.push((outline, inset));
-            }
-        }
 
         root.Children()?.InsertAtTop(&shadow_host)?;
         root.Children()?.InsertAtTop(&glass)?;
@@ -567,10 +484,7 @@ impl Scene {
             outline,
             rim,
             rim_outline,
-            sheen,
-            bands,
             dark,
-            flat,
         })
     }
 
@@ -600,37 +514,8 @@ impl Scene {
             .SetSize(v2(bar.width - 1.0, bar.height - 1.0))?;
         let radius = (bar.radius - 0.5).max(0.0);
         self.rim_outline.SetCornerRadius(v2(radius, radius))?;
-        // The sheen reaches a fifth of the way down, but no further than on a tile.
-        let depth = (bar.height * 0.22).min(32.0 * scale());
-        self.sheen
-            .SetEndPoint(v2(0.0, depth / bar.height.max(1.0)))?;
-        for (outline, inset) in &self.bands {
-            let inset = *inset;
-            outline.SetOffset(v2(inset, inset))?;
-            outline.SetSize(v2(bar.width - 2.0 * inset, bar.height - 2.0 * inset))?;
-            let radius = (bar.radius - inset).max(0.0);
-            outline.SetCornerRadius(v2(radius, radius))?;
-        }
         Ok(())
     }
-}
-
-/// White whose alpha runs through `stops` (how far along, and the alpha there) from a shape's
-/// top left to `end`, a point in parts of its size.
-fn white_gradient(
-    c: &Compositor,
-    end: Vector2,
-    stops: &[(f32, u8)],
-) -> windows::core::Result<CompositionLinearGradientBrush> {
-    let brush = c.CreateLinearGradientBrush()?;
-    brush.SetStartPoint(v2(0.0, 0.0))?;
-    brush.SetEndPoint(end)?;
-    brush.SetInterpolationSpace(CompositionColorSpace::RgbLinear)?;
-    for &(at, alpha) in stops {
-        let stop = c.CreateColorGradientStopWithOffsetAndColor(at, rgba(255, 255, 255, alpha))?;
-        brush.ColorStops()?.Append(&stop)?;
-    }
-    Ok(brush)
 }
 
 /// What's behind the window, blurred by Windows, with its colours' saturation times `amount`.

@@ -4,7 +4,6 @@
 
 use tiny_skia::Pixmap;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
-use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow};
 
 use crate::surface::Surface;
@@ -83,8 +82,7 @@ impl Mirror {
             let mut canvas = plain.clone();
             let glassy = self.glass.shows() && !self.lens.solid();
             if glassy && lens::on() {
-                let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
-                self.lens.paint(&mut canvas, position, &bar, scale);
+                self.lens.paint(&mut canvas, position, &bar);
             }
             if glassy && !self.glass.placed() {
                 self.glass.sync(self.hwnd, Some(area), bar);

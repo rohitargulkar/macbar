@@ -81,13 +81,14 @@ impl Layout {
             icon,
             big: (icon as f32 * magnify).round() as u32,
             magnify,
-            // Spacing keeps the proportions it has around a 48 px icon.
-            gap: px(icon_size * 10.0 / 48.0),
-            pad: px(icon_size * 10.0 / 48.0),
+            // Spacing keeps the proportions it has around a 40 px icon: 8 between two, a shelf
+            // 58 tall, and room for a divider.
+            gap: px(icon_size * 8.0 / 40.0),
+            pad: px(icon_size * 9.0 / 40.0),
             margin: px(8.0),
             count: count as u32,
             breaks,
-            divider: px(icon_size * 10.0 / 48.0),
+            divider: px(icon_size * 13.0 / 40.0),
             origin: 0,
             widths: Vec::new(),
         };
@@ -316,7 +317,7 @@ impl Layout {
     /// The radius of the bar's corners, which turn round the same points as an icon's at
     /// its end.
     pub fn radius(&self) -> f32 {
-        self.pad as f32 * 2.2
+        self.pad as f32 * 21.0 / 9.0
     }
 
     /// The bar's left, top, right and bottom edges as along the bottom, when fully shown.
@@ -462,17 +463,18 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
     }
 
     // A thin line between the dock's sections.
-    paint.set_color(crate::theme::ink(crate::theme::pick(70, 50)));
+    paint.set_color(crate::theme::line());
     for x in layout.dividers(frame) {
         let x = x.round() + 0.5;
-        if let Some(line) = area(x - 0.5, bar_top + pad * 0.6, x + 0.5, height - pad * 0.6) {
+        let inset = pad * 12.0 / 9.0;
+        if let Some(line) = area(x - 0.5, bar_top + inset, x + 0.5, height - inset) {
             canvas.fill_rect(line, &paint, Transform::identity(), None);
         }
     }
 
-    // A dot under each running app; the app in front gets a wider, brighter bar.
-    let dot_radius = (pad / 5.0).max(1.0);
-    let dot_y = height - pad * 0.4;
+    // A dot under each running app; the app in front gets a line, a little thinner.
+    let unit = pad / 9.0;
+    let dot_y = height - 4.6 * unit;
     for (i, ((&is_running, &left), &size)) in running
         .iter()
         .zip(&frame.lefts)
@@ -483,9 +485,9 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
         if (!is_running && front <= 0.0) || hidden == Some(i) {
             continue;
         }
-        let width = 2.0 * dot_radius * (1.0 + 2.5 * front);
-        let alpha = 160.0 + 95.0 * front;
-        paint.set_color(crate::theme::ink(alpha.round() as u8));
+        let width = ((4.0 + 8.0 * front) * unit).max(2.0);
+        let dot_radius = ((2.0 - 0.5 * front) * unit).max(1.0);
+        paint.set_color(crate::theme::ink(255));
         let centre = left + size / 2.0;
         let (left, top, right, bottom) = layout.to_window(
             centre - width / 2.0,
@@ -966,6 +968,68 @@ mod tests {
             canvas.height(),
             each / 16.67 * 100.0
         );
+    }
+
+    /// Draws the Dock beside the design's, at rest and with the pointer on an icon.
+    #[test]
+    #[ignore = "writes target/coast/dock-*.png"]
+    fn preview_dock() {
+        let count = 17;
+        let layout = Layout::new(count, 1.25, 40.0, MAGNIFY, &[15]);
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            // The design's own icons, from its picture.
+            let icons: Vec<Rc<Icon>> = (0..count as i32)
+                .map(|i| {
+                    let x = 285.6 + 60.0 * i as f32 + if i > 14 { 18.8 } else { 0.0 };
+                    let look = if dark { "desk-dark" } else { "desk-light" };
+                    let small = crate::reference::part(look, (x.round() as i32, 928, 50, 50));
+                    let large = small.as_ref().and_then(|icon| shrink(icon, 88, 88));
+                    Rc::new(Icon { small, large })
+                })
+                .collect();
+            let running: Vec<bool> = (0..count)
+                .map(|i| (4..=10).contains(&i) && i != 7)
+                .collect();
+            let mut front = vec![0.0; count];
+            front[4] = 1.0;
+            let zeros = vec![0.0; count];
+            let scene = Scene {
+                icons: &icons,
+                running: &running,
+                active: &front,
+                lifts: &zeros,
+                badges: &[],
+                progress: &[],
+                sweep: 0.0,
+                drop: 0.0,
+                edge_strip: false,
+                hidden: None,
+                pressed: None,
+                glass: true,
+            };
+            let rest = layout.rest();
+            let over = layout.frame(rest.lefts[8] + 25.0, 1.0);
+            for (name, reference, frame) in [("dock", "desk", &rest), ("dock-over", "dock", &over)]
+            {
+                let mut canvas = Pixmap::new(layout.length(), layout.depth()).unwrap();
+                draw(&mut canvas, &layout, frame, &scene);
+                let (left, top, right, bottom) = layout.bar_window(frame);
+                let bar = crate::glass::Bar {
+                    left,
+                    top,
+                    width: right - left,
+                    height: bottom - top,
+                    radius: layout.radius(),
+                };
+                let at = (
+                    800 - layout.length() as i32 / 2,
+                    1000 - layout.depth() as i32,
+                );
+                let sheets = [(bar, crate::glass::DOCK)];
+                crate::reference::compare(name, reference, &canvas, at, &sheets);
+            }
+        }
     }
 
     const MAGNIFY: f32 = 1.75;

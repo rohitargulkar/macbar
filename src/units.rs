@@ -227,8 +227,8 @@ fn currency(name: &str) -> Option<String> {
 /// What a query comes to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
-    /// The amount in the other unit, as it's shown and copied.
-    Is(String),
+    /// The amount in the other unit, as it's shown and copied, and how it came to that.
+    Is(String, String),
     /// It's about money, and the day's rates aren't here yet.
     NeedsRates,
 }
@@ -246,12 +246,18 @@ pub fn convert(query: &str, rates: Option<&Rates>) -> Option<Answer> {
         if from.of != into.of || asked.amount < 0.0 && from.of != Of::Heat {
             return None;
         }
-        let value = if from.of == Of::Heat {
-            from_kelvin(in_kelvin(asked.amount, from.sign), into.sign)
+        let amount = rounded(asked.amount, 9);
+        let sign = from.sign;
+        let (value, how) = if from.of == Of::Heat {
+            let value = from_kelvin(in_kelvin(asked.amount, sign), into.sign);
+            ((value * 100.0).round() / 100.0, format!("{amount} {sign}"))
         } else {
-            asked.amount * from.size / into.size
+            let each = from.size / into.size;
+            let how = format!("{amount} {sign} × {}", rounded(each, 7));
+            (asked.amount * each, how)
         };
-        return Some(Answer::Is(format!("{} {}", rounded(value), into.sign)));
+        let is = format!("{} {}", rounded(value, 6), into.sign);
+        return Some(Answer::Is(is, how));
     }
     let from = currency(&asked.from)?;
     let into = match &asked.into {
@@ -266,17 +272,16 @@ pub fn convert(query: &str, rates: Option<&Rates>) -> Option<Answer> {
         return Some(Answer::NeedsRates);
     };
     let value = asked.amount * rates.of(&into)? / rates.of(&from)?;
-    Some(Answer::Is(format!("{value:.2} {into}")))
+    let how = format!("European Central Bank, {}", rates.day());
+    Some(Answer::Is(format!("{value:.2} {into}"), how))
 }
 
-/// `value` with as many digits as say something: two after the point from 100 on, and otherwise
-/// four that count.
-fn rounded(value: f64) -> String {
+/// `value` with `count` digits that count, and none after the point that say nothing.
+fn rounded(value: f64, count: i32) -> String {
     let size = value.abs();
     let digits = match size {
         0.0 => 0,
-        _ if size >= 100.0 => 2,
-        _ => (3 - size.log10().floor() as i32).clamp(0, 12) as usize,
+        _ => (count - 1 - size.log10().floor() as i32).clamp(0, 12) as usize,
     };
     let text = format!("{value:.digits$}");
     let text = match text.contains('.') {
@@ -292,7 +297,7 @@ mod tests {
 
     fn is(query: &str) -> Option<String> {
         match convert(query, None)? {
-            Answer::Is(text) => Some(text),
+            Answer::Is(text, _) => Some(text),
             Answer::NeedsRates => None,
         }
     }
@@ -300,30 +305,41 @@ mod tests {
     #[test]
     fn units_are_converted_however_theyre_said() {
         for (query, answer) in [
-            ("5 miles in km", "8.047 km"),
-            ("5mi to km", "8.047 km"),
-            ("5 miles", "8.047 km"),
+            ("5 miles in km", "8.04672 km"),
+            ("5mi to km", "8.04672 km"),
+            ("5 miles", "8.04672 km"),
             ("1 mile in m", "1609.34 m"),
             ("70 f in c", "21.11 °C"),
             ("-40 f in c", "-40 °C"),
             ("0 c", "32 °F"),
             ("100 °F to °C", "37.78 °C"),
-            ("150 lbs in kg", "68.04 kg"),
+            ("150 lbs in kg", "68.0389 kg"),
             ("5 in in cm", "12.7 cm"),
             ("5 in to cm", "12.7 cm"),
             ("6 feet in cm", "182.88 cm"),
             ("1,500 m in km", "1.5 km"),
-            ("2 cups in ml", "473.18 ml"),
-            ("60 mph", "96.56 km/h"),
-            ("2 square feet in m2", "0.1858 m²"),
+            ("2 cups in ml", "473.176 ml"),
+            ("60 mph", "96.5606 km/h"),
+            ("2 square feet in m2", "0.185806 m²"),
             ("1.5 hours in min", "90 min"),
             ("3 days in hours", "72 h"),
             ("1 tb in gb", "1000 GB"),
-            ("30 psi in bar", "2.068 bar"),
+            ("30 psi in bar", "2.06843 bar"),
             ("2 inches", "5.08 cm"),
         ] {
             assert_eq!(is(query).as_deref(), Some(answer), "{query}");
         }
+    }
+
+    #[test]
+    fn it_says_how_it_came_to_the_answer() {
+        let how = |query: &str| match convert(query, None) {
+            Some(Answer::Is(_, how)) => how,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(how("5 miles in km"), "5 mi × 1.609344");
+        assert_eq!(how("1,500 m in km"), "1500 m × 0.001");
+        assert_eq!(how("70 f in c"), "70 °F");
     }
 
     #[test]
@@ -351,7 +367,8 @@ mod tests {
     fn money_goes_by_the_days_rates_and_says_when_it_has_none() {
         let rates = Rates::parse("date 2026-12-29\nUSD 1.25\nGBP 0.8\nJPY 160\n").unwrap();
         let of = |query: &str| convert(query, Some(&rates));
-        let answer = |text: &str| Some(Answer::Is(text.to_owned()));
+        let bank = "European Central Bank, Dec 29";
+        let answer = |text: &str| Some(Answer::Is(text.to_owned(), bank.to_owned()));
         assert_eq!(of("20 usd in eur"), answer("16.00 EUR"));
         assert_eq!(of("$20 in eur"), answer("16.00 EUR"));
         assert_eq!(of("$20"), answer("16.00 EUR"));

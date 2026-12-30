@@ -59,12 +59,58 @@ impl Action {
     /// What it says in the list.
     pub fn title(self) -> String {
         match self {
-            Action::Volume(level) => format!("Set Volume to {level}%"),
-            Action::Timer(seconds) => format!("Start a Timer of {}", length(seconds)),
+            Action::Volume(level) => format!("Set volume to {level}%"),
+            Action::Timer(seconds) => {
+                let length = length(seconds);
+                let one = length
+                    .split_once(' ')
+                    .filter(|(_, unit)| !unit.contains(' '));
+                match one {
+                    Some((n, unit)) => {
+                        format!("Start a {n}-{} timer", unit.trim_end_matches('s'))
+                    }
+                    None => format!("Start a timer of {length}"),
+                }
+            }
             plain => PLAIN
                 .iter()
                 .find(|(action, _)| *action == plain)
                 .map_or_else(String::new, |(_, names)| names[0].to_owned()),
+        }
+    }
+}
+
+impl Action {
+    /// What stands under it: what it's about, or what comes first.
+    pub fn note(self) -> &'static str {
+        match self {
+            Action::Sleep => "Right away",
+            Action::Lock => "Right away",
+            Action::Restart => "Confirm before restarting",
+            Action::ShutDown => "Confirm before shutting down",
+            Action::LogOut => "Confirm before logging out",
+            Action::EmptyBin => "Confirm before emptying",
+            Action::DarkMode => "Appearance",
+            Action::DoNotDisturb => "Notifications",
+            Action::Mute | Action::Volume(_) => "Sound",
+            Action::Screenshot => "The whole screen",
+            Action::ScreenshotPart => "Drag over the part to take",
+            Action::Timer(_) | Action::CancelTimer => "Timer",
+        }
+    }
+
+    /// What Return does with it, in a word.
+    pub fn verb(self) -> &'static str {
+        match self {
+            Action::Sleep => "Sleep",
+            Action::Lock => "Lock",
+            // These ask first.
+            Action::Restart | Action::ShutDown | Action::LogOut | Action::EmptyBin => "Review",
+            Action::DarkMode | Action::DoNotDisturb | Action::Mute => "Switch",
+            Action::Volume(_) => "Set",
+            Action::Screenshot | Action::ScreenshotPart => "Take",
+            Action::Timer(_) => "Start",
+            Action::CancelTimer => "Cancel",
         }
     }
 }
@@ -227,9 +273,11 @@ mod tests {
 
     #[test]
     fn a_timers_length_is_said_in_words() {
+        assert_eq!(Action::Timer(720).title(), "Start a 12-minute timer");
+        assert_eq!(Action::Timer(3600).title(), "Start a 1-hour timer");
         assert_eq!(
-            Action::Timer(720).title(),
-            "Start a Timer of 12 minutes".to_owned()
+            Action::Timer(5400).title(),
+            "Start a timer of 1 hour 30 minutes"
         );
         assert_eq!(length(3661), "1 hour 1 minute 1 second");
         assert_eq!(length(5400), "1 hour 30 minutes");

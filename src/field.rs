@@ -374,7 +374,7 @@ impl Field {
                 at.caret_height,
             )
         {
-            let paint = crate::render::paint(crate::theme::accent(255));
+            let paint = crate::render::paint(crate::theme::focus());
             canvas.fill_rect(caret, &paint, id, None);
         }
     }

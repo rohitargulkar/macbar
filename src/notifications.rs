@@ -113,10 +113,6 @@ struct State {
     /// Each card, as last drawn, and the glass under each.
     cards: Vec<Card>,
     glasses: Vec<crate::glass::Glass>,
-    /// It opened over an app: every card's glass is flat.
-    flat: bool,
-    /// What was on the screen where the panel opened, which its cards bend.
-    behind: Option<crate::lens::Picture>,
     coming: crate::fade::Coming,
     options: Options,
     stats: widgets::Stats,
@@ -329,8 +325,6 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
         after: None,
         cards: Vec::new(),
         glasses: Vec::new(),
-        flat: false,
-        behind: None,
         coming: Default::default(),
         options,
         stats: widgets::Stats::default(),
@@ -342,28 +336,6 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
         swapped: None,
     };
     state.sample();
-    // Before anything of the panel shows: what's behind it.
-    if crate::lens::on() {
-        let right = monitor.right - (8.0 * scale) as i32;
-        let top = anchor.y + (8.0 * scale) as i32;
-        let panel = RECT {
-            left: right - (WIDTH * scale) as i32,
-            top,
-            right,
-            bottom: top + state.height() as i32,
-        };
-        // It grows while widgets are edited, so the picture reaches the screen's bottom.
-        let behind = RECT {
-            bottom: crate::shell::screen_at(anchor).monitor.bottom,
-            ..panel
-        };
-        state.flat = crate::lens::over_app(panel);
-        state.behind = if state.flat {
-            None
-        } else {
-            crate::lens::behind(crate::lens::widened(behind), crate::lens::CARD)
-        };
-    }
     state.coming.start(hwnd);
     state.draw();
     crate::win::raise(hwnd, SWP_SHOWWINDOW);
@@ -467,22 +439,9 @@ impl State {
             x: self.monitor.right - self.px(8.0) as i32 - sw as i32 + m as i32,
             y: self.anchor.y + self.px(8.0) as i32 - m as i32,
         };
-        let Some(mut canvas) = self.paint(sw, sh) else {
+        let Some(canvas) = self.paint(sw, sh) else {
             return;
         };
-        if let Some(behind) = &self.behind {
-            for &([left, top, width, height], radius) in &self.cards {
-                let bar = crate::glass::Bar {
-                    left,
-                    top,
-                    width,
-                    height,
-                    radius,
-                };
-                let style = crate::lens::CARD;
-                crate::lens::paint(&mut canvas, behind, self.position, &bar, style, self.scale);
-            }
-        }
         if let Some(surface) = &self.surface {
             surface.present_faded(self.hwnd, &canvas, self.position, self.coming.alpha());
         }
@@ -501,7 +460,6 @@ impl State {
                         height,
                         radius,
                     };
-                    glass.set_flat(self.flat);
                     glass.sync_panel(self.hwnd, self.position, (sw, sh), bar);
                     glass.fade(self.coming.opacity());
                 }
@@ -837,8 +795,6 @@ mod tests {
             after: None,
             cards: Vec::new(),
             glasses: Vec::new(),
-            flat: false,
-            behind: None,
             coming: Default::default(),
             options: Options {
                 hour24: true,

@@ -490,7 +490,6 @@ pub fn show(anchor: POINT, info: Info) -> (Left, Controls) {
         sheet: crate::glass::Glass::new(crate::glass::PANEL),
         coming: Default::default(),
     };
-    state.sheet.set_flat(true);
     state.lay_out();
     if state.info.controls.shown().contains(&Kind::System) {
         state.sampler.read_quickly();
@@ -1933,7 +1932,8 @@ impl State {
         opacity: f32,
     ) {
         if let Some((image, _)) = self.picture(words, size, bold, room) {
-            let y = mid - image.height() as f32 / 2.0;
+            // Letters stand a little low in their picture.
+            let y = mid - image.height() as f32 / 2.0 - 0.7 * self.scale;
             crate::render::blit_text(canvas, &image, x, y, opacity);
         }
     }
@@ -2062,22 +2062,6 @@ pub fn draw_mirroring(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color)
     if let Some(front) = rounded_rect(cx - 5.0 * s, cy - 3.0 * s, 13.0 * s, 10.0 * s, 1.5 * s) {
         canvas.stroke_shape(&front, &paint(ink), &line(1.5 * s));
     }
-}
-
-/// A circle light on one side and dark on the other, with a smaller one inside it the other
-/// way round, for Dark Mode.
-pub fn draw_dark_mode(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
-    let mut ring = PathBuilder::new();
-    ring.push_circle(cx, cy, 6.6 * s);
-    stroke_with(canvas, ring, ink, 1.4 * s);
-    // The right half, less its middle, which goes the other way round it, and the left half
-    // of that.
-    let mut halves = PathBuilder::new();
-    for (radius, from, to) in [(6.6, -90.0, 90.0), (3.0, 90.0, -90.0), (3.0, 90.0, 270.0)] {
-        crate::render::arc(&mut halves, cx, cy, radius * s, from, to, 16);
-        halves.close();
-    }
-    fill_with(canvas, halves, ink);
 }
 
 /// The Bluetooth rune.
@@ -3510,7 +3494,7 @@ mod tests {
                 (state.px(28.0 + BELOW - MARGIN)).round() as i32,
             );
             let picture = state.render().unwrap();
-            let sheets = [(bar, crate::glass::PANEL, true)];
+            let sheets = [(bar, crate::glass::PANEL)];
             crate::reference::compare(name, reference, &picture, at, &sheets);
         };
         for dark in [false, true] {
