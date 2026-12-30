@@ -78,14 +78,14 @@ impl Command {
 const SHOW_DELAY_MS: u32 = 120;
 const SHOW_TIMER: usize = 1;
 /// Icon size, the room around and between icons, and room for the shadow, at 100% scaling.
-const ICON: f32 = 96.0;
+const ICON: f32 = 80.0;
 const GAP: f32 = 14.0;
 const PAD: f32 = 16.0;
-const NAME_H: f32 = 30.0;
+const NAME_H: f32 = 38.0;
 const MARGIN: f32 = 24.0;
 /// The list of an app's windows: each row's height, the most rows shown at once, and the
 /// list's width at least.
-const ROW_H: f32 = 28.0;
+const ROW_H: f32 = 36.0;
 const MOST_ROWS: usize = 8;
 const LIST_W: f32 = 420.0;
 
@@ -413,7 +413,7 @@ impl State {
             top: m,
             width: self.size.0 as f32 - 2.0 * m,
             height: self.size.1 as f32 - 2.0 * m,
-            radius: 18.0 * self.scale,
+            radius: crate::design::PANEL_RADIUS * self.scale,
         };
         surface.present(self.hwnd, &canvas, self.position);
         let size = (canvas.width(), canvas.height());
@@ -425,7 +425,7 @@ impl State {
         let s = self.scale;
         let m = self.px(MARGIN);
         let (w, h) = (self.size.0 as f32 - 2.0 * m, self.size.1 as f32 - 2.0 * m);
-        let radius = 18.0 * s;
+        let radius = crate::design::PANEL_RADIUS * s;
         // Over glass, which draws the shadow, the panel and its edge, it's only kept clickable.
         if crate::glass::on() {
             fill_rounded(
@@ -452,15 +452,7 @@ impl State {
                     alpha: 9,
                 },
             );
-            fill_rounded(
-                &mut canvas,
-                m,
-                m,
-                w,
-                h,
-                radius,
-                crate::theme::rgba([34, 34, 38, 232], [246, 246, 248, 232]),
-            );
+            fill_rounded(&mut canvas, m, m, w, h, radius, crate::theme::sheet());
             if let Some(edge) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, radius) {
                 crate::render::edge(&mut canvas, &edge, 40);
             }
@@ -468,15 +460,26 @@ impl State {
         for (i, entry) in self.entries.iter().enumerate() {
             let r = self.icon_rect(i);
             if i == self.selected {
-                let grow = 7.0 * s;
+                let grow = 5.0 * s;
                 fill_rounded(
                     &mut canvas,
                     r.left as f32 - grow,
                     r.top as f32 - grow,
                     self.icon + 2.0 * grow,
                     self.icon + 2.0 * grow,
-                    14.0 * s,
-                    crate::theme::ink(46),
+                    (self.icon * 0.25 + grow).min(crate::design::CARD_RADIUS * s),
+                    crate::theme::group(),
+                );
+                crate::design::focus_ring(
+                    &mut canvas,
+                    (
+                        r.left as f32 - grow,
+                        r.top as f32 - grow,
+                        self.icon + 2.0 * grow,
+                        self.icon + 2.0 * grow,
+                    ),
+                    (self.icon * 0.25 + grow).min(crate::design::CARD_RADIUS * s),
+                    s,
                 );
             }
             if let Some(icon) = &entry.icon {
@@ -488,14 +491,14 @@ impl State {
         if let Some(entry) = self.entries.get(self.selected) {
             let style = text::Style {
                 size: crate::design::BODY_TEXT * s,
-                bold: false,
+                bold: true,
             };
             if let Some((name, used)) = text::render(&entry.name, &style, (w - 20.0 * s) as u32) {
                 let r = self.icon_rect(self.selected);
                 let centre = (r.left + r.right) as f32 / 2.0;
                 let x = (centre - used as f32 / 2.0)
                     .clamp(m + 10.0 * s, m + w - 10.0 * s - used as f32);
-                crate::render::blit_text(&mut canvas, &name, x, r.bottom as f32 + 8.0 * s, 1.0);
+                crate::render::blit_text(&mut canvas, &name, x, r.bottom as f32 + 13.0 * s, 1.0);
             }
         }
         if let Some(list) = &self.list {
@@ -515,14 +518,43 @@ impl State {
                         y + 1.0 * s,
                         rw,
                         rh - 2.0 * s,
-                        6.0 * s,
-                        crate::theme::accent_row(235),
+                        crate::design::ROW_RADIUS * s,
+                        crate::theme::accent_row(255),
                     );
                 }
-                let room = (rw - 24.0 * s).max(1.0) as u32;
+                let mut room = rw - 24.0 * s;
+                if list.minimized[i] {
+                    let style = text::Style {
+                        size: crate::design::LABEL_TEXT * s,
+                        bold: false,
+                    };
+                    if let Some((status, used)) =
+                        text::render("Minimized", &style, (room * 0.4) as u32)
+                    {
+                        let tx = x + rw - 12.0 * s - used as f32;
+                        crate::render::blit_text_on(
+                            &mut canvas,
+                            &status,
+                            tx,
+                            y + (rh - status.height() as f32) / 2.0,
+                            if i == list.chosen {
+                                1.0
+                            } else {
+                                crate::theme::faint()
+                            },
+                            i == list.chosen,
+                        );
+                        room -= used as f32 + 12.0 * s;
+                    }
+                }
+                let room = room.max(1.0) as u32;
                 if let Some((title, _)) = text::render(&list.titles[i], &style, room) {
                     // Minimized windows are dimmed, as on macOS.
-                    let opacity = if list.minimized[i] { 0.55 } else { 1.0 };
+                    let opacity = if list.minimized[i] && i != list.chosen {
+                        crate::theme::faint()
+                    } else {
+                        1.0
+                    };
                     crate::render::blit_text_on(
                         &mut canvas,
                         &title,
@@ -643,6 +675,30 @@ mod tests {
         };
         state.lay_out();
         state
+    }
+
+    #[test]
+    #[ignore = "writes switcher.png from sample windows"]
+    fn preview_switcher() {
+        let mut s = state(5, 1280);
+        s.selected = 2;
+        for (i, entry) in s.entries.iter_mut().enumerate() {
+            entry.name = ["File Pilot", "Chrome", "Terminal", "Spotify", "Macbar"][i].to_string();
+            entry.icon = Pixmap::load_png(format!("sample-{i}.png"))
+                .ok()
+                .or_else(|| crate::apps_view::dock_icon(80));
+        }
+        s.list = Some(WindowList {
+            titles: vec![
+                "PowerShell".into(),
+                "Macbar — cargo test".into(),
+                "Command Prompt".into(),
+            ],
+            minimized: vec![false, false, true],
+            chosen: 1,
+        });
+        s.lay_out();
+        s.render().unwrap().save_png("switcher.png").unwrap();
     }
 
     #[test]

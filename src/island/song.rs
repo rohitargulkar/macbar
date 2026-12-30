@@ -1028,7 +1028,8 @@ impl Island {
             let (cx, cy) = (pill.left + x * s + off, y * s);
             let lit = match (self.pressed, self.hovered) {
                 (Some(pressed), _) if pressed == action => 0.24,
-                (_, Some(hovered)) if hovered == action => 0.14,
+                (_, Some(hovered)) if hovered == action => 0.17,
+                _ if matches!(action, Action::Media(Command::PlayPause)) => 0.09,
                 _ => 0.0,
             };
             circle(canvas, cx, cy, r * s, colour((255, 255, 255), lit));
@@ -1063,6 +1064,15 @@ impl Island {
         // Only a song that can be sought in has something to take hold of.
         if timeline.can_seek {
             let r = if held { KNOB + 1.0 } else { KNOB } * s;
+            if held {
+                circle(
+                    canvas,
+                    x + wide * share,
+                    LINE * s,
+                    r + 3.0 * s,
+                    colour((255, 255, 255), 0.19),
+                );
+            }
             circle(canvas, x + wide * share, LINE * s, r, WHITE);
         }
         let (gone, left) = crate::player::times(elapsed, timeline.length);

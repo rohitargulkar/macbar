@@ -28,11 +28,11 @@ use crate::render::rounded_rect;
 use crate::text;
 
 /// Panel width, in points.
-const WIDTH: f32 = 300.0;
+const WIDTH: f32 = 352.0;
 /// The computer picture's height.
 const PICTURE: f32 = 96.0;
-const BUTTON_HEIGHT: f32 = 28.0;
-const BUTTON_WIDTH: f32 = 120.0;
+const BUTTON_HEIGHT: f32 = crate::design::ACTION_HEIGHT;
+const BUTTON_WIDTH: f32 = 140.0;
 
 /// What the window tells.
 #[derive(Clone, Debug, Default)]
@@ -323,7 +323,7 @@ impl State {
 
     fn small_style(&self) -> text::Style {
         text::Style {
-            size: crate::design::NOTE_TEXT * self.d.scale,
+            size: crate::design::LABEL_TEXT * self.d.scale,
             bold: false,
         }
     }
@@ -331,7 +331,7 @@ impl State {
     /// The label column's width and the value column's, in pixels.
     fn columns(&self) -> (i32, i32) {
         let label = self.px(96.0);
-        (label, self.px(WIDTH - 40.0) - label - self.px(10.0))
+        (label, self.px(WIDTH - 64.0) - label - self.px(10.0))
     }
 
     fn value_lines(&self, value: &str) -> Vec<String> {
@@ -353,7 +353,7 @@ impl State {
 
     /// The button, from the panel's top left: left, top, width, height.
     fn button(&self) -> (i32, i32, i32, i32) {
-        let line = crate::dialog::line_height(&self.small_style()) + self.px(4.0);
+        let line = crate::dialog::line_height(&self.small_style()) + self.px(6.0);
         let rows: i32 = self
             .facts
             .rows
@@ -362,7 +362,7 @@ impl State {
             .sum();
         (
             (self.px(WIDTH) - self.px(BUTTON_WIDTH)) / 2,
-            self.rows_top() + rows + self.px(16.0),
+            self.rows_top() + rows + self.px(20.0),
             self.px(BUTTON_WIDTH),
             self.px(BUTTON_HEIGHT),
         )
@@ -387,7 +387,7 @@ impl State {
 
     fn paint(&self, sw: u32, sh: u32) -> Option<Pixmap> {
         let size = self.size();
-        let mut canvas = self.d.panel((sw, sh), size, crate::design::MENU_RADIUS)?;
+        let mut canvas = self.d.panel((sw, sh), size, crate::design::PANEL_RADIUS)?;
         let s = self.d.scale;
         let m = self.px(MARGIN) as f32;
         let cx = m + size.0 as f32 / 2.0;
@@ -407,14 +407,33 @@ impl State {
         );
         y += crate::dialog::line_height(&self.name_style()) as f32;
         if let Some(model) = &self.facts.model {
-            crate::dialog::centred(&mut canvas, model, &self.small_style(), inner, cx, y, 0.6);
+            crate::dialog::centred(
+                &mut canvas,
+                model,
+                &self.small_style(),
+                inner,
+                cx,
+                y,
+                crate::theme::faint(),
+            );
         }
 
         // Label on the left, right-aligned and dimmer; value on the right, wrapping.
         let (label_w, value_w) = self.columns();
-        let left = m + 20.0 * s;
+        let left = m + 32.0 * s;
+        let group_y = self.rows_top() as f32 - self.px(10.0) as f32;
+        let group_h = self.button().1 as f32 - group_y - self.px(12.0) as f32;
+        crate::render::fill_rounded(
+            &mut canvas,
+            m + 16.0 * s,
+            m + group_y,
+            size.0 as f32 - 32.0 * s,
+            group_h,
+            crate::design::GROUP_RADIUS * s,
+            crate::theme::group(),
+        );
         let value_x = left + (label_w + self.px(10.0)) as f32;
-        let line = (crate::dialog::line_height(&self.small_style()) + self.px(4.0)) as f32;
+        let line = (crate::dialog::line_height(&self.small_style()) + self.px(6.0)) as f32;
         let mut y = m + self.rows_top() as f32;
         for (label, value) in &self.facts.rows {
             if let Some((text, used)) = text::render(label, &self.small_style(), label_w as u32) {

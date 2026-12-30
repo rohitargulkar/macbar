@@ -3305,12 +3305,12 @@ impl Window {
         let s = self.scale;
         let (x, y) = (NAV_PAD * s, HEADER * s);
         let (w, h) = ((SIDEBAR - 2.0 * NAV_PAD) * s, SEARCH * s);
-        let Some(shape) = rounded_rect(x, y, w, h, 8.0 * s) else {
+        let Some(shape) = rounded_rect(x, y, w, h, crate::design::ROW_RADIUS * s) else {
             return;
         };
         canvas.fill_shape(&shape, &crate::render::paint(card_fill()));
         let (ring, width) = if self.typing {
-            (crate::theme::accent(170), 2.0 * s)
+            (crate::theme::focus(), 2.0 * s)
         } else {
             (ink(0.09), 1.0)
         };
@@ -3320,25 +3320,20 @@ impl Window {
         };
         canvas.stroke_shape(&shape, &crate::render::paint(ring), &ring_stroke);
         let mid = y + h / 2.0;
-        let mut glass = PathBuilder::new();
-        let (cx, cy) = (x + 12.5 * s, mid - 1.0 * s);
-        glass.push_circle(cx, cy, 4.0 * s);
-        glass.move_to(cx + 3.0 * s, cy + 3.0 * s);
-        glass.line_to(cx + 6.0 * s, cy + 6.0 * s);
-        let pen = Stroke {
-            width: 1.4 * s,
-            line_cap: LineCap::Round,
-            ..Stroke::default()
-        };
-        if let Some(glass) = glass.finish() {
-            canvas.stroke_shape(&glass, &crate::render::paint(ink(0.55)), &pen);
-        }
+        crate::signs::draw(
+            canvas,
+            crate::signs::Sign::Search,
+            x + 14.0 * s,
+            mid,
+            16.0 * s,
+            crate::theme::ink(180),
+        );
         let room = w - 50.0 * s;
         let style = text::Style {
             size: 13.0 * s,
             bold: false,
         };
-        let placeholder = text::render("Search", &style, room as u32);
+        let placeholder = text::render("Search settings", &style, room as u32);
         let at = Place {
             x: x + 25.0 * s,
             mid,
@@ -3346,21 +3341,21 @@ impl Window {
             size: 13.0 * s,
             caret_height: 16.0 * s,
             empty_caret: 0.0,
-            faint: 0.45,
+            faint: crate::theme::faint(),
             scale: s,
         };
         self.search.draw(canvas, placeholder.as_ref(), &at);
         if !self.search.is_empty() {
             let cx = x + w - 13.0 * s;
-            crate::render::circle(canvas, cx, mid, 7.0 * s, ink(0.45));
-            let mut cross = PathBuilder::new();
-            for side in [-1.0, 1.0] {
-                cross.move_to(cx - 2.5 * s, mid - side * 2.5 * s);
-                cross.line_to(cx + 2.5 * s, mid + side * 2.5 * s);
-            }
-            if let Some(cross) = cross.finish() {
-                canvas.stroke_shape(&cross, &crate::render::paint(rgb(content())), &pen);
-            }
+            crate::render::circle(canvas, cx, mid, 8.0 * s, crate::theme::hover());
+            crate::signs::draw(
+                canvas,
+                crate::signs::Sign::Close,
+                cx,
+                mid,
+                12.0 * s,
+                crate::theme::ink(230),
+            );
         }
     }
 
@@ -4601,7 +4596,15 @@ impl Window {
             c
         };
         let (x, y, w, h) = (area.left(), area.top(), area.width(), area.height());
-        crate::render::fill_rounded(canvas, x, y, w, h, 8.0 * s, fade(crate::theme::hover()));
+        crate::render::fill_rounded(
+            canvas,
+            x,
+            y,
+            w,
+            h,
+            crate::design::ROW_RADIUS * s,
+            fade(crate::theme::hover()),
+        );
         let each = w / names.len() as f32;
         let on = self.segment_on(control);
         let style = text::Style {
@@ -4615,9 +4618,9 @@ impl Window {
                 let (x, y) = (left + inset, y + inset);
                 let (w, h) = (each - 2.0 * inset, h - 2.0 * inset);
                 let shadow = Color::from_rgba8(0, 0, 0, 26);
-                let r = 6.5 * s;
+                let r = crate::design::ITEM_RADIUS * s;
                 crate::render::fill_rounded(canvas, x, y + s, w, h, r, fade(shadow));
-                let paper = crate::theme::rgba([48, 49, 55, 255], [255, 255, 255, 255]);
+                let paper = crate::theme::rgba([76, 79, 89, 255], [255, 255, 255, 255]);
                 crate::render::fill_rounded(canvas, x, y, w, h, r, fade(paper));
             }
             if let Some((glyphs, used)) = render(name, &style, each as u32) {

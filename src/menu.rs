@@ -1396,7 +1396,7 @@ impl<'a> Level<'a> {
                             canvas.fill_shape(&shape, &paint);
                         }
                     }
-                    let opacity = if item.enabled || item.info { 1.0 } else { 0.32 };
+                    let opacity = if item.enabled || item.info { 1.0 } else { 0.48 };
                     let x = m + pad;
                     // White on the accent of the row under the pointer, otherwise in ink.
                     let ink = if lit {
@@ -1405,7 +1405,9 @@ impl<'a> Level<'a> {
                         crate::theme::ink(255)
                     };
                     if item.badge {
-                        let disc = if item.checked.get() {
+                        let disc = if lit && item.checked.get() {
+                            Color::from_rgba8(255, 255, 255, 65)
+                        } else if item.checked.get() {
                             crate::theme::accent_row(255)
                         } else {
                             crate::theme::ink(if lit { 70 } else { 36 })
@@ -1602,7 +1604,7 @@ fn words((picture, used): (Pixmap, u32)) -> Option<Pixmap> {
 /// A small title over part of a menu.
 fn heading_style(scale: f32) -> text::Style {
     text::Style {
-        size: 11.0 * scale,
+        size: crate::design::LABEL_TEXT * scale,
         bold: true,
     }
 }
@@ -1610,7 +1612,7 @@ fn heading_style(scale: f32) -> text::Style {
 /// The grey word beside a menu's title.
 fn detail_style(scale: f32) -> text::Style {
     text::Style {
-        size: 11.0 * scale,
+        size: crate::design::LABEL_TEXT * scale,
         bold: false,
     }
 }

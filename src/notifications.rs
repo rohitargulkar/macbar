@@ -626,6 +626,15 @@ impl State {
             let [x, top, w, h] = area;
             card(&mut canvas, area, h / 2.0, self.hovered == Some(target));
             self.targets.push((target, area));
+            let primary = target == Target::Done;
+            if primary {
+                let fill = if self.hovered == Some(target) {
+                    crate::theme::accent_hover(255)
+                } else {
+                    crate::theme::accent_row(255)
+                };
+                crate::render::fill_rounded(&mut canvas, x, top, w, h, h / 2.0, fill);
+            }
             let words = match target {
                 Target::Edit => "Edit Widgets".to_owned(),
                 Target::Done => "Done".to_owned(),
@@ -639,12 +648,13 @@ impl State {
                 _ => (12.0, true, 1.0),
             };
             if let Some((glyphs, used)) = text::render(&words, &self.style(size, bold), w as u32) {
-                crate::render::blit_text(
+                crate::render::blit_text_on(
                     &mut canvas,
                     &glyphs,
                     (x + (w - used as f32) / 2.0).round(),
                     (top + (h - glyphs.height() as f32) / 2.0 - 0.7 * s).round(),
                     opacity,
+                    primary,
                 );
             }
         }

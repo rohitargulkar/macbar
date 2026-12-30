@@ -729,7 +729,11 @@ fn lay_out(
             let columns = ((width / (GRID_CELL_W * s)).floor() as usize).max(1);
             let cell_w = width / columns as f32;
             let cell_h = GRID_CELL_H * s;
-            let mut top = 4.0 * s;
+            let mut top = if suggested.is_empty() {
+                6.0 * s
+            } else {
+                32.0 * s
+            };
             let mut divider = None;
             let mut place = |list: &[usize], top: f32| -> f32 {
                 for (i, &app) in list.iter().enumerate() {
@@ -747,7 +751,7 @@ fn lay_out(
                 let row = &suggested[..suggested.len().min(columns)];
                 top = place(row, top);
                 divider = Some(top + 6.0 * s);
-                top += 14.0 * s;
+                top += 38.0 * s;
             }
             let bottom = place(shown, top);
             (cells, bottom, divider)
@@ -813,6 +817,7 @@ fn step(cells: &[Cell], at: usize, key: u16) -> usize {
 enum Press {
     Cell(usize),
     Tag(usize),
+    Clear,
     More,
     /// Inside the panel, on nothing that does anything.
     Panel,
@@ -1302,6 +1307,9 @@ impl Pad {
             return Press::Outside;
         }
         let (mx, my) = self.more_button();
+        if !self.field.is_empty() && (fx - (mx - self.px(40.0))).hypot(fy - my) <= self.px(16.0) {
+            return Press::Clear;
+        }
         if (fx - mx).abs() <= self.px(17.0) && (fy - my).abs() <= self.px(17.0) {
             return Press::More;
         }
@@ -1364,12 +1372,11 @@ impl Pad {
         }
     }
 
-    /// The panel without glass: a soft shadow, a dark gradient and a fine light edge.
+    /// The opaque panel keeps the same silhouette as the glass one.
     fn draw_panel(&self, canvas: &mut Pixmap, panel: &tiny_skia::Path) {
         let s = self.scale;
         let m = self.margin();
         let (pw, ph) = self.panel();
-        let id = Transform::identity();
         let radius = self.px(RADIUS);
         crate::render::shadow(
             canvas,
@@ -1385,31 +1392,7 @@ impl Pad {
                 alpha: 7,
             },
         );
-        let glass = LinearGradient::new(
-            Point::from_xy(0.0, m),
-            Point::from_xy(0.0, m + ph),
-            vec![
-                GradientStop::new(
-                    0.0,
-                    crate::theme::rgba([46, 46, 52, 246], [255, 255, 255, 246]),
-                ),
-                GradientStop::new(
-                    1.0,
-                    crate::theme::rgba([30, 30, 35, 246], [242, 242, 244, 246]),
-                ),
-            ],
-            SpreadMode::Pad,
-            id,
-        );
-        if let Some(shader) = glass {
-            canvas.fill_shape(
-                panel,
-                &Paint {
-                    shader,
-                    ..Paint::default()
-                },
-            );
-        }
+        canvas.fill_shape(panel, &crate::render::paint(crate::theme::sheet()));
         crate::render::edge(canvas, panel, 46);
     }
 
@@ -1437,7 +1420,7 @@ impl Pad {
         if let Some(rule) =
             tiny_skia::Rect::from_xywh(m, m + self.px(FIELD_H) + self.px(TAGS_H), pw, 1.0)
         {
-            paint.set_color(crate::theme::ink(22));
+            paint.set_color(crate::theme::line());
             canvas.fill_rect(rule, &paint, id, None);
         }
         self.draw_apps(&mut canvas);
@@ -1466,7 +1449,8 @@ impl Pad {
         }
         let (pw, _) = self.panel();
         let text_x = m + self.px(56.0);
-        let room = (pw - self.px(56.0) - self.px(80.0)).max(10.0) as u32;
+        let end = if self.field.is_empty() { 64.0 } else { 104.0 };
+        let room = (pw - self.px(56.0 + end)).max(10.0) as u32;
         let glyphs = self.text("Search Apps", crate::design::FIELD_TEXT * s, room);
         // The caret goes before the placeholder while empty.
         let place = Place {
@@ -1482,6 +1466,29 @@ impl Pad {
         self.field.draw(canvas, glyphs.as_ref(), &place);
         // ⋯ in a faint circle.
         let (bx, by) = self.more_button();
+        if !self.field.is_empty() {
+            let cx = bx - self.px(40.0);
+            let fill = if self.press == Some(Press::Clear) {
+                crate::theme::pressed()
+            } else {
+                crate::theme::hover()
+            };
+            crate::render::circle(canvas, cx, by, self.px(13.0), fill);
+            let mut cross = PathBuilder::new();
+            let arm = 4.0 * s;
+            for dy in [-arm, arm] {
+                cross.move_to(cx - arm, by - dy);
+                cross.line_to(cx + arm, by + dy);
+            }
+            if let Some(shape) = cross.finish() {
+                let pen = Stroke {
+                    width: 1.6 * s,
+                    line_cap: LineCap::Round,
+                    ..Default::default()
+                };
+                canvas.stroke_shape(&shape, &crate::render::paint(crate::theme::ink(215)), &pen);
+            }
+        }
         let mut circle = PathBuilder::new();
         circle.push_circle(bx, by, 15.0 * s);
         if let Some(circle) = circle.finish() {
@@ -1528,7 +1535,7 @@ impl Pad {
                 } else if pressed == Some(i) {
                     crate::theme::ink(50)
                 } else {
-                    crate::theme::ink(22)
+                    crate::theme::hover()
                 };
                 paint.set_color(colour);
                 strip.fill_shape(&pill, &paint);
@@ -1548,9 +1555,9 @@ impl Pad {
                 );
             }
         }
-        // Tags past either edge fade out, so the row looks like it scrolls.
+        // Fade only the tag pixels so the underlying material remains continuous.
         let total = self.tags_width();
-        let fade = self.px(40.0);
+        let fade = self.px(26.0).min(strip_w / 2.0);
         let panel = crate::theme::rgba([44, 44, 50, 255], [255, 255, 255, 255]);
         let clear = crate::theme::rgba([44, 44, 50, 0], [255, 255, 255, 0]);
         let edges = [
@@ -1578,7 +1585,7 @@ impl Pad {
             {
                 let paint = Paint {
                     shader,
-                    blend_mode: tiny_skia::BlendMode::SourceAtop,
+                    blend_mode: tiny_skia::BlendMode::DestinationOut,
                     ..Paint::default()
                 };
                 strip.fill_rect(rect, &paint, id, None);
@@ -1605,13 +1612,30 @@ impl Pad {
         let mut paint = Paint::default();
         let scroll = self.scroll;
         if let Some(y) = self.divider {
+            let style = text::Style {
+                size: crate::design::LABEL_TEXT * s,
+                bold: true,
+            };
+            for (label, top) in [("Frequently Used", 9.0 * s), ("All Apps", y + 9.0 * s)] {
+                if let Some((heading, _)) =
+                    text::render(label, &style, (cw - 24.0 * s).max(1.0) as u32)
+                {
+                    crate::render::blit_text(
+                        &mut view,
+                        &heading,
+                        self.px(10.0),
+                        (top - scroll).round(),
+                        crate::theme::faint(),
+                    );
+                }
+            }
             if let Some(rule) = tiny_skia::Rect::from_xywh(
                 self.px(8.0),
                 (y - scroll).round(),
                 cw - self.px(16.0),
                 1.0,
             ) {
-                paint.set_color(crate::theme::ink(26));
+                paint.set_color(crate::theme::line());
                 view.fill_rect(rule, &paint, id, None);
             }
         }
@@ -1632,10 +1656,27 @@ impl Pad {
                             y + 2.0 * s,
                             cell.w - 12.0 * s,
                             cell.h - 4.0 * s,
-                            14.0 * s,
+                            crate::design::GROUP_RADIUS * s,
                         ) {
-                            paint.set_color(crate::theme::ink(30));
+                            paint.set_color(if self.pointed {
+                                crate::theme::hover()
+                            } else {
+                                crate::theme::group()
+                            });
                             view.fill_shape(&mark, &paint);
+                            if !self.pointed {
+                                crate::design::focus_ring(
+                                    &mut view,
+                                    (
+                                        cell.x + 8.0 * s,
+                                        y + 4.0 * s,
+                                        cell.w - 16.0 * s,
+                                        cell.h - 8.0 * s,
+                                    ),
+                                    crate::design::BUTTON_RADIUS * s,
+                                    s,
+                                );
+                            }
                         }
                     }
                     let icon = self.px(GRID_ICON);
@@ -1659,7 +1700,9 @@ impl Pad {
                 }
                 View::List => {
                     if marked {
-                        if let Some(mark) = rounded_rect(cell.x, y, cell.w, cell.h, 10.0 * s) {
+                        if let Some(mark) =
+                            rounded_rect(cell.x, y, cell.w, cell.h, crate::design::ROW_RADIUS * s)
+                        {
                             paint.set_color(crate::theme::accent_row(255));
                             view.fill_shape(&mark, &paint);
                         }
@@ -1694,14 +1737,31 @@ impl Pad {
             let message = if self.apps.is_empty() {
                 "Finding apps…"
             } else {
-                "No Results"
+                "No matching apps"
             };
             if let Some((glyphs, used)) = self.text(message, 18.0 * s, cw as u32) {
                 if let Some(part) = IntRect::from_xywh(0, 0, used.max(1), glyphs.height())
                     .and_then(|r| glyphs.clone_rect(r))
                 {
                     let x = ((cw - used as f32) / 2.0).floor();
-                    crate::render::blit_text(&mut view, &part, x, (ch * 0.4).floor(), 0.5);
+                    crate::render::blit_text(&mut view, &part, x, (ch * 0.4).floor(), 0.95);
+                }
+            }
+            if !self.apps.is_empty() {
+                let help = if self.category.is_some() {
+                    "Try All or a different search."
+                } else {
+                    "Try a shorter name or press Esc to clear."
+                };
+                if let Some((line, used)) = self.text(help, crate::design::BODY_TEXT * s, cw as u32)
+                {
+                    crate::render::blit_text(
+                        &mut view,
+                        &line,
+                        ((cw - used as f32) * 0.5).floor(),
+                        (ch * 0.4 + 30.0 * s).round(),
+                        crate::theme::faint(),
+                    );
                 }
             }
         }
@@ -2157,6 +2217,12 @@ unsafe extern "system" fn apps_proc(
                         }
                         Then::Nothing
                     }
+                    (Press::Clear, Press::Clear) => {
+                        if p.field.clear() {
+                            p.refilter();
+                        }
+                        Then::Nothing
+                    }
                     (Press::More, Press::More) => Then::Menu,
                     (Press::Outside, Press::Outside) => Then::Close,
                     _ => Then::Nothing,
@@ -2380,14 +2446,47 @@ mod tests {
             "Copilot",
             "Obsidian",
         ];
-        let mut apps = listed(&names);
+        // Optional sample icons keep comparison images independent of installed apps.
+        let samples = [
+            "Remote Desktop",
+            "Tailscale",
+            "Settings",
+            "File Pilot",
+            "Google Chrome",
+            "Spotify",
+            "LinkedIn",
+            "Claude",
+            "Codex",
+            "Terminal",
+            "Electron",
+            "KiCad",
+            "KiCad EDA",
+            "LTspice",
+            "Macbar",
+        ];
+        let with_samples = std::env::var_os("MACBAR_SAMPLE_ICONS").is_some();
+        let mut apps = if with_samples {
+            listed(&samples)
+        } else {
+            listed(&names)
+        };
         sort_by_name(&mut apps);
         for (i, app) in apps.iter_mut().enumerate() {
+            if with_samples {
+                let n = samples.iter().position(|&name| app.name == name).unwrap();
+                app.icon = Some(Arc::new(Pixmap::load_png(format!("app-{n}.png")).unwrap()));
+                continue;
+            }
             if i % 5 != 4 {
                 app.icon = dock_icon(64).map(Arc::new);
             }
         }
-        let uses: HashMap<String, u32> = [("Steam", 9), ("Brave", 7), ("Discord", 5)]
+        let recent = if with_samples {
+            [("File Pilot", 9), ("Terminal", 7), ("Spotify", 5)]
+        } else {
+            [("Steam", 9), ("Brave", 7), ("Discord", 5)]
+        };
+        let uses: HashMap<String, u32> = recent
             .iter()
             .map(|&(n, c)| (format!("shell:AppsFolder\\{n}"), c))
             .collect();
@@ -2433,6 +2532,11 @@ mod tests {
             pad(View::List, "", None),
             pad(View::Grid, "s", Some(Category::Games)),
         ];
+        if with_samples {
+            for (i, shot) in shots.iter().enumerate() {
+                shot.save_png(format!("apps-{i}.png")).unwrap();
+            }
+        }
         let mut sheet = Pixmap::new(1056, 756 * 3).unwrap();
         sheet.fill(Color::from_rgba8(70, 90, 120, 255));
         for (i, shot) in shots.iter().enumerate() {

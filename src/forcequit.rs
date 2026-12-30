@@ -21,11 +21,11 @@ use crate::switcher::Entry;
 use crate::text;
 
 /// Panel width, in points.
-const WIDTH: f32 = 360.0;
-const ROW: f32 = 26.0;
+const WIDTH: f32 = 408.0;
+const ROW: f32 = 36.0;
 /// Rows the list shows at once; more scroll.
-const ROWS: usize = 10;
-const BUTTON_HEIGHT: f32 = 28.0;
+const ROWS: usize = 8;
+const BUTTON_HEIGHT: f32 = crate::design::ACTION_HEIGHT;
 const BUTTON_WIDTH: f32 = 110.0;
 const REFRESH_TIMER: usize = 1;
 const REFRESH_MS: u32 = 1000;
@@ -33,8 +33,7 @@ const FRAME_TIMER: usize = 9;
 const FRAME_MS: u32 = 15;
 
 const TITLE: &str = "Force Quit Applications";
-const MESSAGE: &str =
-    "If an app doesn't respond for a while, select its name and click Force Quit.";
+const MESSAGE: &str = "Select an app to close. Unsaved changes may be lost.";
 const HINT: &str = "Ctrl+Alt+Esc opens this window.";
 
 struct State {
@@ -52,6 +51,9 @@ struct State {
     /// Force Quit was chosen for this app.
     quit: Option<usize>,
     done: bool,
+    /// How many rows the list shows, kept while it's open so the button stays still as apps
+    /// come and go.
+    rows: usize,
     /// Gives the running apps again.
     gather: fn() -> Vec<Entry>,
 }
@@ -78,6 +80,7 @@ pub fn show(gather: fn() -> Vec<Entry>) {
     let hwnd = d.hwnd;
     let mut state = State::new(d, gather);
     state.take(gather());
+    state.rows = state.apps.len().clamp(3, ROWS);
     state.d.place(state.size(), 5);
     state.draw();
     STATE.with_borrow_mut(|s| *s = Some(state));
@@ -173,6 +176,7 @@ impl State {
             asking: false,
             quit: None,
             done: false,
+            rows: ROWS,
             gather,
         }
     }
@@ -206,29 +210,29 @@ impl State {
     fn show_selected(&mut self) {
         if self.selected < self.top {
             self.top = self.selected;
-        } else if self.selected >= self.top + ROWS {
-            self.top = self.selected + 1 - ROWS;
+        } else if self.selected >= self.top + self.rows {
+            self.top = self.selected + 1 - self.rows;
         }
-        self.top = self.top.min(self.apps.len().saturating_sub(ROWS));
+        self.top = self.top.min(self.apps.len().saturating_sub(self.rows));
     }
 
     fn title_style(&self) -> text::Style {
         text::Style {
-            size: 13.0 * self.d.scale,
+            size: crate::design::DIALOG_TITLE * self.d.scale,
             bold: true,
         }
     }
 
     fn small_style(&self) -> text::Style {
         text::Style {
-            size: crate::design::NOTE_TEXT * self.d.scale,
+            size: crate::design::LABEL_TEXT * self.d.scale,
             bold: false,
         }
     }
 
     fn row_style(&self) -> text::Style {
         text::Style {
-            size: crate::design::LABEL_TEXT * self.d.scale,
+            size: crate::design::BODY_TEXT * self.d.scale,
             bold: false,
         }
     }
@@ -252,7 +256,7 @@ impl State {
             self.px(20.0),
             top,
             self.px(WIDTH - 40.0),
-            self.px(ROW * ROWS as f32 + 8.0),
+            self.px(ROW) * self.rows as i32 + 2 * self.px(4.0),
         )
     }
 
@@ -278,7 +282,7 @@ impl State {
         let margin = self.px(MARGIN);
         let (left, top, width, height) = self.list_box();
         let (x, y) = (x - margin - left, y - margin - top - self.px(4.0));
-        if x < 0 || x >= width || y < 0 || y >= height - self.px(8.0) {
+        if x < 0 || x >= width || y < 0 || y >= height - 2 * self.px(4.0) {
             return None;
         }
         let row = self.top + (y / self.px(ROW)) as usize;
@@ -301,7 +305,7 @@ impl State {
     /// The window's picture, `sw` by `sh` pixels with the shadow's margin around the panel.
     fn paint(&self, sw: u32, sh: u32) -> Option<Pixmap> {
         let size = self.size();
-        let mut canvas = self.d.panel((sw, sh), size, crate::design::MENU_RADIUS)?;
+        let mut canvas = self.d.panel((sw, sh), size, crate::design::PANEL_RADIUS)?;
         let s = self.d.scale;
         let m = self.px(MARGIN) as f32;
         let width = size.0 as f32;
@@ -320,19 +324,25 @@ impl State {
         // The list: a darker box, one row per app, the chosen one in the accent.
         let (left, top, list_width, list_height) = self.list_box();
         let (lx, ly) = (m + left as f32, m + top as f32);
-        if let Some(shape) = rounded_rect(lx, ly, list_width as f32, list_height as f32, 6.0 * s) {
+        if let Some(shape) = rounded_rect(
+            lx,
+            ly,
+            list_width as f32,
+            list_height as f32,
+            crate::design::BUTTON_RADIUS * s,
+        ) {
             crate::render::Canvas::fill_shape(
                 &mut canvas,
                 &shape,
-                &crate::render::paint(crate::theme::rgba([0, 0, 0, 70], [255, 255, 255, 255])),
+                &crate::render::paint(crate::theme::group()),
             );
             crate::render::edge(&mut canvas, &shape, 24);
         }
-        let row_h = ROW * s;
-        let icon = 18.0 * s;
-        for (shown, i) in (self.top..self.apps.len()).take(ROWS).enumerate() {
+        let row_h = self.px(ROW) as f32;
+        let icon = self.px(24.0) as f32;
+        for (shown, i) in (self.top..self.apps.len()).take(self.rows).enumerate() {
             let app = &self.apps[i];
-            let ry = ly + 4.0 * s + shown as f32 * row_h;
+            let ry = ly + self.px(4.0) as f32 + shown as f32 * row_h;
             if i == self.selected {
                 crate::render::fill_rounded(
                     &mut canvas,
@@ -340,25 +350,46 @@ impl State {
                     ry,
                     list_width as f32 - 8.0 * s,
                     row_h,
-                    5.0 * s,
-                    crate::theme::accent(255),
+                    crate::design::ROW_RADIUS * s,
+                    crate::theme::accent_row(255),
                 );
             }
             if let Some(pixmap) = &app.icon {
                 let y = ry + (row_h - icon) / 2.0;
                 crate::render::draw_scaled(&mut canvas, pixmap, lx + 12.0 * s, y, icon, 1.0);
             }
-            let name = if self.hung.get(i).copied().unwrap_or(false) {
-                format!("{} (Not Responding)", app.name)
-            } else {
-                app.name.clone()
-            };
-            let room = (list_width as f32 - 50.0 * s) as u32;
-            if let Some((text, _)) = text::render(&name, &self.row_style(), room) {
-                let ty = ry + (row_h - text.height() as f32) / 2.0;
-                let chosen = i == self.selected;
-                crate::render::blit_text_on(&mut canvas, &text, lx + 38.0 * s, ty, 1.0, chosen);
+            let chosen = i == self.selected;
+            let mut room = list_width as f32 - 58.0 * s;
+            // Reserve the status first so a long title can never push it offscreen.
+            if self.hung.get(i).copied().unwrap_or(false)
+                && let Some((status, used)) =
+                    text::render("Not responding", &self.small_style(), room as u32)
+            {
+                let x = lx + list_width as f32 - 14.0 * s - used as f32;
+                let y = ry + (row_h - status.height() as f32) / 2.0;
+                crate::render::blit_text_on(&mut canvas, &status, x, y, 1.0, chosen);
+                room -= used as f32 + 12.0 * s;
             }
+            if let Some((text, _)) =
+                text::render(&app.name, &self.row_style(), room.max(1.0) as u32)
+            {
+                let ty = ry + (row_h - text.height() as f32) / 2.0;
+                crate::render::blit_text_on(&mut canvas, &text, lx + 44.0 * s, ty, 1.0, chosen);
+            }
+        }
+        if self.apps.len() > self.rows {
+            let room = self.rows as f32 * row_h;
+            let thumb = (room * self.rows as f32 / self.apps.len() as f32).max(20.0 * s);
+            let offset = (room - thumb) * self.top as f32 / (self.apps.len() - self.rows) as f32;
+            crate::render::fill_rounded(
+                &mut canvas,
+                lx + list_width as f32 - 4.0 * s,
+                ly + 4.0 * s + offset,
+                3.0 * s,
+                thumb,
+                1.5 * s,
+                crate::theme::ink(100),
+            );
         }
         if self.apps.is_empty()
             && let Some((text, used)) =
@@ -438,7 +469,7 @@ unsafe extern "system" fn force_quit_proc(
         WM_MOUSEWHEEL => {
             let notches = (wparam.0 >> 16) as i16 as i32 / 120;
             with(|s| {
-                let most = s.apps.len().saturating_sub(ROWS) as i32;
+                let most = s.apps.len().saturating_sub(s.rows) as i32;
                 s.top = (s.top as i32 - notches).clamp(0, most) as usize;
                 s.draw();
             });
@@ -506,6 +537,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scrolled_rows_keep_their_click_targets() {
+        let mut state = State::new(Dialog::offscreen(), Vec::new);
+        state.apps = (0..12)
+            .map(|i| Entry {
+                name: format!("App {i}"),
+                icon: None,
+                windows: vec![],
+            })
+            .collect();
+        state.rows = 4;
+        state.selected = 11;
+        state.show_selected();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            state.d.scale = scale;
+            let (x, y, _, _) = state.list_box();
+            let left = x + state.px(MARGIN + 10.0);
+            let top = y + state.px(MARGIN) + state.px(4.0);
+            for i in 0..4 {
+                assert_eq!(
+                    state.row_at(left, top + i * state.px(ROW)),
+                    Some(8 + i as usize)
+                );
+            }
+            assert_eq!(state.row_at(left, top + 4 * state.px(ROW)), None);
+        }
+    }
+
+    #[test]
     #[ignore = "writes force-quit.png"]
     fn preview_force_quit() {
         let mut state = State::new(Dialog::offscreen(), Vec::new);
@@ -518,6 +577,7 @@ mod tests {
                 windows: Vec::new(),
             })
             .collect();
+        state.rows = state.apps.len().clamp(3, ROWS);
         state.hung = vec![false, false, true, false];
         let (sw, sh) = state.d.window_size(state.size());
         let canvas = state.paint(sw, sh).unwrap();

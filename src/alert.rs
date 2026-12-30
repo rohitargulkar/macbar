@@ -56,9 +56,9 @@ thread_local! {
 }
 
 /// Panel width, in points.
-const WIDTH: f32 = 272.0;
-const ICON: f32 = 44.0;
-const BUTTON_HEIGHT: f32 = 28.0;
+const WIDTH: f32 = 324.0;
+const ICON: f32 = 48.0;
+const BUTTON_HEIGHT: f32 = crate::design::ACTION_HEIGHT;
 const TIMER: usize = 1;
 /// Keeps the Dock moving while the alert's loop runs in place of the main one.
 const FRAME_TIMER: usize = 2;
@@ -130,14 +130,14 @@ impl State {
 
     fn title_style(&self) -> text::Style {
         text::Style {
-            size: 13.0 * self.d.scale,
+            size: crate::design::DIALOG_TITLE * self.d.scale,
             bold: true,
         }
     }
 
     fn message_style(&self) -> text::Style {
         text::Style {
-            size: crate::design::NOTE_TEXT * self.d.scale,
+            size: crate::design::BODY_TEXT * self.d.scale,
             bold: false,
         }
     }
@@ -207,7 +207,7 @@ impl State {
 
     fn paint(&self, sw: u32, sh: u32) -> Option<Pixmap> {
         let size = self.size();
-        let mut canvas = self.d.panel((sw, sh), size, crate::design::MENU_RADIUS)?;
+        let mut canvas = self.d.panel((sw, sh), size, crate::design::PANEL_RADIUS)?;
         let s = self.d.scale;
         let m = self.px(MARGIN) as f32;
         let width = size.0 as f32;
@@ -228,13 +228,25 @@ impl State {
 
         // The question, then the detail, each line centred.
         let mut y = m + (20.0 + ICON + 14.0) * s;
-        for (lines, style) in [
-            (self.title_lines(), self.title_style()),
-            (self.message_lines(), self.message_style()),
+        for (lines, style, opacity) in [
+            (self.title_lines(), self.title_style(), 1.0),
+            (
+                self.message_lines(),
+                self.message_style(),
+                crate::theme::faint(),
+            ),
         ] {
             for line in lines {
                 let room = self.text_width();
-                crate::dialog::centred(&mut canvas, &line, &style, room, m + width / 2.0, y, 1.0);
+                crate::dialog::centred(
+                    &mut canvas,
+                    &line,
+                    &style,
+                    room,
+                    m + width / 2.0,
+                    y,
+                    opacity,
+                );
                 y += line_height(&style) as f32;
             }
             y += 6.0 * s;

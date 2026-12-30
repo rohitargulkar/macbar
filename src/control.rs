@@ -792,7 +792,7 @@ impl State {
                     let words = self.words_wide(self.output_name(), 11.5, false);
                     let from = left + 31.0 + self.words_wide("Sound", 13.0, true) + 7.0;
                     // As far as the figure at the end.
-                    let wide = (words + 26.0).min(left + long - 40.0 - from);
+                    let wide = (words + 26.0).min(left + long - 52.0 - from);
                     self.add(Target::Outputs, [from, y + 10.0, wide, 25.0], 7.0);
                 }
                 self.add(slider, [left, y + 34.5, long, 26.0], 9.0);
@@ -1665,6 +1665,15 @@ impl State {
         let playing = self.now.as_ref().is_some_and(|now| now.playing);
         let ink = crate::theme::ink(if self.now.is_some() { 255 } else { 100 });
         let play = if playing { Sign::Pause } else { Sign::Play };
+        if self.now.is_some() && matches!(self.touch(Target::PlayPause), Touch::None) {
+            crate::render::circle(
+                canvas,
+                x + w - 58.0 * s,
+                mid,
+                15.0 * s,
+                crate::theme::hover(),
+            );
+        }
         for (i, sign) in [Sign::Previous, play, Sign::Next].into_iter().enumerate() {
             let cx = x + w - (10.0 + 80.0 - i as f32 * 32.0) * s;
             crate::signs::draw(canvas, sign, cx, mid, 17.0 * s, ink);
@@ -1689,7 +1698,12 @@ impl State {
             let (left, right) = (area.left as f32, area.right as f32);
             let head = area.top as f32 - 12.0 * s;
             let mut end = right;
-            let figure = format!("{}%", (value * 100.0).round());
+            let muted = slider == Target::Volume && self.volume.is_some_and(|v| v.muted);
+            let figure = if muted {
+                "Muted".to_owned()
+            } else {
+                format!("{}%", (value * 100.0).round())
+            };
             if let Some((image, used)) = self.picture(&figure, 12.0, false, 60.0 * s) {
                 end = right - used as f32;
                 let top = head - image.height() as f32 / 2.0;
@@ -1698,7 +1712,6 @@ impl State {
             let mut name_x = left + 25.0 * s;
             if slider == Target::Volume {
                 name_x = left + 31.0 * s;
-                let muted = self.volume.is_some_and(|v| v.muted);
                 let sign = if muted { Sign::Mute } else { Sign::Sound };
                 crate::signs::draw(canvas, sign, left + 12.0 * s, head, 18.0 * s, ink);
                 if let Some(list) = self.area(Target::Outputs) {

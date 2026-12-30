@@ -1806,10 +1806,26 @@ impl MenuBar {
         } else {
             return;
         };
-        let inset = 2.0 * self.scale;
+        // Keep adjacent highlights separate without reducing their hit targets.
+        let inset = (2.0 * self.scale).round();
+        let side = self.scale.round().max(1.0);
         let height = canvas.height() as f32 - 2.0 * inset;
-        let r = 7.0 * self.scale;
-        crate::render::fill_rounded(canvas, left, inset, right - left, height, r, colour);
+        let r = crate::design::ITEM_RADIUS * self.scale;
+        let width = right - left - 2.0 * side;
+        if width > 0.0 {
+            crate::render::fill_rounded(canvas, left + side, inset, width, height, r, colour);
+            if self.open == Some(item)
+                && let Some(rim) = crate::render::rounded_rect(
+                    left + side + 0.5,
+                    inset + 0.5,
+                    width - 1.0,
+                    height - 1.0,
+                    r,
+                )
+            {
+                crate::render::edge(canvas, &rim, 50);
+            }
+        }
     }
 
     /// Takes room left of `right` for an item at the bar's right that draws `width` pixels

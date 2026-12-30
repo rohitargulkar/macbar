@@ -136,12 +136,12 @@ impl Label {
     fn draw(&self, text: &str, glass: bool) -> Option<(Pixmap, Surface)> {
         let px = |v: f32| v * self.scale;
         let style = text::Style {
-            size: px(13.0),
+            size: px(crate::design::BODY_TEXT),
             bold: false,
         };
         let (glyphs, used) = text::render(text, &style, px(320.0).round() as u32)?;
         // More room at the sides than above and below, for the round ends.
-        let (pad_x, pad_y) = (px(12.0).round(), px(3.0).round());
+        let (pad_x, pad_y) = (px(12.0).round(), px(5.0).round());
         let width = used as f32 + 2.0 * pad_x;
         let height = glyphs.height() as f32 + 2.0 * pad_y;
         let mut pixmap = Pixmap::new(width.ceil() as u32, height.ceil() as u32)?;
@@ -157,7 +157,7 @@ impl Label {
         )?;
         // The same look as the bar, a little more solid so the text reads over anything.
         if !glass {
-            paint.set_color(crate::theme::rgba([28, 28, 32, 215], [240, 240, 242, 215]));
+            paint.set_color(crate::theme::sheet());
             pixmap.fill_shape(&shape, &paint);
             paint.set_color(crate::theme::ink(40));
             let stroke = Stroke {

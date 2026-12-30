@@ -452,9 +452,15 @@ impl Overlay {
             return Vec::new();
         }
         let primary = crate::shell::primary_screen().work;
-        let (b, gap, capture_w) = (self.px(40.0), self.px(4.0), self.px(84.0));
+        let (b, gap, capture_w) = (self.px(40.0), self.px(4.0), self.px(92.0));
+        // Keep the compact toolbar on narrow screens. The label and icon share a target.
+        let mode_w = if (primary.right - primary.left) as f32 >= self.px(540.0) {
+            self.px(108.0)
+        } else {
+            b
+        };
         let pad = self.px(8.0);
-        let width = pad * 2.0 + b * 4.0 + gap * 4.0 + self.px(10.0) + capture_w;
+        let width = pad * 2.0 + b + 3.0 * mode_w + gap * 4.0 + self.px(16.0) + capture_w;
         let height = b + pad * 2.0;
         let left = (primary.left + primary.right) as f32 / 2.0 - width / 2.0;
         // Just above the Dock, as macOS keeps it clear of the Dock; it covers the bottom of
@@ -477,9 +483,9 @@ impl Overlay {
         };
         put(Button::Close, b, &mut x);
         x += self.px(10.0);
-        put(Button::Mode(Mode::Screen), b, &mut x);
-        put(Button::Mode(Mode::Window), b, &mut x);
-        put(Button::Mode(Mode::Selection), b, &mut x);
+        put(Button::Mode(Mode::Screen), mode_w, &mut x);
+        put(Button::Mode(Mode::Window), mode_w, &mut x);
+        put(Button::Mode(Mode::Selection), mode_w, &mut x);
         x += self.px(6.0);
         put(Button::Capture, capture_w, &mut x);
         buttons
@@ -716,10 +722,11 @@ impl Overlay {
         let s = self.scale;
         let (w, h) = ((bar.right - bar.left) as f32, (bar.bottom - bar.top) as f32);
         let mut canvas = Pixmap::new(w as u32, h as u32)?;
-        let id = Transform::identity();
         let mut paint = Paint::default();
-        if let Some(shape) = rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, 12.0 * s) {
-            paint.set_color(crate::theme::rgba([36, 36, 40, 240], [248, 248, 250, 240]));
+        if let Some(shape) =
+            rounded_rect(0.5, 0.5, w - 1.0, h - 1.0, crate::design::CARD_RADIUS * s)
+        {
+            paint.set_color(crate::theme::sheet());
             canvas.fill_shape(&shape, &paint);
             crate::render::edge(&mut canvas, &shape, 40);
         }
@@ -743,37 +750,77 @@ impl Overlay {
             let chosen = button == Button::Mode(self.mode);
             let lit = self.hovered == Some(button);
             if button == Button::Capture {
-                let color = if lit {
+                let enabled = self.mode != Mode::Selection || self.selection.is_some();
+                let color = if !enabled {
+                    crate::theme::hover()
+                } else if lit {
                     crate::theme::accent_hover(255)
                 } else {
-                    crate::theme::accent(255)
+                    crate::theme::accent_row(255)
                 };
-                paint.set_color(color);
-                if let Some(shape) = rounded_rect(x, y + 4.0 * s, bw, bh - 8.0 * s, 7.0 * s) {
-                    canvas.fill_shape(&shape, &paint);
-                }
+                crate::render::fill_rounded(
+                    &mut canvas,
+                    x,
+                    y,
+                    bw,
+                    bh,
+                    crate::design::ACTION_RADIUS * s,
+                    color,
+                );
                 let style = text::Style {
-                    size: 13.0 * s,
-                    bold: false,
+                    size: crate::design::BODY_TEXT * s,
+                    bold: true,
                 };
                 if let Some((glyphs, used)) = text::render("Capture", &style, bw as u32) {
-                    canvas.draw_pixmap(
-                        (x + (bw - used as f32) / 2.0) as i32,
-                        (y + (bh - glyphs.height() as f32) / 2.0) as i32,
-                        glyphs.as_ref(),
-                        &PixmapPaint::default(),
-                        id,
-                        None,
+                    crate::render::blit_text_on(
+                        &mut canvas,
+                        &glyphs,
+                        x + (bw - used as f32) / 2.0,
+                        y + (bh - glyphs.height() as f32) / 2.0,
+                        if enabled { 1.0 } else { 0.52 },
+                        enabled,
                     );
                 }
                 continue;
             }
             if (chosen || lit)
-                && let Some(shape) = rounded_rect(x, y, bw, bh, 8.0 * s)
+                && let Some(shape) = rounded_rect(x, y, bw, bh, crate::design::ROW_RADIUS * s)
             {
-                canvas.fill_shape(&shape, &white(if chosen { 50 } else { 25 }));
+                paint.set_color(if chosen {
+                    crate::theme::accent_row(255)
+                } else {
+                    crate::theme::hover()
+                });
+                canvas.fill_shape(&shape, &paint);
+                if chosen {
+                    crate::render::edge(&mut canvas, &shape, 32);
+                }
             }
-            let (cx, cy) = (x + bw / 2.0, y + bh / 2.0);
+            let (mut cx, cy) = (x + bw / 2.0, y + bh / 2.0);
+            if let Button::Mode(mode) = button
+                && bw > 70.0 * s
+            {
+                let label = match mode {
+                    Mode::Screen => "Screen",
+                    Mode::Window => "Window",
+                    Mode::Selection => "Selection",
+                };
+                let style = text::Style {
+                    size: crate::design::LABEL_TEXT * s,
+                    bold: chosen,
+                };
+                if let Some((text, used)) = text::render(label, &style, (bw - 36.0 * s) as u32) {
+                    cx -= (used as f32 + 8.0 * s) / 2.0;
+                    crate::render::blit_text_on(
+                        &mut canvas,
+                        &text,
+                        cx + 18.0 * s,
+                        cy - text.height() as f32 / 2.0,
+                        1.0,
+                        chosen,
+                    );
+                }
+            }
             let mut path = PathBuilder::new();
             match button {
                 Button::Close => {
@@ -821,7 +868,12 @@ impl Overlay {
                 Button::Capture => {}
             }
             if let Some(path) = path.finish() {
-                canvas.stroke_shape(&path, &white(230), &pen);
+                let glyph = if chosen {
+                    crate::render::paint(Color::WHITE)
+                } else {
+                    white(230)
+                };
+                canvas.stroke_shape(&path, &glyph, &pen);
             }
         }
         Some(canvas)

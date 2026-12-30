@@ -26,6 +26,11 @@ pub const BODY_TEXT: f32 = 13.0;
 pub const LABEL_TEXT: f32 = 12.0;
 pub const NOTE_TEXT: f32 = 11.0;
 
+/// Shared metrics for the smaller windows, including their hit areas.
+pub const DIALOG_TITLE: f32 = 16.0;
+pub const ACTION_HEIGHT: f32 = 32.0;
+pub const ACTION_RADIUS: f32 = 11.0;
+
 /// A switch, and the room round the knob in it.
 pub const SWITCH: (f32, f32) = (36.0, 20.0);
 const SWITCH_INSET: f32 = 2.0;

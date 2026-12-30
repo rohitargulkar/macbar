@@ -153,6 +153,14 @@ pub fn notes(canvas: &mut Pixmap, x: f32, y: f32, s: f32, lines: &[String]) {
     );
     let (left, room) = (x + PAD * s, (WIDE - 2.0 * PAD) * s);
     let first = y + 55.6 * s;
+    crate::signs::draw(
+        canvas,
+        Sign::Edit,
+        x + (WIDE - PAD - 8.0) * s,
+        y + 24.5 * s,
+        16.0 * s,
+        crate::theme::ink(180),
+    );
     if lines.is_empty() {
         let words = "Click to write a note";
         let faint = crate::theme::faint();
@@ -304,6 +312,13 @@ fn figure(
     note: &str,
 ) {
     let (left, room) = (x + PAD * s, w - 2.0 * PAD * s);
+    // Measure the unit first. Leave space for it even on multi-terabyte drives.
+    let unit_style = text::Style {
+        size: crate::design::LABEL_TEXT * s,
+        bold: true,
+    };
+    let label_width = text::place(unit, unit.len(), &unit_style);
+    let figure_room = room - label_width - 6.0 * s;
     let faint = crate::theme::faint();
     write(
         canvas,
@@ -320,7 +335,7 @@ fn figure(
         figure,
         (26.0, true),
         (left, y + 64.0 * s),
-        None,
+        Some(figure_room),
         1.0,
     );
     write(
@@ -342,7 +357,7 @@ fn figure(
         tall / 2.0,
         crate::theme::track(),
     );
-    if let Some(share) = share {
+    if let Some(share) = share.filter(|v| *v > 0.0) {
         // Nearly full, it says so by its colour.
         let colour = match share > 0.9 {
             true => Color::from_rgba8(RED.0, RED.1, RED.2, 255),
@@ -379,20 +394,18 @@ pub fn system(canvas: &mut Pixmap, (x, y, w): (f32, f32, f32), s: f32, stats: &S
 pub fn storage(canvas: &mut Pixmap, (x, y, w): (f32, f32, f32), s: f32, stats: &Stats) {
     let disk = stats.disk.filter(|&(_, size)| size > 0);
     let used = disk.map(|(free, size)| 1.0 - free as f32 / size as f32);
-    let free = disk.map_or("–".to_owned(), |(free, _)| {
-        format!("{:.0}", free as f64 / GB)
-    });
+    let (free, unit) = match disk {
+        Some((free, _)) if free as f64 >= 1024.0 * GB => {
+            (format!("{:.1}", free as f64 / (1024.0 * GB)), "TB free")
+        }
+        Some((free, _)) if free > 0 && (free as f64) < GB => ("<1".to_owned(), "GB free"),
+        Some((free, _)) => (format!("{:.0}", free as f64 / GB), "GB free"),
+        None => ("–".to_owned(), "GB free"),
+    };
     let note = disk.map_or("Reading…".to_owned(), |(_, size)| {
         format!("{:.0} GB capacity", size as f64 / GB)
     });
-    figure(
-        canvas,
-        (x, y, w),
-        s,
-        ("Storage", &free, "GB free"),
-        used,
-        &note,
-    );
+    figure(canvas, (x, y, w), s, ("Storage", &free, unit), used, &note);
 }
 
 /// Today's month under its name `month`: the weekdays from the region's first, the days, and

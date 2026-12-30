@@ -68,7 +68,7 @@ const WM_LOADED: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 1;
 const ANIMATE_TIMER: usize = 2;
 /// A text file's letters and the space round them, at 100%.
 const TEXT_SIZE: f32 = 13.0;
-const TEXT_PAD: f32 = 14.0;
+const TEXT_PAD: f32 = 20.0;
 /// The largest an icon is drawn on the details shown of a file, at 100%.
 const ICON: f32 = 256.0;
 /// The most pages of a PDF that can be scrolled through. Only the pages in view, and one
@@ -78,12 +78,12 @@ const MOST_PAGES: u32 = 400;
 /// Space around and between a PDF's pages, in pixels.
 const PAGE_GAP: f32 = 12.0;
 /// The title strip's height, at 100%.
-const BAR: f32 = 34.0;
+const BAR: f32 = 42.0;
 /// The margin left around the preview at the sides and bottom, at 100%, where the pointer
 /// can still reach the window's edges to resize it.
 const MARGIN: f32 = 6.0;
 /// The close button's centre from the window's top left corner, and its radius, at 100%.
-const CLOSE: (f32, f32, f32) = (18.0, BAR / 2.0, 9.0);
+const CLOSE: (f32, f32, f32) = (22.0, BAR / 2.0, 10.0);
 /// The smallest the window can be made, at 100%.
 const MIN_SIZE: (f32, f32) = (320.0, 240.0);
 /// Sent when the pointer leaves, once asked for with `TrackMouseEvent`; and the same for the
@@ -336,8 +336,16 @@ impl PdfView {
     }
 }
 
-/// Draws the pages down the canvas, scrolled by `scroll`; a page not drawn yet shows blank.
-fn draw_pages(canvas: &mut Pixmap, view: &PdfView, scroll: f32) {
+/// Follow the page that fills the largest portion of the viewport, including long pages.
+fn reading_page(places: &[(f32, f32)], height: f32, scroll: f32) -> Option<usize> {
+    let visible = |i: usize| {
+        let (y, h) = places[i];
+        (y + h).min(scroll + height) - y.max(scroll)
+    };
+    pages_in_view(places, height, scroll).reduce(|a, b| if visible(b) > visible(a) { b } else { a })
+}
+
+fn draw_pages(canvas: &mut Pixmap, view: &PdfView, scroll: f32) -> Option<String> {
     let width = canvas.width() as f32;
     let (places, _) = page_places(&view.pdf.sizes, width);
     let seen = pages_in_view(&places, canvas.height() as f32, scroll);
@@ -369,6 +377,8 @@ fn draw_pages(canvas: &mut Pixmap, view: &PdfView, scroll: f32) {
             }
         }
     }
+    reading_page(&places, canvas.height() as f32, scroll)
+        .map(|index| format!("{} / {}", index + 1, places.len()))
 }
 
 /// Drawn pages, by the key of the file each is of and its number, until the window takes
@@ -1200,7 +1210,7 @@ fn draw_text(canvas: &mut Pixmap, lines: &[String], scroll: f32, s: f32) {
 /// date below, all centred.
 fn draw_info(canvas: &mut Pixmap, icon: Option<&Pixmap>, name: &str, info: &Info, s: f32) {
     let (cw, ch) = (canvas.width() as f32, canvas.height() as f32);
-    let side = (ICON * s * 0.6).min(ch * 0.45).min(cw * 0.5);
+    let desired_side = (ICON * s * 0.6).min(ch * 0.45).min(cw * 0.5);
     let gap = 18.0 * s;
     let room = (cw - 4.0 * TEXT_PAD * s).max(1.0) as u32;
     let title = crate::text::Style {
@@ -1224,9 +1234,21 @@ fn draw_info(canvas: &mut Pixmap, icon: Option<&Pixmap>, name: &str, info: &Info
         .map(|((g, _), _)| g.height() as f32)
         .sum::<f32>()
         + space * lines.len().saturating_sub(1) as f32;
+    let gap = if icon.is_some() {
+        gap.min((ch - tall).max(0.0) * 0.2)
+    } else {
+        0.0
+    };
+    let side = if icon.is_some() {
+        desired_side.min((ch - gap - tall).max(0.0))
+    } else {
+        0.0
+    };
     let total = side + gap + tall;
     let top = ((ch - total) / 2.0).max(0.0);
-    if let Some(icon) = icon {
+    if let Some(icon) = icon
+        && side >= 1.0
+    {
         crate::render::draw_scaled(canvas, icon, (cw - side) / 2.0, top, side, 1.0);
     }
     let mut y = top + side + gap;
@@ -1303,10 +1325,11 @@ fn paint(hwnd: HWND) {
         if !see_through {
             content.fill(Color::from_rgba8(r, g, b, 255));
         }
+        let mut counter = None;
         let bar = with(|l| {
             match &l.shown {
                 Shown::Nothing => {}
-                Shown::Pages(view) => draw_pages(&mut content, view, l.scroll),
+                Shown::Pages(view) => counter = draw_pages(&mut content, view, l.scroll),
                 Shown::Picture(frames, at) => draw_picture(&mut content, &frames[*at]),
                 Shown::Text(lines) => draw_text(&mut content, lines, l.scroll, s),
                 Shown::Info(icon, info) => {
@@ -1328,7 +1351,25 @@ fn paint(hwnd: HWND) {
             size: 12.5 * s,
             bold: true,
         };
-        let clear = 2.0 * (CLOSE.0 + CLOSE.2 + 14.0) * s;
+        let mut gutter = (CLOSE.0 + CLOSE.2 + 14.0) * s;
+        if let Some(value) = counter {
+            let style = crate::text::Style {
+                size: crate::design::LABEL_TEXT * s,
+                bold: false,
+            };
+            if let Some((glyphs, used)) = crate::text::render(&value, &style, (84.0 * s) as u32) {
+                let right = w as f32 - 16.0 * s;
+                gutter = gutter.max(used as f32 + 32.0 * s);
+                crate::render::blit_text(
+                    &mut canvas,
+                    &glyphs,
+                    right - used as f32,
+                    (BAR * s - glyphs.height() as f32) / 2.0,
+                    crate::theme::faint(),
+                );
+            }
+        }
+        let clear = 2.0 * gutter;
         let room = (w as f32 - clear).max(1.0) as u32;
         if let Some((glyphs, used)) = crate::text::render(&title, &style, room) {
             crate::render::blit_text(
@@ -1336,12 +1377,19 @@ fn paint(hwnd: HWND) {
                 &glyphs,
                 ((w as f32 - used as f32) / 2.0).max(clear / 2.0),
                 (BAR * s - glyphs.height() as f32) / 2.0,
-                0.8,
+                1.0,
             );
         }
-        if inside {
-            draw_close(&mut canvas, s, over_close, pressed);
-        }
+        draw_close(&mut canvas, s, inside && over_close, pressed);
+        crate::render::fill_rounded(
+            &mut canvas,
+            area.left as f32,
+            area.top as f32 - 1.0,
+            cw as f32,
+            1.0,
+            0.0,
+            crate::theme::line(),
+        );
         let mut bits = canvas.data().to_vec();
         for pixel in bits.chunks_exact_mut(4) {
             pixel.swap(0, 2);
@@ -1735,6 +1783,15 @@ mod tests {
         println!("{} pages, first {:?}", pdf.sizes.len(), pdf.sizes[0]);
         let first = pdf.session.page(0).unwrap();
         first.save_png("pdf-page.png").unwrap();
+    }
+
+    #[test]
+    fn page_indicator_tracks_visible_area() {
+        let pages = [(12.0, 300.0), (324.0, 400.0)];
+        assert_eq!(reading_page(&pages, 200.0, 0.0), Some(0));
+        assert_eq!(reading_page(&pages, 200.0, 230.0), Some(1));
+        assert_eq!(reading_page(&pages, 200.0, 740.0), None);
+        assert_eq!(reading_page(&[], 80.0, 0.0), None);
     }
 
     #[test]

@@ -753,19 +753,25 @@ impl Spot {
         // is put back.
         if !self.lines.is_empty() {
             let (top, tall) = (m + self.px(FIELD) + self.px(GAP), self.view_height());
-            // The tallest that can stick out.
-            let row = self.px(FIELD);
+            // Restore both clipped rows. The bottom margin can be shorter than a row.
             let scrolls = self.most_scroll() > 0.0;
-            let beyond: Vec<(i32, Pixmap)> = [top - row, top + tall]
-                .into_iter()
-                .filter(|_| scrolls)
-                .filter_map(|y| {
-                    let strip = IntRect::from_xywh(0, y as i32, sw, row as u32)?;
-                    Some((y as i32, canvas.clone_rect(strip)?))
+            let row = self.px(ANSWER).ceil() as u32;
+            let beyond = if scrolls {
+                let above = top as u32;
+                let below = (top + tall) as u32;
+                let strips = [
+                    (above.saturating_sub(row), above.min(row)),
+                    (below, sh.saturating_sub(below).min(row)),
+                ];
+                strips.map(|(y, h)| {
+                    let rect = IntRect::from_xywh(0, y as i32, sw, h)?;
+                    Some((y as i32, canvas.clone_rect(rect)?))
                 })
-                .collect();
+            } else {
+                [None, None]
+            };
             self.paint_list(&mut canvas, top..top + tall);
-            for (y, strip) in &beyond {
+            for (y, strip) in beyond.iter().flatten() {
                 let over = PixmapPaint {
                     blend_mode: BlendMode::Source,
                     ..PixmapPaint::default()
@@ -813,9 +819,12 @@ impl Spot {
                 continue;
             };
             let (x, y) = (m + x, m + y);
-            let fill = match self.hovered == Some(knob) {
-                false => crate::theme::hover(),
-                true => crate::theme::pressed(),
+            let scoped = knob == Knob::Scope && (self.files || self.clipboard);
+            let fill = match (scoped, self.hovered == Some(knob)) {
+                (true, true) => crate::theme::accent_hover(255),
+                (true, false) => crate::theme::accent_row(255),
+                (false, true) => crate::theme::pressed(),
+                (false, false) => crate::theme::hover(),
             };
             crate::render::fill_rounded(canvas, x, y, w, h, h / 2.0, fill);
             let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -830,7 +839,14 @@ impl Spot {
             if let Some((glyphs, used)) = self.text(self.scope(), size, false, w) {
                 let left = (cx - *used as f32 / 2.0).round();
                 let top = cy - glyphs.height() as f32 / 2.0;
-                crate::render::blit_text(canvas, glyphs, left, top, faint);
+                crate::render::blit_text_on(
+                    canvas,
+                    glyphs,
+                    left,
+                    top,
+                    if scoped { 1.0 } else { faint },
+                    scoped,
+                );
             }
         }
     }
@@ -931,7 +947,7 @@ impl Spot {
         // Marked or not, what Return does has its room.
         let last = end - GUTTER * s;
         let faint = if lit { 1.0 } else { crate::theme::faint() };
-        let mut ends = end;
+        let mut ends = last;
         if lit {
             let sign = end - 7.5 * s;
             white(canvas, Sign::Enter, sign, 15.0 * s);
@@ -941,7 +957,7 @@ impl Spot {
                 ends = sign - 13.5 * s - *used as f32;
                 let y = mid - glyphs.height() as f32 / 2.0;
                 crate::render::blit(canvas, glyphs, ends, y, 1.0);
-                ends -= 20.0 * s;
+                ends = last.min(ends - 12.0 * s);
             }
         }
         // Two lines: its name, and what it is under that.
@@ -1882,6 +1898,31 @@ mod tests {
     fn entry(name: &str, kind: Kind, detail: &str) -> Line {
         let target = format!("made-up:{name}");
         Line::Hit(Hit::Entry(Entry::new(name, kind, target, detail, "")))
+    }
+
+    #[test]
+    fn partial_answers_cannot_paint_over_the_field_or_footer() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut s = spot("5", scale);
+            s.lines = (0..12)
+                .map(|_| Line::Hit(Hit::Sum("5 km".into(), "conversion".into())))
+                .collect();
+            s.scroll = s.px(64.0);
+            let top = s.px(MARGIN) + s.px(FIELD) + s.px(GAP);
+            let bottom = top + s.view_height();
+            let blank = s.paint().unwrap();
+            for i in [0, 6] {
+                s.selected = Some(i);
+                let marked = s.paint().unwrap();
+                for y in [top as u32 - 3, bottom as u32 + 3] {
+                    let row = IntRect::from_xywh(0, y as i32, marked.width(), 1).unwrap();
+                    assert!(
+                        blank.clone_rect(row).unwrap().data()
+                            == marked.clone_rect(row).unwrap().data()
+                    );
+                }
+            }
+        }
     }
 
     fn copied_picture(width: u32, height: u32) -> Clip {

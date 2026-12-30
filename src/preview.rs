@@ -4,9 +4,7 @@
 //! it shows or what's hovered changes.
 
 use crate::settings::DockSide;
-use tiny_skia::{
-    FilterQuality, LineCap, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform,
-};
+use tiny_skia::{FilterQuality, Paint, PathBuilder, Pixmap, PixmapPaint, Rect, Stroke, Transform};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWM_THUMBNAIL_PROPERTIES, DWM_TNP_RECTDESTINATION, DWM_TNP_SOURCECLIENTAREAONLY,
@@ -68,12 +66,12 @@ impl Metrics {
         Self {
             pad: 12.0 * scale,
             gap: 12.0 * scale,
-            title: 20.0 * scale,
-            title_gap: 6.0 * scale,
-            width: 200.0 * scale,
-            height: 124.0 * scale,
+            title: 26.0 * scale,
+            title_gap: 5.0 * scale,
+            width: 216.0 * scale,
+            height: 135.0 * scale,
             radius: crate::design::CARD_RADIUS * scale,
-            close: 9.0 * scale,
+            close: 10.0 * scale,
         }
     }
 }
@@ -160,8 +158,8 @@ impl Preview {
         self.hovered = None;
 
         let style = text::Style {
-            size: crate::design::LABEL_TEXT * self.scale,
-            bold: false,
+            size: crate::design::BODY_TEXT * self.scale,
+            bold: true,
         };
         self.cards = windows
             .iter()
@@ -170,7 +168,7 @@ impl Preview {
                 let x = m.pad + i as f32 * (m.width + m.gap);
                 let image_top = m.pad + m.title + m.title_gap;
                 let image = Rect::from_xywh(x, image_top, m.width, m.height).expect("card size");
-                let title_width = (m.width - 2.5 * m.close).max(1.0) as u32;
+                let title_width = (m.width - 3.0 * m.close).max(1.0) as u32;
                 Card {
                     window,
                     title: text::render(&window_title(window), &style, title_width).map(|(p, _)| p),
@@ -322,7 +320,7 @@ impl Preview {
         } else if let Some(panel) =
             rounded_rect(0.5, 0.5, width as f32 - 1.0, height as f32 - 1.0, m.radius)
         {
-            paint.set_color(crate::theme::rgba([30, 30, 34, 232], [242, 242, 244, 232]));
+            paint.set_color(crate::theme::sheet());
             canvas.fill_shape(&panel, &paint);
             paint.set_color(crate::theme::ink(40));
             let stroke = Stroke {
@@ -343,8 +341,19 @@ impl Preview {
                     card.image.bottom() + inset - m.pad / 2.0,
                     m.radius * 0.7,
                 ) {
-                    paint.set_color(crate::theme::ink(28));
+                    paint.set_color(crate::theme::group());
                     canvas.fill_shape(&highlight, &paint);
+                    crate::design::focus_ring(
+                        &mut canvas,
+                        (
+                            card.image.left() - inset,
+                            m.pad / 2.0,
+                            card.image.width() + 2.0 * inset,
+                            card.image.bottom() + inset - m.pad / 2.0,
+                        ),
+                        m.radius * 0.7,
+                        self.scale,
+                    );
                 }
             }
 
@@ -354,9 +363,9 @@ impl Preview {
                 card.image.top(),
                 card.image.width(),
                 card.image.height(),
-                4.0 * self.scale,
+                crate::design::ROW_RADIUS * self.scale,
             ) {
-                paint.set_color(crate::theme::ink(10));
+                paint.set_color(crate::theme::hover());
                 canvas.fill_shape(&backing, &paint);
             }
 
@@ -399,21 +408,14 @@ impl Preview {
                     paint.set_color(crate::theme::ink(46));
                     canvas.fill_shape(&circle, &paint);
                 }
-                let arm = m.close * 0.42;
-                let mut cross = PathBuilder::new();
-                cross.move_to(cx - arm, cy - arm);
-                cross.line_to(cx + arm, cy + arm);
-                cross.move_to(cx + arm, cy - arm);
-                cross.line_to(cx - arm, cy + arm);
-                if let Some(cross) = cross.finish() {
-                    paint.set_color(crate::theme::ink(220));
-                    let stroke = Stroke {
-                        width: 1.5 * self.scale,
-                        line_cap: LineCap::Round,
-                        ..Stroke::default()
-                    };
-                    canvas.stroke_shape(&cross, &paint, &stroke);
-                }
+                crate::signs::draw(
+                    &mut canvas,
+                    crate::signs::Sign::Close,
+                    cx,
+                    cy,
+                    15.0 * self.scale,
+                    crate::theme::ink(255),
+                );
             }
         }
         let bar = crate::glass::Bar {

@@ -573,12 +573,12 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
     }
 }
 
-/// `picture` as it looks held down: its colours at two thirds, its shape as it is.
+/// A subtle press keeps details in darker icons legible.
 fn darker(picture: &Pixmap) -> Pixmap {
     let mut dark = picture.clone();
     for pixel in dark.data_mut().chunks_exact_mut(4) {
         for colour in &mut pixel[..3] {
-            *colour = (u16::from(*colour) * 170 / 255) as u8;
+            *colour = (u16::from(*colour) * 202 / 255) as u8;
         }
     }
     dark
@@ -598,10 +598,10 @@ fn draw_progress(
     if !busy && progress.done <= 0.0 {
         return;
     }
-    let (w, h) = (size * 0.84, (size * 0.17).max(6.0));
+    let (w, h) = (size * 0.80, (size * 0.135).max(5.0));
     let (x, y) = (left + (size - w) / 2.0, top + size * 0.94 - h);
     if let Some(track) = rounded_rect(x, y, w, h, h / 2.0) {
-        canvas.fill_shape(&track, &paint(Color::from_rgba8(72, 72, 76, 245)));
+        canvas.fill_shape(&track, &paint(Color::from_rgba8(25, 28, 36, 242)));
         // Stands out on dark icons too.
         edge(canvas, &track, 110);
     }
@@ -620,7 +620,7 @@ fn draw_progress(
         (0.0, progress.done)
     };
     // Never narrower than it's tall, so its ends stay round.
-    let width = ((to - from) * w).max(h);
+    let width = ((to - from) * w).max(h).min(w);
     let start = (x + from * w).min(x + w - width);
     fill_rounded(canvas, start, y, width, h, h / 2.0, colour);
 }

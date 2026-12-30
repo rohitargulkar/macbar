@@ -340,9 +340,9 @@ impl State {
                 let footer = if self.apps {
                     self.px(14.0)
                 } else {
-                    self.px(40.0)
+                    self.px(50.0)
                 };
-                let (header, pad) = (self.px(40.0), self.px(14.0));
+                let (header, pad) = (self.px(48.0), self.px(14.0));
                 let panel_w = (pad * 2.0 + columns as f32 * cell_w).max(self.px(300.0));
                 let panel_h = header + rows as f32 * cell_h + footer;
                 let grid_left = m + (panel_w - columns as f32 * cell_w) / 2.0;
@@ -364,9 +364,9 @@ impl State {
                         Target::Folder,
                         rect(
                             m + pad,
-                            footer_top + self.px(6.0),
+                            footer_top + self.px(4.0),
                             panel_w - 2.0 * pad,
-                            self.px(28.0),
+                            self.px(crate::design::ACTION_HEIGHT),
                         ),
                     ));
                 }
@@ -447,12 +447,12 @@ impl State {
                 text::render(name, &style, (label_width - self.px(20.0)) as u32)
             {
                 let pill_w = used as f32 + self.px(20.0);
-                let pill_h = self.px(22.0);
+                let pill_h = self.px(28.0);
                 let pill_left = picture_left - self.px(10.0) - pill_w;
                 let colour = if lit {
-                    crate::theme::accent(240)
+                    crate::theme::accent_row(255)
                 } else {
-                    crate::theme::rgba([30, 30, 34, 225], [242, 242, 244, 225])
+                    crate::theme::sheet()
                 };
                 fill_rounded(
                     canvas,
@@ -490,9 +490,9 @@ impl State {
                     let r = icon * 0.36;
                     let cx = picture_left + icon / 2.0;
                     let colour = if lit {
-                        crate::theme::accent(240)
+                        crate::theme::accent_row(255)
                     } else {
-                        crate::theme::rgba([30, 30, 34, 225], [242, 242, 244, 225])
+                        crate::theme::sheet()
                     };
                     fill_rounded(canvas, cx - r, mid - r, 2.0 * r, 2.0 * r, r, colour);
                     let ink = if lit {
@@ -537,29 +537,48 @@ impl State {
                     alpha: 9,
                 },
             );
-            fill_rounded(
-                canvas,
-                m,
-                m,
-                w,
-                h,
-                CARD_RADIUS * s,
-                crate::theme::rgba([36, 36, 40, 240], [248, 248, 250, 240]),
-            );
+            fill_rounded(canvas, m, m, w, h, CARD_RADIUS * s, crate::theme::sheet());
             if let Some(panel) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, CARD_RADIUS * s) {
                 crate::render::edge(canvas, &panel, 40);
             }
         }
         let title = text::Style {
-            size: crate::design::BODY_TEXT * s,
+            size: 15.0 * s,
             bold: true,
         };
-        if let Some((text, used)) = text::render(&self.title, &title, (w - 40.0 * s) as u32) {
+        let count = self.entries.len().to_string();
+        let mut room = w - 40.0 * s;
+        let style = text::Style {
+            size: crate::design::LABEL_TEXT * s,
+            bold: true,
+        };
+        if let Some((digits, used)) = text::render(&count, &style, (48.0 * s) as u32) {
+            let badge = (used as f32 + 14.0 * s).max(24.0 * s);
+            let left = m + w - 18.0 * s - badge;
+            fill_rounded(
+                canvas,
+                left,
+                m + 12.0 * s,
+                badge,
+                22.0 * s,
+                11.0 * s,
+                crate::theme::hover(),
+            );
+            crate::render::blit_text(
+                canvas,
+                &digits,
+                left + (badge - used as f32) / 2.0,
+                m + 23.0 * s - digits.height() as f32 / 2.0,
+                crate::theme::faint(),
+            );
+            room -= badge + 8.0 * s;
+        }
+        if let Some((text, _)) = text::render(&self.title, &title, room.max(1.0) as u32) {
             crate::render::blit_text(
                 canvas,
                 &text,
-                m + (w - used as f32) / 2.0,
-                m + 12.0 * s,
+                m + 20.0 * s,
+                m + 23.0 * s - text.height() as f32 / 2.0,
                 1.0,
             );
         }
@@ -579,8 +598,12 @@ impl State {
                             top,
                             cell_w - 8.0 * s,
                             (area.bottom - area.top) as f32 - 4.0 * s,
-                            8.0 * s,
-                            crate::theme::ink(if pressed { 60 } else { 34 }),
+                            crate::design::BUTTON_RADIUS * s,
+                            if pressed {
+                                crate::theme::pressed()
+                            } else {
+                                crate::theme::hover()
+                            },
                         );
                     }
                     let entry = &self.entries[i];
@@ -606,13 +629,23 @@ impl State {
                     }
                 }
                 Target::Folder => {
-                    let colour = crate::theme::ink(match (lit, pressed) {
-                        (_, true) => 72,
-                        (true, _) => 46,
-                        _ => 22,
-                    });
+                    let colour = if pressed {
+                        crate::theme::pressed()
+                    } else if lit {
+                        crate::theme::hover()
+                    } else {
+                        crate::theme::group()
+                    };
                     let height = (area.bottom - area.top) as f32;
-                    fill_rounded(canvas, left, top, cell_w, height, 7.0 * s, colour);
+                    fill_rounded(
+                        canvas,
+                        left,
+                        top,
+                        cell_w,
+                        height,
+                        crate::design::ACTION_RADIUS * s,
+                        colour,
+                    );
                     if let Some((text, used)) =
                         text::render("Open in File Explorer", &style, cell_w as u32)
                     {

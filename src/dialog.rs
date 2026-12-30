@@ -135,7 +135,7 @@ impl Dialog {
                 alpha: 10,
             },
         );
-        paint.set_color(crate::theme::rgba([40, 40, 44, 245], [252, 252, 254, 245]));
+        paint.set_color(crate::theme::sheet());
         crate::render::Canvas::fill_shape(&mut canvas, &panel, &paint);
         crate::render::edge(&mut canvas, &panel, 40);
         Some(canvas)
@@ -146,17 +146,18 @@ impl Dialog {
         let (x, y, w, h) = at;
         let s = self.scale;
         let fill = match look {
-            Look::Accent(Shown::Off) | Look::Grey(Shown::Pressed) => crate::theme::ink(30),
+            Look::Accent(Shown::Off) => crate::theme::hover(),
+            Look::Grey(Shown::Pressed) => crate::theme::pressed(),
             Look::Accent(Shown::Pressed) => crate::theme::accent_pressed(255),
             Look::Accent(Shown::Hovered) => crate::theme::accent_hover(255),
-            Look::Accent(Shown::Idle) => crate::theme::accent(255),
-            Look::Grey(Shown::Hovered) => crate::theme::ink(64),
-            Look::Grey(_) => crate::theme::ink(46),
+            Look::Accent(Shown::Idle) => crate::theme::accent_row(255),
+            Look::Grey(Shown::Hovered) => crate::theme::ink(38),
+            Look::Grey(_) => crate::theme::group(),
         };
-        crate::render::fill_rounded(canvas, x, y, w, h, 7.0 * s, fill);
+        crate::render::fill_rounded(canvas, x, y, w, h, crate::design::ACTION_RADIUS * s, fill);
         let style = text::Style {
             size: BUTTON_TEXT * s,
-            bold: false,
+            bold: matches!(look, Look::Accent(_)),
         };
         if let Some((text, used)) = text::render(label, &style, w as u32) {
             let tx = x + (w - used as f32) / 2.0;

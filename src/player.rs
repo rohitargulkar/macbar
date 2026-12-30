@@ -363,7 +363,7 @@ impl State {
                 alpha: 9,
             };
             crate::render::shadow(&mut canvas, m, m, w, h, radius, shadow);
-            let fill = crate::theme::rgba([34, 34, 38, 242], [246, 246, 248, 242]);
+            let fill = crate::theme::sheet();
             fill_rounded(&mut canvas, m, m, w, h, radius, fill);
             if let Some(edge) = rounded_rect(m + 0.5, m + 0.5, w - 1.0, h - 1.0, radius) {
                 crate::render::edge(&mut canvas, &edge, 40);
@@ -372,15 +372,30 @@ impl State {
 
         let (left, top, side) = (m + self.px(14.0), m + self.px(14.0), self.px(60.0));
         match &self.now.art {
-            Some(art) => rounded_picture(&mut canvas, art, left, top, side, self.px(9.0)),
+            Some(art) => rounded_picture(&mut canvas, art, left, top, side, self.px(13.0)),
             None => {
-                let faint = crate::theme::ink(28);
-                fill_rounded(&mut canvas, left, top, side, side, self.px(9.0), faint);
+                fill_rounded(
+                    &mut canvas,
+                    left,
+                    top,
+                    side,
+                    side,
+                    self.px(13.0),
+                    crate::theme::group(),
+                );
+                crate::signs::draw(
+                    &mut canvas,
+                    crate::signs::Sign::Sound,
+                    left + side / 2.0,
+                    top + side / 2.0,
+                    self.px(28.0),
+                    crate::theme::ink(180),
+                );
             }
         }
         let room = self.px(WIDTH - 88.0 - 14.0);
         for (words, size, bold, y, opacity) in [
-            (&self.now.title, crate::design::BODY_TEXT, true, 17.0, 1.0),
+            (&self.now.title, 15.0, true, 14.0, 1.0),
             (
                 &self.now.artist,
                 crate::design::LABEL_TEXT,
@@ -416,8 +431,14 @@ impl State {
             let (cx, cy) = (m + self.px(cx), m + self.px(cy));
             if self.hovered == Some(Target::Button(command)) {
                 let pressed = self.pressed == self.hovered;
-                let ink = crate::theme::ink(if pressed { 58 } else { 30 });
+                let ink = if pressed {
+                    crate::theme::pressed()
+                } else {
+                    crate::theme::hover()
+                };
                 circle(&mut canvas, cx, cy, self.px(19.0), ink);
+            } else if command == Command::PlayPause {
+                circle(&mut canvas, cx, cy, self.px(19.0), crate::theme::group());
             }
             crate::control::draw_media_button(
                 &mut canvas,
@@ -440,9 +461,23 @@ impl State {
         let thick = self.px(if held { 7.0 } else { 5.0 });
         let top = y + (self.px(5.0) - thick) / 2.0;
         let elapsed = self.elapsed();
-        let share = (elapsed / timeline.length) as f32;
-        let inks = (crate::theme::ink(45), crate::theme::ink(210));
+        let share = if timeline.length > 0.0 {
+            (elapsed / timeline.length).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        };
+        let inks = (crate::theme::track(), crate::theme::ink(210));
         draw_bar(canvas, (x, top, w, thick), share, inks);
+        if timeline.can_seek {
+            let r = self.px(if held { 6.0 } else { 4.0 });
+            circle(
+                canvas,
+                x + w * share,
+                top + thick / 2.0,
+                r,
+                crate::theme::ink(255),
+            );
+        }
         let style = text::Style {
             size: self.px(crate::design::NOTE_TEXT),
             bold: false,
