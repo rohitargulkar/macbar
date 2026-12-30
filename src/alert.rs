@@ -309,7 +309,9 @@ unsafe extern "system" fn alert_proc(
     match message {
         WM_KEYDOWN => {
             let key = wparam.0 as u16;
-            if key == VK_RETURN.0 || key == VK_ESCAPE.0 {
+            // Not a key still held down from what opened the alert: that's no answer.
+            let again = lparam.0 & (1 << 30) != 0;
+            if !again && (key == VK_RETURN.0 || key == VK_ESCAPE.0) {
                 let answer = if key == VK_RETURN.0 {
                     Answer::Confirm
                 } else {
@@ -368,6 +370,33 @@ unsafe extern "system" fn alert_proc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_held_since_before_answers_nothing() {
+        let state = State {
+            d: Dialog::offscreen(),
+            alert: Alert {
+                title: String::new(),
+                message: Box::new(|_| String::new()),
+                confirm: "Restart",
+                cancel: Some("Cancel"),
+                other: None,
+                countdown: Some(60),
+                icon: None,
+            },
+            seconds: Some(60),
+            buttons: Buttons::default(),
+            answer: None,
+        };
+        STATE.with_borrow_mut(|s| *s = Some(state));
+        // Bit 30: the key was down already, so this is it repeating.
+        let repeat = LPARAM(1 | 1 << 30);
+        let key = WPARAM(VK_RETURN.0 as usize);
+        unsafe { alert_proc(HWND::default(), WM_KEYDOWN, key, repeat) };
+        let answer = STATE.with_borrow(|s| s.as_ref().and_then(|s| s.answer));
+        STATE.with_borrow_mut(|s| *s = None);
+        assert_eq!(answer, None);
+    }
 
     #[test]
     #[ignore = "writes alert.png and alert-icon.png"]

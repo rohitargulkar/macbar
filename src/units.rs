@@ -1,6 +1,7 @@
 //! Conversions typed into Spotlight: "5 miles in km", "70 f to c" or "20 usd in eur". Units by
 //! a table, money by the day's rates (see `rates`). Without saying into what, a unit goes into
-//! the one people would want: "5 miles" is told in kilometres.
+//! the one people would want: "5 miles" is told in kilometres. Two units can stand together, as
+//! in "5'11" or "2 lb 4 oz".
 
 use crate::rates::Rates;
 
@@ -111,7 +112,13 @@ const UNITS: &[Unit] = &[
 
 fn by_name(name: &str) -> Option<&'static Unit> {
     let named = |name: &str| UNITS.iter().find(|unit| unit.names.contains(&name));
-    named(name).or_else(|| named(name.strip_suffix('s')?))
+    let degrees = || {
+        let scale = name.strip_prefix("degree")?;
+        named(scale.strip_prefix('s').unwrap_or(scale)).filter(|unit| unit.of == Of::Heat)
+    };
+    named(name)
+        .or_else(|| named(name.strip_suffix('s')?))
+        .or_else(degrees)
 }
 
 fn by_sign(sign: &str) -> Option<&'static Unit> {
@@ -124,6 +131,46 @@ fn in_kelvin(value: f64, sign: &str) -> f64 {
         "°F" => (value - 32.0) / 1.8 + 273.15,
         _ => value,
     }
+}
+
+/// An amount in two units, the smaller one after the larger, as in "5'11" or "1 h 30 min".
+struct Mixed {
+    /// How many of its kind's basic unit it is.
+    size: f64,
+    /// As it's written in an answer.
+    said: String,
+    larger: &'static Unit,
+}
+
+/// Reads what stands after the `first` number of such an amount: "'11", "ft11in" or "h30min".
+fn mixed(first: f64, rest: &str) -> Option<Mixed> {
+    let (larger, rest) = rest.split_at(rest.find(|c: char| c.is_ascii_digit())?);
+    let larger = by_name(larger.strip_suffix("and").unwrap_or(larger))?;
+    let end = rest
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(rest.len());
+    let second: f64 = rest[..end].parse().ok()?;
+    let smaller = match (&rest[end..], larger.sign) {
+        // Nobody says the inches of "5'11", or the minutes of "1h30".
+        ("" | "''", "ft") => by_sign("in")?,
+        ("", "h") => by_sign("min")?,
+        (name, _) => by_name(name)?,
+    };
+    let more = second * smaller.size;
+    // Fewer than make one of the larger: "5 ft 11 lb" and "1 h 90 min" are something else.
+    (first >= 0.0 && larger.of == smaller.of && larger.of != Of::Heat && more < larger.size).then(
+        || Mixed {
+            size: first * larger.size + more,
+            said: format!(
+                "{} {} {} {}",
+                rounded(first, 9),
+                larger.sign,
+                rounded(second, 9),
+                smaller.sign
+            ),
+            larger,
+        },
+    )
 }
 
 fn from_kelvin(value: f64, sign: &str) -> f64 {
@@ -145,6 +192,8 @@ struct Asked {
 /// Reads "5 miles in km", "5mi to km", "$20 in eur" or "5 miles". None if it isn't of that form.
 fn asked(query: &str) -> Option<Asked> {
     let query = query.trim().to_lowercase();
+    // The marks for feet and inches as they're written on paper and on the web.
+    let query = query.replace(['’', '′'], "'").replace(['”', '″'], "\"");
     // A sign for money stands before the number.
     let (before, query) = match query.chars().next()? {
         sign if money_sign(sign).is_some() => (money_sign(sign), &query[sign.len_utf8()..]),
@@ -212,7 +261,7 @@ fn currency(name: &str) -> Option<String> {
     let known = match name {
         "$" | "dollar" | "dollars" | "buck" | "bucks" => "usd",
         "€" | "euro" | "euros" => "eur",
-        "£" | "quid" => "gbp",
+        "£" | "quid" | "pound" | "pounds" => "gbp",
         "¥" | "yen" => "jpy",
         "₹" | "rupee" | "rupees" => "inr",
         "franc" | "francs" => "chf",
@@ -236,11 +285,32 @@ pub enum Answer {
 /// Works out `query` if it's a conversion. `rates` are those there are.
 pub fn convert(query: &str, rates: Option<&Rates>) -> Option<Answer> {
     let asked = asked(query)?;
-    if let Some(from) = by_name(&asked.from) {
-        let into = match &asked.into {
-            Some(into) => by_name(into)?,
-            // One letter alone means too many things.
-            None if asked.from.chars().count() < 2 && from.of != Of::Heat => return None,
+    let into = asked.into.as_deref().map(by_name);
+    // "5 ft 2 in cm" isn't about square feet, though "ft2" is.
+    let fits = |unit: &&Unit| into.flatten().is_none_or(|into| into.of == unit.of);
+    if by_name(&asked.from).filter(fits).is_none()
+        && let Some(amount) = mixed(asked.amount, &asked.from)
+    {
+        let into = match (into, amount.larger.sign) {
+            (Some(into), _) => into?,
+            // How tall somebody is.
+            (None, "ft") => by_sign("cm")?,
+            (None, _) => by_sign(amount.larger.into)?,
+        };
+        let is = rounded(amount.size / into.size, 6);
+        return (into.of == amount.larger.of)
+            .then(|| Answer::Is(format!("{is} {}", into.sign), amount.said));
+    }
+    // A pound is a weight, unless it's to be dollars.
+    let money = asked.into.as_deref().and_then(currency);
+    let money = money.is_some_and(|into| crate::rates::knows(&into)) && matches!(into, Some(None));
+    if let Some(from) = by_name(&asked.from).filter(|_| !money) {
+        let into = match into {
+            Some(into) => into?,
+            // One letter alone means too many things, but for "70 f" and "20 c".
+            None if asked.from.chars().count() < 2 && !matches!(from.sign, "°C" | "°F") => {
+                return None;
+            }
             None => by_sign(from.into)?,
         };
         if from.of != into.of || asked.amount < 0.0 && from.of != Of::Heat {
@@ -273,7 +343,12 @@ pub fn convert(query: &str, rates: Option<&Rates>) -> Option<Answer> {
     };
     let value = asked.amount * rates.of(&into)? / rates.of(&from)?;
     let how = format!("European Central Bank, {}", rates.day());
-    Some(Answer::Is(format!("{value:.2} {into}"), how))
+    // One yen isn't "0.01 USD".
+    let value = match value {
+        value if value > 0.0 && value < 0.1 => rounded(value, 3),
+        value => format!("{value:.2}"),
+    };
+    Some(Answer::Is(format!("{value} {into}"), how))
 }
 
 /// `value` with `count` digits that count, and none after the point that say nothing.
@@ -332,6 +407,59 @@ mod tests {
     }
 
     #[test]
+    fn two_units_can_stand_together() {
+        for (query, answer) in [
+            ("5'11 in cm", "180.34 cm"),
+            ("5'11\" in cm", "180.34 cm"),
+            ("5’11” in cm", "180.34 cm"),
+            ("5' 11'' to m", "1.8034 m"),
+            ("5'11", "180.34 cm"),
+            ("5 ft 11 in in cm", "180.34 cm"),
+            ("5 ft 11 in cm", "180.34 cm"),
+            ("5 feet and 11.5 inches in cm", "181.61 cm"),
+            ("6'0 in cm", "182.88 cm"),
+            ("5 ft 2 in cm", "157.48 cm"),
+            ("5 ft2 in m2", "0.464515 m²"),
+            ("5 ft2", "0.464515 m²"),
+            ("2 lb 4 oz in kg", "1.02058 kg"),
+            ("2 lb 4 oz", "1.02058 kg"),
+            ("1h30", "90 min"),
+            ("1 hour 30 minutes in s", "5400 s"),
+        ] {
+            assert_eq!(is(query).as_deref(), Some(answer), "{query}");
+        }
+        let how = convert("5'11 in cm", None);
+        let said = "5 ft 11 in".to_owned();
+        assert_eq!(how, Some(Answer::Is("180.34 cm".to_owned(), said)));
+        for query in [
+            "5'11 in kg",
+            "-5'11 in cm",
+            "5'13",
+            "5 ft 11 lb",
+            "5 in 11 ft",
+            "1 h 90 min",
+            "20 c 5 f",
+            "5'",
+            "5'x",
+            "3 m 20",
+            "5'11 in xyz",
+        ] {
+            assert_eq!(convert(query, None), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn degrees_can_be_said_and_a_k_alone_is_no_heat() {
+        assert_eq!(is("70 degrees f in c").as_deref(), Some("21.11 °C"));
+        assert_eq!(is("20 degrees celsius").as_deref(), Some("68 °F"));
+        assert_eq!(is("70° f").as_deref(), Some("21.11 °C"));
+        assert_eq!(is("300 k in c").as_deref(), Some("26.85 °C"));
+        for query in ["4k", "5k", "5 degrees", "5 degrees m"] {
+            assert_eq!(convert(query, None), None, "{query}");
+        }
+    }
+
+    #[test]
     fn it_says_how_it_came_to_the_answer() {
         let how = |query: &str| match convert(query, None) {
             Some(Answer::Is(_, how)) => how,
@@ -375,6 +503,14 @@ mod tests {
         assert_eq!(of("16 euros"), answer("20.00 USD"));
         assert_eq!(of("8 gbp to jpy"), answer("1600.00 JPY"));
         assert_eq!(of("1,000 yen in dollars"), answer("7.81 USD"));
+        assert_eq!(of("1 yen in dollars"), answer("0.00781 USD"));
+        assert_eq!(of("0 yen in dollars"), answer("0.00 USD"));
+        // Pounds are money beside money, and a weight otherwise.
+        assert_eq!(of("8 pounds in euros"), answer("10.00 EUR"));
+        assert_eq!(of("12.5 dollars in pounds"), answer("8.00 GBP"));
+        assert_eq!(is("2 pounds in kg").as_deref(), Some("0.907185 kg"));
+        assert_eq!(is("2 pounds").as_deref(), Some("0.907185 kg"));
+        assert_eq!(of("5 pounds in miles"), None);
         assert_eq!(convert("20 usd in eur", None), Some(Answer::NeedsRates));
         // Three letters that aren't money ask for nothing.
         for query in ["5 the in usd", "20 usd in xyz", "3 app"] {

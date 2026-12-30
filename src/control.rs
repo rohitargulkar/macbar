@@ -576,6 +576,8 @@ impl State {
             Kind::Sound => self.volume.is_some(),
             Kind::Battery => self.power.is_some(),
             Kind::Language => self.info.language.is_some(),
+            // Until the radios are read it's taken to be there.
+            Kind::Bluetooth => self.radios.is_none_or(|r| r.bluetooth.is_some()),
             _ => true,
         }
     }
@@ -705,6 +707,19 @@ impl State {
         if !self.editing {
             return y - GAP;
         }
+        // A little past the badge, so it's easy to press.
+        let (disc, reach) = (self.px(BADGE), self.px(BADGE + 3.0));
+        for (kind, [x, y, ..]) in self.placed.clone() {
+            let (cx, cy) = (x + self.px(BADGE - 3.0), y + self.px(BADGE - 3.0));
+            let area = rect(cx - reach, cy - reach, 2.0 * reach, 2.0 * reach);
+            self.targets.push((Target::Remove(kind), area));
+            // For the ring of the keyboard.
+            self.marks.push(Mark {
+                target: Some(Target::Remove(kind)),
+                area: [cx - disc, cy - disc, 2.0 * disc, 2.0 * disc],
+                corners: [disc; 4],
+            });
+        }
         let half = (FULL - GAP) / 2.0;
         let hidden = self.info.controls.hidden();
         let add = hidden.into_iter().filter(|&kind| self.has(kind));
@@ -723,13 +738,6 @@ impl State {
             if chip == Target::Done {
                 y = top + CHIP_H;
             }
-        }
-        // A little past the badge, so it's easy to press.
-        let reach = self.px(BADGE + 3.0);
-        for (kind, [x, y, ..]) in self.placed.clone() {
-            let (cx, cy) = (x + self.px(BADGE - 3.0), y + self.px(BADGE - 3.0));
-            let area = rect(cx - reach, cy - reach, 2.0 * reach, 2.0 * reach);
-            self.targets.push((Target::Remove(kind), area));
         }
         y
     }
@@ -838,15 +846,17 @@ impl State {
     }
 
     fn lay_out_facts(&mut self, top: f32, kinds: &[Option<Kind>]) -> f32 {
-        // The first at the left end, the other at the right.
+        // The first at the left end, the other at the right, where the computer's figures
+        // stay without the battery too.
+        let first_left = kinds != [Some(Kind::System)];
         for (i, &kind) in kinds.iter().flatten().enumerate() {
             let (target, wide) = match kind {
                 Kind::Battery => (Target::Battery, FULL - SYSTEM_W - 16.0),
                 _ => (Target::System, SYSTEM_W),
             };
-            let x = match i {
-                0 => PAD + 5.0,
-                _ => PAD + FULL - 5.0 - wide,
+            let x = match i == 0 && first_left {
+                true => PAD + 5.0,
+                false => PAD + FULL - 5.0 - wide,
             };
             self.add(target, [x, top + 1.0, wide, 34.0], 7.0);
             self.placed.push((kind, self.place(x, top, wide, FACTS_H)));
@@ -972,10 +982,21 @@ impl State {
         }
     }
 
+    /// Has the keyboard, if it's in use, go on at `target` of what's about to show: the way
+    /// back from a page, and once that's gone the control that opened it.
+    fn lead_keys(&mut self, target: Target) {
+        self.keyed = self.keyed.map(|_| target);
+    }
+
     /// Shows Nearby Sharing's choices, or goes back to the controls.
     fn show_sharing(&mut self, open: bool) {
         self.sharing_open = open;
         self.hovered = None;
+        self.lead_keys(if open {
+            Target::Back
+        } else {
+            Target::NearbySharing
+        });
         self.lay_out();
         self.draw();
     }
@@ -984,6 +1005,7 @@ impl State {
     fn show_outputs(&mut self, open: bool) {
         if open {
             (self.outputs_open, self.hovered) = (true, None);
+            self.lead_keys(Target::Back);
         } else {
             self.leave_outputs();
         }
@@ -996,6 +1018,7 @@ impl State {
     fn show_system(&mut self, open: bool) {
         self.system_open = open;
         self.hovered = None;
+        self.lead_keys(if open { Target::Back } else { Target::System });
         if open {
             // The network's first look, for the next one to compare with.
             self.sampler.read();
@@ -1036,6 +1059,7 @@ impl State {
         {
             self.outputs_open = true;
             self.hovered = None;
+            self.lead_keys(Target::Back);
         }
         if std::mem::take(&mut self.switching) && !sounds.refused {
             self.leave_outputs();
@@ -1045,7 +1069,7 @@ impl State {
     /// Goes back from the outputs to the controls, and to the button that listed them.
     fn leave_outputs(&mut self) {
         (self.outputs_open, self.refused, self.hovered) = (false, false, None);
-        self.keyed = self.keyed.map(|_| Target::Outputs);
+        self.lead_keys(Target::Outputs);
     }
 
     /// Starts or ends editing.
@@ -1053,6 +1077,7 @@ impl State {
         self.editing = editing;
         self.moving = None;
         self.hovered = None;
+        self.lead_keys(if editing { Target::Done } else { Target::Edit });
         self.lay_out();
         self.draw();
     }
@@ -1252,7 +1277,8 @@ impl State {
             }
             Target::Add(kind) => {
                 // Among those it belongs with.
-                self.info.controls.add_as_in(kind, &default_controls());
+                let order = Controls::of(&control_layout::ALL);
+                self.info.controls.add_as_in(kind, &order);
                 self.lay_out();
             }
         }
@@ -1264,8 +1290,8 @@ impl State {
         self.done = true;
     }
 
-    /// Has the keyboard's next target after the one it's on, or the one before that.
-    fn step(&mut self, on: bool) {
+    /// What the keyboard goes to, in order: all that answers now.
+    fn stops(&self) -> Vec<Target> {
         let mut stops: Vec<Target> = Vec::new();
         for &(target, _) in &self.targets {
             let answers = !matches!(target, Target::Fact(_)) && (!self.editing || target.edits());
@@ -1273,6 +1299,31 @@ impl State {
                 stops.push(target);
             }
         }
+        stops
+    }
+
+    /// Does what the keyboard is on, `target`. A control taken out or put back leaves it on
+    /// the next of the same kind, not at the start again.
+    fn press_key(&mut self, target: Target) {
+        let alike = |state: &Self| -> Vec<Target> {
+            let kind = std::mem::discriminant(&target);
+            let mut stops = state.stops();
+            stops.retain(|stop| std::mem::discriminant(stop) == kind);
+            stops
+        };
+        let at = alike(self).iter().position(|&stop| stop == target);
+        self.click(target);
+        if self.editing && self.keyed.is_none() {
+            let left = alike(self);
+            let next = left.get(at.unwrap_or_default()).or(left.last());
+            self.keyed = Some(next.copied().unwrap_or(Target::Done));
+            self.draw();
+        }
+    }
+
+    /// Has the keyboard's next target after the one it's on, or the one before that.
+    fn step(&mut self, on: bool) {
+        let stops = self.stops();
         if stops.is_empty() {
             return;
         }
@@ -1305,7 +1356,7 @@ impl State {
             (k, _) if k == VK_DOWN.0 || k == VK_RIGHT.0 => self.step(true),
             (k, _) if k == VK_UP.0 || k == VK_LEFT.0 => self.step(false),
             (k, Some(target)) if k == VK_RETURN.0 || k == VK_SPACE.0 => {
-                self.click(target);
+                self.press_key(target);
             }
             _ => return false,
         }
@@ -1467,8 +1518,10 @@ impl State {
             && let Some(mark) = self.marks.iter().find(|m| m.target == Some(keyed))
         {
             let [x, y, w, h] = mark.area;
-            // A row fills its card from side to side: the ring stays inside.
-            let (x, y, w, h, r) = match mark.corners[0] == mark.corners[2] && w < self.px(FULL) {
+            // A row fills its card from side to side: the ring stays inside. On whole pixels
+            // it can be a little less wide than that.
+            let whole = w > self.px(FULL) - 2.0;
+            let (x, y, w, h, r) = match mark.corners[0] == mark.corners[2] && !whole {
                 true => (x, y, w, h, mark.corners[0]),
                 false => {
                     let by = 4.0 * s;
@@ -1738,6 +1791,7 @@ impl State {
         let Some(power) = &self.power else { return };
         let s = self.scale;
         let mid = y + h / 2.0;
+        let end = x + w;
         // Clear of its remove badge.
         let x = x + if self.editing { 14.0 * s } else { 0.0 };
         crate::menubar::draw_battery(canvas, x + 6.0 * s, mid, 1.05 * s, power.battery);
@@ -1752,7 +1806,7 @@ impl State {
             return;
         };
         let from = left + used as f32 + 7.0 * s;
-        let room = x + w - from;
+        let room = end - from;
         if self.words_wide(&doing, 11.5, false) * s <= room {
             let faint = crate::theme::faint();
             self.words(canvas, &doing, (11.5, false), from, mid, room, faint);
@@ -1781,6 +1835,10 @@ impl State {
         };
         let left = (right - used as f32).round();
         crate::render::blit_text(canvas, &image, left, mid - image.height() as f32 / 2.0, 1.0);
+        // Its remove badge stands there.
+        if self.editing {
+            return;
+        }
         let share = self.usage.map_or(0.0, |usage| f32::from(usage.cpu) / 100.0);
         draw_gauge(canvas, left - 14.5 * s, mid, 17.0 * s, ink, share);
     }
@@ -2737,6 +2795,13 @@ unsafe extern "system" fn control_proc(
             });
             LRESULT(0)
         }
+        // A key held down presses once, or it would turn a switch on and off.
+        WM_KEYDOWN
+            if lparam.0 & (1 << 30) != 0
+                && [VK_RETURN.0, VK_SPACE.0].contains(&(wparam.0 as u16)) =>
+        {
+            LRESULT(0)
+        }
         WM_KEYDOWN => {
             let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
             if with(|s| s.key(wparam.0 as u16, shift)) != Some(true) {
@@ -2759,6 +2824,30 @@ unsafe extern "system" fn control_proc(
 
 fn register_class() {
     crate::win::register(crate::win::class(w!("MacbarControlCenter"), control_proc));
+}
+
+/// Saves `pictures` in rows of `across` on one sheet, `target/coast/<name>-<look>.png`.
+#[cfg(test)]
+pub fn save_sheet(name: &str, pictures: &[Pixmap], across: usize) {
+    const GAP: u32 = 12;
+    let rows = || pictures.chunks(across);
+    let wide = |row: &[Pixmap]| row.iter().map(|p| p.width() + GAP).sum::<u32>();
+    let tall = |row: &[Pixmap]| row.iter().map(|p| p.height() + GAP).max().unwrap();
+    let mut sheet = Pixmap::new(rows().map(wide).max().unwrap(), rows().map(tall).sum()).unwrap();
+    sheet.fill(Color::WHITE);
+    let mut y = 0;
+    for row in rows() {
+        let mut x = 0;
+        for picture in row {
+            blit(&mut sheet, picture, x as f32, y as f32, 1.0);
+            x += picture.width() + GAP;
+        }
+        y += tall(row);
+    }
+    let look = crate::theme::pick("dark", "light");
+    std::fs::create_dir_all("target/coast").unwrap();
+    let file = format!("target/coast/{name}-{look}.png");
+    sheet.save_png(file).unwrap();
 }
 
 #[cfg(test)]
@@ -3059,8 +3148,7 @@ mod tests {
         state.key(VK_DOWN.0, false);
         assert_eq!(state.keyed, Some(Target::Monitor), "figures are only read");
         state.show_system(false);
-        // Nothing is on it that isn't there any more.
-        assert_eq!(state.keyed, None);
+        assert_eq!(state.keyed, Some(Target::System), "back on what opened it");
         assert!(!state.key(b'A'.into(), false));
         // Nearby's disc and its name are one stop.
         let mut stops = Vec::new();
@@ -3070,6 +3158,252 @@ mod tests {
         }
         let nearby = stops.iter().filter(|&&t| t == Target::NearbySharing);
         assert_eq!(nearby.count(), 1);
+    }
+
+    #[test]
+    fn a_page_opened_with_the_keyboard_gives_it_back() {
+        let mut state = panel(&[0.5], None);
+        for (opener, back) in [
+            (Target::NearbySharing, Target::Back),
+            (Target::System, Target::Back),
+            (Target::Edit, Target::Done),
+        ] {
+            state.keyed = Some(opener);
+            state.key(VK_RETURN.0, false);
+            assert_eq!(state.keyed, Some(back), "{opener:?}");
+            state.key(VK_RETURN.0, false);
+            assert_eq!(state.keyed, Some(opener));
+        }
+        // The outputs come once they're read.
+        state.keyed = Some(Target::Outputs);
+        state.outputs_asked = true;
+        state.take_sounds(outputs());
+        state.lay_out();
+        assert_eq!(state.keyed, Some(Target::Back));
+        state.show_outputs(false);
+        assert_eq!(state.keyed, Some(Target::Outputs));
+        // With the pointer nothing is marked.
+        state.keyed = None;
+        state.show_system(true);
+        state.show_system(false);
+        assert_eq!(state.keyed, None);
+    }
+
+    #[test]
+    fn taking_controls_out_with_the_keyboard_goes_on_to_the_next() {
+        let mut state = panel(&[0.5], None);
+        state.set_editing(true);
+        state.key(VK_TAB.0, false);
+        assert_eq!(state.keyed, Some(Target::Remove(Kind::Wifi)));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Remove(Kind::Bluetooth)));
+        // The last of them, then the one before it.
+        state.keyed = Some(Target::Remove(Kind::System));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Remove(Kind::Battery)));
+        // Put back, it goes on to what else can be; never to a badge, which would take it out.
+        state.keyed = Some(Target::Add(Kind::Wifi));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Add(Kind::QuickSettings)));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Add(Kind::System)));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Done));
+        assert_eq!(state.info.controls, Controls::of(&control_layout::ALL));
+    }
+
+    /// The panel in every state that changes where things go, by name.
+    fn states() -> Vec<(&'static str, State)> {
+        let song = NowPlaying {
+            title: "Song".into(),
+            artist: "Band".into(),
+            app: String::new(),
+            playing: true,
+            art: None,
+        };
+        let with = |levels: &[f32], change: fn(&mut State)| {
+            let mut state = panel(levels, Some(song.clone()));
+            state.outputs = outputs().outputs;
+            change(&mut state);
+            state.lay_out();
+            state
+        };
+        let one = &[0.5][..];
+        vec![
+            ("plain", with(one, |_| ())),
+            ("four displays", with(&[0.1, 0.2, 0.3, 0.4], |_| ())),
+            (
+                "little there is",
+                with(&[], |s| {
+                    (s.power, s.info.language, s.now, s.volume) = (None, None, None, None);
+                    s.radios = Some(Radios::default());
+                }),
+            ),
+            (
+                "twelve outputs",
+                with(one, |s| {
+                    s.outputs = many_outputs();
+                    (s.outputs_open, s.refused) = (true, true);
+                }),
+            ),
+            ("sharing", with(one, |s| s.sharing_open = true)),
+            ("system", with(one, |s| s.system_open = true)),
+            (
+                "editing every control",
+                with(one, |s| {
+                    s.info.controls = Controls::of(&control_layout::ALL);
+                    s.editing = true;
+                }),
+            ),
+            (
+                "editing one control",
+                with(one, |s| {
+                    s.info.controls = Controls::parse("sound");
+                    s.editing = true;
+                }),
+            ),
+            (
+                "editing none",
+                with(one, |s| {
+                    s.info.controls = Controls::parse("");
+                    s.editing = true;
+                }),
+            ),
+        ]
+    }
+
+    fn many_outputs() -> Vec<Output> {
+        let long = "Speakers (Realtek(R) High Definition Audio with Dolby Atmos)";
+        (0..12)
+            .map(|i| {
+                let name = match i {
+                    0 => long.to_owned(),
+                    _ => format!("USB Audio Device {i}"),
+                };
+                Output::example(&name, sound::Kind::Speakers, Some(false), i == 0)
+            })
+            .collect()
+    }
+
+    /// Screens by their scale and their height in pixels: 1366 × 768, 1280 × 800 and 1920 × 1080.
+    const SCREENS: [(f32, i32); 4] = [(1.0, 768), (1.25, 800), (1.5, 1080), (2.0, 1080)];
+
+    /// Lays the panel out as on a screen `tall` pixels high at `scale`; returns where that
+    /// screen starts and ends.
+    fn on_screen(state: &mut State, (scale, tall): (f32, i32)) -> (i32, i32) {
+        let bottom = crate::shell::screen_at(state.anchor).monitor.bottom;
+        state.full_scale = scale;
+        state.anchor.y = bottom - tall + (28.0 * scale).round() as i32;
+        state.lay_out();
+        (bottom - tall, bottom)
+    }
+
+    #[test]
+    fn everything_stays_on_a_short_screen_and_answers_where_it_is_drawn() {
+        for screen in SCREENS {
+            for (name, mut state) in states() {
+                let (_, bottom) = on_screen(&mut state, screen);
+                let what = format!("{name} on {screen:?}");
+                let m = state.px(MARGIN).round() as i32;
+                assert!(state.position.y + m >= state.anchor.y, "{what}");
+                assert!(state.position.y + state.size.1 - m <= bottom, "{what}");
+                let stops = state.stops();
+                for &target in &stops {
+                    let area = state.area(target).unwrap();
+                    assert!(
+                        state.on_panel(area.left, area.top)
+                            && state.on_panel(area.right - 1, area.bottom - 1),
+                        "{target:?}, {what}"
+                    );
+                    let (x, y) = middle(&state, target);
+                    assert_eq!(state.target_at(x, y), Some(target), "{what}");
+                }
+                // The keyboard comes past all of them, and each has its ring.
+                for &target in &stops {
+                    state.key(VK_TAB.0, false);
+                    assert_eq!(state.keyed, Some(target), "{what}");
+                    assert!(state.marks.iter().any(|m| m.target == Some(target)));
+                }
+                state.key(VK_TAB.0, false);
+                assert_eq!(state.keyed, stops.first().copied(), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_computer_without_bluetooth_shows_none() {
+        let mut state = panel(&[0.5], None);
+        // Not read yet: it's taken to be there.
+        state.radios = None;
+        state.lay_out();
+        assert!(state.area(Target::BluetoothRow).is_some());
+        state.radios = Some(Radios::default());
+        state.lay_out();
+        assert!(state.area(Target::BluetoothRow).is_none());
+        // Its connection shows without a Wi-Fi radio.
+        assert!(state.area(Target::WifiRow).is_some());
+        state.set_editing(true);
+        state.info.controls.remove(Kind::Bluetooth);
+        state.lay_out();
+        assert!(state.area(Target::Add(Kind::Bluetooth)).is_none());
+    }
+
+    #[test]
+    fn quick_settings_joins_the_other_buttons() {
+        let mut state = panel(&[0.5], None);
+        state.click(Target::Edit);
+        state.click(Target::Add(Kind::QuickSettings));
+        state.click(Target::Done);
+        let groups: Vec<Group> = state.groups().iter().map(|(group, _)| *group).collect();
+        assert_eq!(groups.iter().filter(|&&g| g == Group::Buttons).count(), 1);
+        assert_eq!(groups.last(), Some(&Group::Facts));
+    }
+
+    /// How far two colours stand apart, as WCAG has it (1 to 21).
+    fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let light = |colour: [f32; 3]| {
+            let [r, g, b] = colour.map(|c| match c <= 0.04045 {
+                true => c / 12.92,
+                false => ((c + 0.055) / 1.055).powf(2.4),
+            });
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        let (a, b) = (light(a), light(b));
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn words_read_on_the_sheet_and_on_its_cards() {
+        use crate::theme;
+        let over = |under: [f32; 3], colour: Color, share: f32| {
+            let a = colour.alpha() * share;
+            let own = [colour.red(), colour.green(), colour.blue()];
+            [0, 1, 2].map(|i| own[i] * a + under[i] * (1.0 - a))
+        };
+        for dark in [false, true] {
+            theme::in_look(dark, || {
+                let tint = crate::glass::PANEL.tint;
+                let glass = theme::rgba(tint.0, tint.1);
+                // Without glass, and with it over something black or white.
+                for sheet in [
+                    over([0.0; 3], theme::sheet(), 1.0),
+                    over([0.0; 3], glass, 1.0),
+                    over([1.0; 3], glass, 1.0),
+                ] {
+                    let card = over(sheet, theme::group(), 1.0);
+                    let lit = over(card, theme::hover(), 1.0);
+                    let pressed = over(card, theme::pressed(), 1.0);
+                    for (on, name) in [(sheet, "sheet"), (card, "card"), (lit, "lit")] {
+                        let main = contrast(over(on, theme::ink(255), 1.0), on);
+                        let faint = contrast(over(on, theme::ink(255), theme::faint()), on);
+                        println!("dark {dark} {sheet:?} {name}: {main:.1} {faint:.1}");
+                        assert!(main >= 4.5 && faint >= 4.5, "{name}, dark {dark}: {faint}");
+                    }
+                    let main = contrast(over(pressed, theme::ink(255), 1.0), pressed);
+                    assert!(main >= 4.5, "pressed, dark {dark}: {main}");
+                }
+            });
+        }
     }
 
     #[test]
@@ -3188,6 +3522,8 @@ mod tests {
         (state.power, state.info.language) = (None, None);
         state.lay_out();
         assert!(state.area(Target::Battery).is_none() && state.area(Target::Language).is_none());
+        // The computer's figures stay at the right end.
+        assert_eq!(at(&state, Target::System).left, system.left);
         // What's left moves up: Edit is the seventh button, under the third.
         assert_eq!(
             at(&state, Target::Edit).left,
@@ -3525,6 +3861,171 @@ mod tests {
             let mut system = as_designed(crate::reference::scale());
             system.show_system(true);
             show("control-system", "", &system);
+        }
+    }
+
+    /// Draws the states the design doesn't show, without glass: beside the design's own at
+    /// first, then on short screens, with long names, with little there, while editing, and
+    /// with the keyboard on one thing after another.
+    #[test]
+    #[ignore = "writes target/coast/cc-*.png"]
+    fn preview_states() {
+        crate::glass::set_on(false);
+        // As it hangs at the right end of such a screen, under the menu bar.
+        let hung = |state: &mut State, screen: (f32, i32)| {
+            let (top, _) = on_screen(state, screen);
+            let bar = 28.0 * screen.0;
+            let mut shot = Pixmap::new((392.0 * screen.0) as u32, screen.1 as u32).unwrap();
+            shot.fill(Color::from_rgba8(96, 132, 160, 255));
+            let wide = shot.width() as f32;
+            fill_rounded(&mut shot, 0.0, 0.0, wide, bar, 0.0, crate::theme::sheet());
+            let past = state.px(MARGIN).round() - state.px(EDGE).round();
+            let at = (
+                wide - state.size.0 as f32 + past,
+                (state.position.y - top) as f32,
+            );
+            blit(&mut shot, &state.render().unwrap(), at.0, at.1, 1.0);
+            shot
+        };
+        // Only the panel, on a screen high enough.
+        let alone = |state: &mut State| {
+            on_screen(state, (1.25, 2400));
+            let picture = state.render().unwrap();
+            let mut shot = Pixmap::new(picture.width(), picture.height()).unwrap();
+            shot.fill(Color::from_rgba8(96, 132, 160, 255));
+            blit(&mut shot, &picture, 0.0, 0.0, 1.0);
+            shot
+        };
+        let long = |state: &mut State| {
+            state.outputs = many_outputs();
+            state.outputs.truncate(3);
+            state.info.wifi_name = Some("The Quick Brown Fox Jumps Over 5G".to_owned());
+            state.info.language = Some("Norwegian Bokmål".to_owned());
+            state.power = Some(power(100, false, Some(true), None));
+            state.usage = state.usage.map(|u| Usage {
+                cpu: 100,
+                used: 100,
+                ..u
+            });
+            if let Some(now) = &mut state.now {
+                now.title = "The Unabridged History of Everything That Happened, Part Two".into();
+                now.artist = "An Orchestra With a Name That Goes On and On, Live in Oslo".into();
+            }
+        };
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            let new = || as_designed(1.25);
+
+            let mut state = as_designed(crate::reference::scale());
+            state.lay_out();
+            let at = (
+                crate::reference::at(1600) - state.size.0
+                    + (state.px(MARGIN - EDGE)).round() as i32,
+                (state.px(28.0 + BELOW - MARGIN)).round() as i32,
+            );
+            let picture = state.render().unwrap();
+            crate::reference::compare("cc-solid", "cc-solid", &picture, at, &[]);
+
+            for screen in SCREENS {
+                let mut all = new();
+                all.info.controls = Controls::of(&control_layout::ALL);
+                all.set_editing(true);
+                let mut list = new();
+                list.outputs = many_outputs();
+                list.show_outputs(true);
+                let mut system = new();
+                system.show_system(true);
+                let shots =
+                    [&mut new(), &mut all, &mut list, &mut system].map(|state| hung(state, screen));
+                let name = format!("cc-short-{}-{}", screen.1, (screen.0 * 100.0) as i32);
+                save_sheet(&name, &shots, 4);
+            }
+
+            let mut plain = new();
+            long(&mut plain);
+            let mut list = new();
+            long(&mut list);
+            list.show_outputs(true);
+            (list.refused, list.keyed) = (true, Some(Target::Output(0)));
+            let mut editing = new();
+            long(&mut editing);
+            editing.info.controls = Controls::of(&control_layout::ALL);
+            editing.set_editing(true);
+            let shots = [&mut plain, &mut list, &mut editing].map(alone);
+            save_sheet("cc-long", &shots, 3);
+
+            let mut bare = new();
+            (bare.power, bare.now, bare.info.language) = (None, None, None);
+            (bare.displays, bare.usage) = (Vec::new(), None);
+            bare.radios = Some(Radios::default());
+            bare.info.network = Network::Offline;
+            let mut many = new();
+            many.displays = panel(&[0.0, 0.35, 0.8, 1.0], None).displays;
+            many.volume = None;
+            many.info.network = Network::Wired;
+            many.radios = Some(Radios {
+                wifi: None,
+                bluetooth: Some(false),
+            });
+            let mut added = new();
+            added.info.controls = Controls::of(&control_layout::ALL);
+            save_sheet(
+                "cc-lacks",
+                &[&mut bare, &mut many, &mut added].map(alone),
+                3,
+            );
+
+            let mut one = new();
+            one.info.controls = Controls::parse("sound");
+            let mut one_editing = new();
+            one_editing.info.controls = Controls::parse("sound");
+            one_editing.set_editing(true);
+            let mut none = new();
+            none.info.controls = Controls::parse("");
+            none.set_editing(true);
+            save_sheet(
+                "cc-few",
+                &[&mut one, &mut one_editing, &mut none].map(alone),
+                3,
+            );
+
+            let keyed = |state: &mut State, target| {
+                state.keyed = Some(target);
+                alone(state)
+            };
+            let mut shots: Vec<Pixmap> = [
+                Target::WifiSwitch,
+                Target::FocusRow,
+                Target::Mute,
+                Target::Outputs,
+                Target::PlayPause,
+                Target::Edit,
+                Target::Battery,
+                Target::System,
+            ]
+            .map(|target| keyed(&mut new(), target))
+            .into();
+            for target in [
+                Target::Remove(Kind::Focus),
+                Target::Remove(Kind::Search),
+                Target::Add(Kind::QuickSettings),
+                Target::Done,
+            ] {
+                let mut state = new();
+                state.set_editing(true);
+                shots.push(keyed(&mut state, target));
+            }
+            for target in [
+                Target::Back,
+                Target::Output(0),
+                Target::Output(1),
+                Target::SoundSettings,
+            ] {
+                let mut state = new();
+                state.show_outputs(true);
+                shots.push(keyed(&mut state, target));
+            }
+            save_sheet("cc-keys", &shots, 4);
         }
     }
 

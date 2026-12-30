@@ -4,13 +4,15 @@
 //! the menu is dismissed, keeping the rest of the app running meanwhile.
 
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use tiny_skia::{Color, IntRect, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SPACE, VK_UP,
+    GetCapture, GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, ReleaseCapture, SetCapture,
+    VK_CONTROL, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetForegroundWindow, GetMessageW, MSG, PostQuitMessage,
@@ -53,6 +55,10 @@ const LEAST: (f32, f32) = (258.0, 150.0);
 const ARROW: f32 = 18.0;
 /// How far the wheel turns to scroll such a menu by a row: a notch, 120, is three.
 const WHEEL_ROW: i32 = 40;
+/// A menu's distance from the ends and sides of the screen, as macOS keeps.
+const APART: f32 = 8.0;
+/// Letters typed no further apart than this are one name.
+const TYPING: Duration = Duration::from_millis(1000);
 
 #[derive(Default)]
 pub struct Menu {
@@ -384,6 +390,26 @@ impl Menu {
         true
     }
 
+    /// The row the keys go to when `typed`, in lower case, is typed: the next one from `from`
+    /// on, and round to the top, whose name starts with it. While more than a letter is typed
+    /// the row they're on may stay.
+    fn named(&self, from: Option<usize>, typed: &str) -> Option<usize> {
+        let count = self.entries.len();
+        let first = match from {
+            Some(row) if typed.chars().nth(1).is_some() => row,
+            Some(row) => row + 1,
+            None => 0,
+        };
+        (0..count).map(|i| (first + i) % count).find(|&row| {
+            let name = match &self.entries[row] {
+                Entry::Item(item) => &item.text,
+                Entry::Fold(name, _) => name,
+                _ => return false,
+            };
+            self.selectable(row) && name.to_lowercase().starts_with(typed)
+        })
+    }
+
     /// The next row the keys move to from `from`, going `down` or up, wrapping around.
     fn next_selectable(&self, from: Option<usize>, down: bool) -> Option<usize> {
         let count = self.entries.len();
@@ -459,6 +485,8 @@ pub fn show_until(
         scale,
         dragging: None,
         turned: 0,
+        typed: (String::new(), Instant::now()),
+        pointer: crate::win::cursor(),
         leaves,
         left: false,
     };
@@ -496,6 +524,11 @@ struct Menus<'a> {
     dragging: Option<(usize, usize)>,
     /// How far the wheel has turned past the last row it scrolled.
     turned: i32,
+    /// The letters typed to go to a row by its name, and when the last one was.
+    typed: (String, Instant),
+    /// Where the pointer was last. Windows says it moved whenever something appears under it,
+    /// and at rest it has to leave the row the keys marked alone.
+    pointer: POINT,
     /// Where the pointer puts the menu away for another, and whether it did.
     leaves: &'a dyn Fn(POINT) -> bool,
     left: bool,
@@ -513,6 +546,7 @@ impl Menus<'_> {
             }
             let pt = msg.pt;
             match msg.message {
+                WM_MOUSEMOVE if std::mem::replace(&mut self.pointer, pt) == pt => {}
                 WM_MOUSEMOVE => match self.dragging {
                     Some((level, row)) => self.levels[level].slide(row, pt),
                     None if self.hit(pt).is_none() && (self.leaves)(pt) => {
@@ -681,10 +715,19 @@ impl Menus<'_> {
                         .is_some_and(|i| i.submenu.is_some() && i.enabled)
                     {
                         self.open_submenu(deepest, row);
-                        let first = self.levels[deepest + 1].menu.next_selectable(None, true);
-                        self.levels[deepest + 1].set_hovered(first);
+                        if let Some(sub) = self.levels.get_mut(deepest + 1) {
+                            sub.set_hovered(sub.menu.next_selectable(None, true));
+                        }
                     }
                 }
+            }
+            k if k == VK_HOME.0 || k == VK_END.0 => {
+                let end = menu.next_selectable(None, k == VK_HOME.0);
+                self.levels[deepest].go_to(end);
+            }
+            k if k == VK_NEXT.0 || k == VK_PRIOR.0 => {
+                let far = self.levels[deepest].paged(k == VK_NEXT.0);
+                self.levels[deepest].go_to(far);
             }
             k if k == VK_LEFT.0 => {
                 if deepest > 0 {
@@ -710,9 +753,35 @@ impl Menus<'_> {
                 }
                 self.close_after(deepest - 1);
             }
-            _ => {}
+            _ => {
+                if let Some(letter) = letter_of(key) {
+                    self.spell(letter);
+                }
+            }
         }
         Key::Stay
+    }
+
+    /// Goes to the row whose name starts with what's typed, `letter` being the last of it.
+    fn spell(&mut self, letter: char) {
+        let (typed, at) = &mut self.typed;
+        if at.elapsed() > TYPING {
+            typed.clear();
+        }
+        *at = Instant::now();
+        typed.extend(letter.to_lowercase());
+        let Some(level) = self.levels.last_mut() else {
+            return;
+        };
+        let mut row = level.menu.named(level.hovered, typed);
+        if row.is_none() {
+            // The same letter again goes on to the next one that has it.
+            *typed = letter.to_lowercase().collect();
+            row = level.menu.named(level.hovered, typed);
+        }
+        if row.is_some() {
+            level.go_to(row);
+        }
     }
 
     /// Closes every menu inside menu `level`.
@@ -739,17 +808,48 @@ impl Menus<'_> {
             y: row_top,
         })
         .monitor;
-        let width = sub.panel_width();
         let gap = (2.0 * self.scale).round() as i32;
-        let mut left = parent.panel.right + gap;
-        if left + width + sub.px(8.0) > screen.right {
-            left = parent.panel.left - gap - width;
-        }
+        let left = beside(
+            &parent.panel,
+            sub.panel_width(),
+            gap,
+            sub.px(APART),
+            &screen,
+        );
         let top = row_top - sub.pad();
-        sub.fit(screen.bottom - screen.top - 2 * sub.px(8.0));
+        sub.fit(screen.bottom - screen.top - 2 * sub.px(APART));
         sub.place(left, top, &screen);
         self.levels.push(sub);
     }
+}
+
+/// The letter or figure that `key` types on this keyboard, with nothing held that makes a
+/// shortcut of it.
+fn letter_of(key: u16) -> Option<char> {
+    let held = |key: u16| unsafe { GetKeyState(i32::from(key)) } < 0;
+    if held(VK_CONTROL.0) || held(VK_MENU.0) {
+        return None;
+    }
+    char::from_u32(unsafe { MapVirtualKeyW(u32::from(key), MAPVK_VK_TO_CHAR) })
+        .filter(|letter| letter.is_alphanumeric())
+}
+
+/// The left edge of a submenu `width` across: `gap` to the right of the menu at `parent`, or to
+/// its left where it would come closer than `apart` to the end of `screen`.
+fn beside(parent: &RECT, width: i32, gap: i32, apart: i32, screen: &RECT) -> i32 {
+    let right = parent.right + gap;
+    if right + width + apart > screen.right {
+        return parent.left - gap - width;
+    }
+    right
+}
+
+/// Where a panel of `size` that belongs at `(left, top)` goes, so that it keeps `apart` from the
+/// ends and sides of `screen`.
+fn kept_on(screen: &RECT, (left, top): (i32, i32), size: (i32, i32), apart: i32) -> (i32, i32) {
+    let left = left.min(screen.right - size.0 - apart);
+    let top = top.min(screen.bottom - size.1 - apart);
+    (left.max(screen.left + apart), top.max(screen.top + apart))
 }
 
 enum Key {
@@ -998,6 +1098,21 @@ impl<'a> Level<'a> {
         self.first != before
     }
 
+    /// The row a panel's height from the one marked, `down` or up, or the last there is.
+    fn paged(&self, down: bool) -> Option<usize> {
+        let far = match most_offset(&self.rows, self.size.1, self.pad()) {
+            // All of it shows: a page is the whole menu.
+            0 => self.size.1,
+            _ => self.size.1 - 2 * self.px(ARROW) - self.px(ROW),
+        };
+        let at = self.hovered.map_or(0, |row| self.rows[row].0);
+        let mut rows = (0..self.rows.len()).filter(|&row| self.menu.selectable(row));
+        match down {
+            true => rows.rfind(|&row| self.rows[row].0 <= at + far),
+            false => rows.find(|&row| self.rows[row].0 >= at - far),
+        }
+    }
+
     /// Marks `row`, which the keys moved to, scrolling to where it's in view.
     fn go_to(&mut self, row: Option<usize>) {
         let before = self.view();
@@ -1020,7 +1135,7 @@ impl<'a> Level<'a> {
 
     fn place_at(&mut self, anchor: &Anchor) {
         let screen = crate::shell::screen_at(anchor.point).monitor;
-        self.fit(room(anchor, &screen, self.px(8.0)));
+        self.fit(room(anchor, &screen, self.px(APART)));
         let (width, height) = self.size;
         let left = match anchor.align {
             Align::Left => anchor.point.x,
@@ -1037,10 +1152,7 @@ impl<'a> Level<'a> {
     /// Puts the panel's corner at `(left, top)`, kept on `screen`, and shows it.
     fn place(&mut self, left: i32, top: i32, screen: &RECT) {
         let (width, height) = self.size;
-        // A small gap from the screen's sides, as macOS keeps.
-        let gap = self.px(8.0);
-        let left = left.min(screen.right - width - gap).max(screen.left + gap);
-        let top = top.min(screen.bottom - height).max(screen.top);
+        let (left, top) = kept_on(screen, (left, top), self.size, self.px(APART));
         self.panel = RECT {
             left,
             top,
@@ -1086,7 +1198,8 @@ impl<'a> Level<'a> {
             y: self.panel.top,
         })
         .monitor;
-        self.panel.top = risen(self.home, height, &screen);
+        let at = (self.panel.left, self.home);
+        self.panel.top = kept_on(&screen, at, self.size, self.px(APART)).1;
         self.panel.bottom = self.panel.top + height;
         self.draw();
         true
@@ -1399,11 +1512,13 @@ impl<'a> Level<'a> {
                     let opacity = if item.enabled || item.info { 1.0 } else { 0.48 };
                     let x = m + pad;
                     // White on the accent of the row under the pointer, otherwise in ink.
-                    let ink = if lit {
+                    let mut ink = if lit {
                         Color::WHITE
                     } else {
                         crate::theme::ink(255)
                     };
+                    // A greyed item's check mark and arrow are as faint as its words.
+                    ink.apply_opacity(opacity);
                     if item.badge {
                         let disc = if lit && item.checked.get() {
                             Color::from_rgba8(255, 255, 255, 65)
@@ -1485,7 +1600,7 @@ impl<'a> Level<'a> {
                             &picture,
                             m + width - pad - 11.0 * s - half,
                             mid - half,
-                            0.55,
+                            if lit { 0.85 } else { 0.55 },
                             lit,
                         );
                     }
@@ -1573,11 +1688,6 @@ fn last_first(rows: &[(i32, i32)], height: i32, pad: i32, arrow: i32) -> usize {
             .position(|&(top, _)| top - arrow >= most)
             .unwrap_or(rows.len().saturating_sub(1)),
     }
-}
-
-/// The top for a panel `height` tall that belongs at `top`: higher if it wouldn't fit.
-fn risen(top: i32, height: i32, screen: &RECT) -> i32 {
-    top.min(screen.bottom - height).max(screen.top)
 }
 
 /// Each row's top and height, and the panel's height, with folded rows taking no room.
@@ -1816,13 +1926,202 @@ mod tests {
         assert_eq!(menu.next_selectable(None, true), None);
     }
 
-    /// Draws a menu beside the design's: the top bar's and one of the Dock's.
+    #[test]
+    fn letters_go_to_the_next_item_that_starts_with_them() {
+        let mut menu = Menu::new();
+        menu.heading("Settings");
+        menu.add(1, "Open");
+        menu.add(2, "Quit").enabled(false);
+        menu.add(3, "Settings…");
+        menu.separator();
+        menu.add(4, "Quick Look");
+        menu.add(5, "Show in File Explorer");
+        menu.fold("Other Networks", false, |_| {});
+        menu.add(6, "Quiet Café");
+        // The next one from here on, and round; what's greyed or folded away is passed over.
+        assert_eq!(menu.named(None, "s"), Some(3));
+        assert_eq!(menu.named(Some(3), "s"), Some(6));
+        assert_eq!(menu.named(Some(6), "s"), Some(3));
+        assert_eq!(menu.named(None, "q"), Some(5));
+        assert_eq!(menu.named(Some(5), "q"), Some(5));
+        assert_eq!(menu.named(Some(1), "o"), Some(7));
+        assert_eq!(menu.named(None, "z"), None);
+        // More letters can stay where the first one led, or go further.
+        assert_eq!(menu.named(Some(3), "se"), Some(3));
+        assert_eq!(menu.named(Some(3), "sh"), Some(6));
+        assert_eq!(menu.named(Some(3), "ss"), None);
+        assert_eq!(Menu::new().named(None, "a"), None);
+    }
+
+    #[test]
+    fn a_menu_and_its_submenu_stay_on_the_screen() {
+        let screens = [(1366, 768, 1.0), (1280, 800, 1.25), (1920, 1080, 2.0f32)];
+        for (right, bottom, s) in screens {
+            // Beside another screen, so that its edges aren't 0.
+            let screen = RECT {
+                left: -right,
+                top: 100,
+                right: 0,
+                bottom: 100 + bottom,
+            };
+            let px = |v: f32| (v * s).round() as i32;
+            let apart = px(APART);
+            let most = bottom - 2 * apart;
+            for (w, h) in [(px(150.0), px(41.0)), (px(500.0), most)] {
+                for at in [
+                    (-right, 100),
+                    (-1, 99 + bottom),
+                    (-right / 2, 400),
+                    (90, -90),
+                ] {
+                    let (left, top) = kept_on(&screen, at, (w, h), apart);
+                    assert!(left >= screen.left + apart && left + w <= screen.right - apart);
+                    assert!(top >= screen.top + apart && top + h <= screen.bottom - apart);
+                }
+            }
+            // The submenu of the Dock's last icon opens to the left, and touches nothing.
+            let (w, sub) = (px(258.0), px(200.0));
+            let parent = |left: i32| RECT {
+                left,
+                top: 300,
+                right: left + w,
+                bottom: 500,
+            };
+            let last = parent(-apart - w);
+            assert_eq!(beside(&last, sub, 2, apart, &screen) + sub + 2, last.left);
+            let first = parent(-right + apart);
+            assert_eq!(beside(&first, sub, 2, apart, &screen), first.right + 2);
+        }
+    }
+
+    #[test]
+    fn page_up_and_down_go_through_a_long_menu_and_stop_at_its_ends() {
+        let mut menu = Menu::new();
+        for i in 0..40 {
+            menu.add(i, "Item");
+        }
+        // As tall as a 1366 by 768 screen lets it be.
+        let mut level = short(&menu, 752);
+        let mut seen = Vec::new();
+        for down in [true, true, true, false, false, false] {
+            level.go_to(level.paged(down));
+            let row = level.hovered.unwrap();
+            assert!(level.place_of(row).is_some(), "{row}");
+            seen.push(row);
+        }
+        assert_eq!(seen, [23, 39, 39, 16, 0, 0]);
+        let menu = sample();
+        let mut level = short(&menu, 110);
+        level.go_to(level.paged(true));
+        assert_eq!(level.hovered, Some(3));
+        level.go_to(level.paged(false));
+        assert_eq!(level.hovered, Some(0));
+    }
+
+    /// Whether what's faint can still be read where there's no glass, on the sheet and on the
+    /// marked row: 4.5 to 1 for words, 3 to 1 for signs.
+    #[test]
+    fn a_menu_without_glass_can_be_read() {
+        let share = |c: f32| match c {
+            c if c <= 0.04045 => c / 12.92,
+            c => ((c + 0.055) / 1.055).powf(2.4),
+        };
+        let light =
+            |c: [f32; 3]| 0.2126 * share(c[0]) + 0.7152 * share(c[1]) + 0.0722 * share(c[2]) + 0.05;
+        let of = |c: Color| [c.red(), c.green(), c.blue()];
+        let contrast = |ink: Color, opacity: f32, on: Color| {
+            let (ink, on) = (of(ink), of(on));
+            let seen = [0, 1, 2].map(|i| on[i] + (ink[i] - on[i]) * opacity);
+            let (a, b) = (light(seen), light(on));
+            a.max(b) / a.min(b)
+        };
+        for dark in [false, true] {
+            crate::theme::in_look(dark, || {
+                let (ink, sheet) = (crate::theme::ink(255), crate::theme::sheet());
+                assert!(contrast(ink, crate::theme::faint(), sheet) >= 4.5);
+                // The padlock, and the arrow of a menu that goes on.
+                assert!(contrast(ink, 0.55, sheet) >= 3.0);
+                assert!(contrast(ink, 150.0 / 255.0, sheet) >= 3.0);
+                let row = crate::theme::accent_row(255);
+                assert!(contrast(Color::WHITE, 1.0, row) >= 4.5);
+                assert!(contrast(Color::WHITE, 0.85, row) >= 3.0);
+            });
+        }
+    }
+
+    /// Draws what the design doesn't show: names too long for their row, on glass and without,
+    /// and forty rows on a screen 768 pixels tall.
+    #[test]
+    #[ignore = "writes target/coast/menu-long-*.png and menu-rows-*.png"]
+    fn preview_long() {
+        let s = crate::reference::scale();
+        register_class();
+        let name = "The quarterly report of the committee on names that never seem to end";
+        let mut long = Menu::new();
+        long.title("Microsoft Visual Studio Code – Insiders");
+        long.separator();
+        long.heading(name);
+        long.add(1, name)
+            .icon(Icon::Sign(Sign::File))
+            .shortcut("Ctrl Shift Alt F12");
+        long.add(2, name).checked(true).enabled(false);
+        let mut inner = Menu::new();
+        inner.add(9, "Inside");
+        long.submenu(name, inner).icon(Icon::Sign(Sign::Folder));
+        long.submenu("Nothing in it", Menu::new());
+        long.add(3, "A headset whose name goes on and on, far past the menu")
+            .badge(Icon::Sign(Sign::Headphones))
+            .checked(true)
+            .detail("100%".to_owned());
+        long.add(4, "A network whose name goes on and on, far past it")
+            .badge(Icon::Wifi(2))
+            .lock();
+        let mut rows = Menu::new();
+        rows.heading("Forty of them");
+        for i in 0..40 {
+            rows.add(i, format!("Row number {i}")).checked(i % 5 == 0);
+        }
+        for (dark, glass) in [(false, false), (true, false), (false, true), (true, true)] {
+            crate::theme::set_dark(dark);
+            crate::glass::set_on(glass);
+            for (name, menu, marked) in [
+                ("menu-long", &long, 8),
+                ("menu-long-first", &long, 3),
+                ("menu-rows", &rows, 20),
+            ] {
+                let mut level = Level::open(menu, s, None).unwrap();
+                let most = 768 - 2 * level.px(APART);
+                level.most = most;
+                level.size.1 = level.size.1.min(most);
+                level.go_to(Some(marked));
+                let m = level.margin();
+                let (w, h) = level.size;
+                let bar = crate::glass::Bar {
+                    left: m as f32,
+                    top: m as f32,
+                    width: w as f32,
+                    height: h as f32,
+                    radius: RADIUS * s,
+                };
+                let picture = level.paint((w + 2 * m) as u32, (h + 2 * m) as u32).unwrap();
+                let sheets = [(bar, crate::glass::PANEL)];
+                let sheets = if glass { &sheets[..] } else { &[] };
+                let name = format!("{name}{}", if glass { "" } else { "-solid" });
+                crate::reference::compare(&name, "", &picture, (40, 40), sheets);
+            }
+        }
+        crate::glass::set_on(false);
+    }
+
+    /// Draws a menu beside the design's: the top bar's and one of the Dock's, without glass if
+    /// `MACBAR_REFERENCE_SOLID` is there.
     #[test]
     #[ignore = "writes target/coast/menu-*.png"]
     fn preview() {
         use crate::reference::{at, scale};
         register_class();
-        crate::glass::set_on(true);
+        let solid = std::env::var_os("MACBAR_REFERENCE_SOLID").is_some();
+        crate::glass::set_on(!solid);
         let sign = |sign| Icon::Sign(sign);
         let mut system = Menu::new();
         system.add(1, "About Macbar").icon(sign(Sign::Anchor));
@@ -1870,7 +2169,8 @@ mod tests {
                 let picture = level.paint((w + 2 * m) as u32, (h + 2 * m) as u32).unwrap();
                 let at = (at.0 - m, at.1 - m);
                 let sheets = [(bar, crate::glass::PANEL)];
-                crate::reference::compare(name, reference, &picture, at, &sheets);
+                let sheets = if solid { &[] } else { &sheets[..] };
+                crate::reference::compare(name, reference, &picture, at, sheets);
             }
         }
     }

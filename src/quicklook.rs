@@ -1140,6 +1140,10 @@ fn follow() {
             == unsafe { GetWindowThreadProcessId(hwnd, None) };
     if !unsafe { IsWindow(Some(explorer)) }.as_bool() || !in_front {
         close();
+        if view.is_none() {
+            // Spotlight's own: it never hears that the front has gone elsewhere.
+            crate::spotlight::put_away();
+        }
         return;
     }
     // Spotlight says so itself when there's something else to show.

@@ -11,11 +11,18 @@ pub fn calculate(text: &str) -> Option<String> {
         .map(|c| match c {
             '×' | 'x' => '*',
             '÷' => '/',
+            // The minus and the dash that text copied from elsewhere has.
+            '−' | '–' => '-',
             c => c,
         })
         .collect();
-    // A plain number isn't a sum, and neither is anything with no number in it.
-    if !text.chars().any(|c| c.is_ascii_digit()) || !text.chars().any(|c| "+-*/^%(".contains(c)) {
+    // "2+2=" asks for the same.
+    let text = text.trim_matches('=');
+    // A plain number isn't a sum, with a sign before it or without, as in "+49 170 123", and
+    // neither is anything with no number in it.
+    let unsigned = text.trim_start_matches(['+', '-']);
+    if !text.chars().any(|c| c.is_ascii_digit()) || !unsigned.chars().any(|c| "+-*/^%(".contains(c))
+    {
         return None;
     }
     let mut parser = Sum {
@@ -27,15 +34,25 @@ pub fn calculate(text: &str) -> Option<String> {
     if parser.at != parser.chars.len() || !value.is_finite() {
         return None;
     }
-    Some(format_number(value))
+    // What adding and taking away leaves far behind the point is only rounding.
+    let exact = !unsigned.contains(['+', '-']);
+    Some(format_number(value, exact))
 }
 
-fn format_number(value: f64) -> String {
+/// `value` with ten figures after the point, or as many as it takes to say how much a tiny one
+/// is if it's `exact`: "0.000001*0.00002" isn't 0.
+fn format_number(value: f64, exact: bool) -> String {
     if value == value.trunc() && value.abs() < 1e15 {
         return format!("{}", value as i64);
     }
-    let text = format!("{value:.10}");
-    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    let tiny = exact && value.abs() < 1e-4;
+    let figures = match tiny {
+        true => (5.0 - value.abs().log10().floor()).min(20.0) as usize,
+        false => 10,
+    };
+    let text = format!("{value:.figures$}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" { "0" } else { text }.to_owned()
 }
 
 /// Reads `text` as a number. Commas part the thousands, as in "1,250.50"; one that can't is a
@@ -199,6 +216,44 @@ mod tests {
         assert_eq!(calculate("3,5*2").as_deref(), Some("7"));
         assert_eq!(calculate("1,5,2+1"), None);
         assert_eq!(calculate("1,000"), None);
+    }
+
+    #[test]
+    fn a_number_with_only_a_sign_is_no_sum_and_an_equals_sign_changes_nothing() {
+        for query in ["-5", "+1", "+49 170 1234567", "--3", "=", "=5", "5="] {
+            assert_eq!(calculate(query), None, "{query}");
+        }
+        assert_eq!(calculate("2+2=").as_deref(), Some("4"));
+        assert_eq!(calculate("=2*3").as_deref(), Some("6"));
+        assert_eq!(calculate("-5+2").as_deref(), Some("-3"));
+        assert_eq!(calculate("-5%").as_deref(), Some("-0.05"));
+        // As a web page or a letter writes them.
+        assert_eq!(calculate("5 − 2 – 1").as_deref(), Some("2"));
+        assert_eq!(calculate("6 × 4 ÷ 3").as_deref(), Some("8"));
+    }
+
+    #[test]
+    fn a_tiny_answer_isnt_nothing_but_whats_left_by_rounding_is() {
+        assert_eq!(
+            calculate("0.000001*0.00002").as_deref(),
+            Some("0.00000000002")
+        );
+        assert_eq!(calculate("1/3000000").as_deref(), Some("0.000000333333"));
+        assert_eq!(calculate("0.0025*0.01").as_deref(), Some("0.000025"));
+        assert_eq!(calculate("0.1+0.2").as_deref(), Some("0.3"));
+        assert_eq!(calculate("0.1+0.2-0.3").as_deref(), Some("0"));
+        assert_eq!(calculate("0.3-0.2-0.1").as_deref(), Some("0"));
+        assert_eq!(calculate("1.1*1.1").as_deref(), Some("1.21"));
+    }
+
+    #[test]
+    fn whats_half_typed_or_wrong_is_no_sum() {
+        for query in [
+            "5*", "(", "()", "5//2", "1.2.3+1", "15% of", "2**3", "5 5+", "7-zip", "c++", "3x",
+            "sqrt(9)", "(1+2))", "1/0", "0/0", "9^9999",
+        ] {
+            assert_eq!(calculate(query), None, "{query}");
+        }
     }
 
     #[test]

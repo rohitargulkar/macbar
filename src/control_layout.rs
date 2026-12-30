@@ -42,9 +42,9 @@ pub const ALL: [Kind; 17] = [
     Kind::Timer,
     Kind::Search,
     Kind::Language,
+    Kind::QuickSettings,
     Kind::Battery,
     Kind::System,
-    Kind::QuickSettings,
 ];
 
 /// The order they came in before they had groups, which settings files still have.
@@ -152,7 +152,9 @@ pub type Controls = Arrangement<Kind, { ALL.len() }>;
 
 /// Everything but Windows' Quick Settings.
 pub fn default_controls() -> Controls {
-    Controls::of(&ALL[..ALL.len() - 1])
+    let mut controls = Controls::of(&ALL);
+    controls.remove(Kind::QuickSettings);
+    controls
 }
 
 /// `controls` as they're to be shown: those that still have the order they came in before
@@ -209,9 +211,9 @@ mod tests {
                 Kind::Timer,
                 Kind::Search,
                 Kind::Language,
+                Kind::QuickSettings,
                 Kind::Battery,
-                Kind::System,
-                Kind::QuickSettings
+                Kind::System
             ]
         );
         let new = "search, sound, battery, language";

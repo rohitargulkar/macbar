@@ -373,10 +373,7 @@ pub fn find<'a>(
         true => (Vec::new(), false),
         false => crate::actions::find(query),
     };
-    if sure {
-        lines.push(Line::Heading(ACTION));
-        lines.push(Line::Hit(Hit::Action(actions.remove(0))));
-    }
+    let meant = sure.then(|| actions.remove(0));
     // Those that only may be meant come after the apps.
     actions.truncate(3);
     let mut scored: Vec<(i32, &Entry)> = entries
@@ -386,14 +383,29 @@ pub fn find<'a>(
         .filter(|(s, _)| *s > 0)
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    // The same app can be listed twice (a shortcut in two Start folders).
+    // The same app can be listed twice (a shortcut in two Start folders); two windows with one
+    // title are two all the same.
     let mut seen = std::collections::HashSet::new();
-    scored.retain(|(_, e)| seen.insert((e.kind, e.lower.as_str(), e.detail.as_str())));
+    scored.retain(|(_, e)| {
+        let apart = match e.kind {
+            Kind::Window => &e.target,
+            _ => &e.detail,
+        };
+        seen.insert((e.kind, e.lower.as_str(), apart.as_str()))
+    });
 
     let mut rest = scored.iter().map(|(_, e)| *e);
-    if let Some(top) = rest.next() {
-        lines.push(Line::Heading(TOP_HIT));
-        lines.push(Line::Hit(Hit::Entry(top.clone())));
+    let top = rest.next();
+    if let Some(action) = meant {
+        let act = [Line::Heading(ACTION), Line::Hit(Hit::Action(action))];
+        lines.extend(act);
+    }
+    if let Some(top) = top {
+        // An app of that very name is what's looked for: opening it undoes nothing.
+        let named = top.kind == Kind::App && top.lower == lower;
+        let at = if named { 0 } else { lines.len() };
+        let hit = Line::Hit(Hit::Entry(top.clone()));
+        lines.splice(at..at, [Line::Heading(TOP_HIT), hit]);
     }
     let rest: Vec<&Entry> = rest.collect();
     for kind in [
@@ -1041,6 +1053,19 @@ fn parse_cache(text: &str, roots: &[PathBuf], limit: usize) -> Vec<(PathBuf, Vec
 mod tests {
     use super::*;
 
+    #[test]
+    fn two_windows_of_one_title_are_both_found() {
+        let entries = [
+            Entry::window(1, "Untitled - Notepad", "Notepad", "icon", true),
+            Entry::window(2, "Untitled - Notepad", "Notepad", "icon", true),
+        ];
+        let lines = find(&entries, "notepad", &HashMap::new(), Sources::ALL);
+        let hits = lines
+            .iter()
+            .filter(|l| matches!(l, Line::Hit(Hit::Entry(_))));
+        assert_eq!(hits.count(), 2, "{lines:?}");
+    }
+
     fn entry(name: &str, kind: Kind) -> Entry {
         Entry::new(name, kind, name, "", "")
     }
@@ -1515,6 +1540,14 @@ mod tests {
             ]
         );
         assert_eq!(all("volume 40")[..2], ["# Action", "do Set volume to 40%"]);
+        // An app that's called just that goes first, whatever its action would do.
+        let named = [entry("Restart", Kind::App), entry("Lock", Kind::File)];
+        let all = |query| rows(&find(&named, query, &HashMap::new(), Sources::ALL));
+        assert_eq!(
+            all("restart")[..4],
+            ["# Top Hit", "Restart", "# Action", "do Restart…"]
+        );
+        assert_eq!(all("lock")[..2], ["# Action", "do Lock Screen"]);
         // Ctrl+2 finds files only.
         let files = find(
             &entries,
@@ -1553,6 +1586,13 @@ mod tests {
         );
         assert_eq!(all("inbox")[..2], ["# Top Hit", "Inbox"]);
         assert_eq!(all("spotify"), ["# Web", "web spotify"]);
+        // Two that say the same are both there.
+        let twins = [
+            window(4, "Downloads", "File Explorer", true),
+            window(5, "Downloads", "File Explorer", true),
+        ];
+        let found = find(&twins, "downl", &HashMap::new(), Sources::ALL);
+        assert_eq!(hits(&found)[..2], ["Downloads", "Downloads"], "{found:?}");
         assert_eq!(entries[1].as_window(), Some((1, "icon")));
         assert_eq!(entries[0].as_window(), None);
     }

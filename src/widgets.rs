@@ -67,6 +67,12 @@ impl Widget {
     }
 }
 
+/// How many lines of the note a card `tall` points high has room for.
+pub fn lines_in(tall: f32) -> usize {
+    let bare = Widget::Notes.height(0, 1) - LINE;
+    ((tall - bare) / LINE + 0.1).max(1.0) as usize
+}
+
 impl Item for Widget {
     const ALL: &'static [Self] = &[
         Widget::System,
@@ -129,7 +135,8 @@ fn note_lines(bytes: &[u8]) -> Vec<String> {
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
         _ => String::from_utf8_lossy(bytes).into_owned(),
     };
-    text.lines()
+    let mut lines: Vec<String> = text
+        .lines()
         .map(|line| {
             line.replace(|c: char| c.is_control(), " ")
                 .trim_end()
@@ -137,7 +144,12 @@ fn note_lines(bytes: &[u8]) -> Vec<String> {
         })
         .skip_while(String::is_empty)
         .take(NOTE_LINES)
-        .collect()
+        .collect();
+    // Empty ones at the end would only make the card taller.
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines
 }
 
 /// The note's first lines.
@@ -252,8 +264,18 @@ fn system_drive() -> String {
     std::env::var("SystemDrive").unwrap_or_else(|_| "C:".to_owned())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The weekday tests have the week start on, whatever the region.
+    pub static WEEK_START: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
 /// The weekday the week starts on in the user's region: 0 is Sunday.
 pub fn week_start() -> u16 {
+    #[cfg(test)]
+    if let Some(start) = WEEK_START.get() {
+        return start;
+    }
     let mut buffer = [0u16; 4];
     let len = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, Some(&mut buffer)) };
     // Windows counts from Monday as 0.
@@ -512,6 +534,7 @@ mod tests {
         assert_eq!(note_lines(b"\xFF\xFEH\0i\0"), ["Hi"]);
         assert!(note_lines(b"").is_empty());
         assert_eq!(note_lines("a\n".repeat(20).as_bytes()).len(), NOTE_LINES);
+        assert_eq!(note_lines(b"milk\n\n\n\n"), ["milk"]);
     }
 
     #[test]
@@ -523,6 +546,9 @@ mod tests {
         // A note grows with its lines, and has room for the hint while it's empty.
         assert_eq!(Widget::Notes.height(5, 0), Widget::Notes.height(5, 1));
         assert!(Widget::Notes.height(5, 6) > Widget::Notes.height(5, 1));
+        for lines in 1..=NOTE_LINES {
+            assert_eq!(lines_in(Widget::Notes.height(5, lines)), lines);
+        }
     }
 
     #[test]

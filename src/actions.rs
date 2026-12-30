@@ -45,7 +45,10 @@ const PLAIN: [(Action, &[&str]); 12] = [
         &["Switch Do Not Disturb", "Do Not Disturb", "DND"],
     ),
     // The bin alone is more likely to be opened.
-    (Action::EmptyBin, &["Empty Recycle Bin…", "Empty Trash"]),
+    (
+        Action::EmptyBin,
+        &["Empty Recycle Bin…", "Empty Bin", "Empty Trash"],
+    ),
     (Action::Mute, &["Mute or Unmute", "Mute", "Unmute"]),
     (Action::Screenshot, &["Take a Screenshot", "Screenshot"]),
     (
@@ -133,6 +136,9 @@ fn length(seconds: u32) -> String {
 /// it was said in full, or with a number.
 pub fn find(query: &str) -> (Vec<Action>, bool) {
     let query = query.trim().to_lowercase();
+    // "empty the bin", and two spaces where there should be one.
+    let words = query.split_whitespace().filter(|word| *word != "the");
+    let query = words.collect::<Vec<_>>().join(" ");
     if let Some(action) = timer(&query).or_else(|| volume(&query)) {
         return (vec![action], true);
     }
@@ -147,6 +153,8 @@ pub fn find(query: &str) -> (Vec<Action>, bool) {
             let rank = names.iter().filter_map(|name| rank(&plain(name), &query));
             Some((rank.min()?, action))
         })
+        // "timer" is on the way to starting one, not to losing the one that runs.
+        .filter(|found| *found != (2, Action::CancelTimer))
         .collect();
     found.sort_by_key(|(rank, _)| *rank);
     let sure = found.first().is_some_and(|(rank, _)| *rank == 0);
@@ -169,8 +177,9 @@ fn rank(name: &str, query: &str) -> Option<u8> {
     later.then_some(2)
 }
 
-/// The volume in "volume 40", "vol 40%" or "sound 40".
+/// The volume in "volume 40", "vol 40%", "sound 40" or "set volume to 40".
 fn volume(query: &str) -> Option<Action> {
+    let query = query.strip_prefix("set ").unwrap_or(query);
     let mut words = query.split_whitespace();
     if !matches!(words.next()?, "volume" | "vol" | "sound") {
         return None;
@@ -285,10 +294,23 @@ mod tests {
 
     #[test]
     fn the_volume_is_a_number_from_0_to_100() {
-        for query in ["volume 40", "vol 40%", "Volume to 40 %", "sound 40"] {
+        for query in [
+            "volume 40",
+            "vol 40%",
+            "Volume to 40 %",
+            "sound 40",
+            "set the volume to 40",
+        ] {
             assert_eq!(find(query), (vec![Action::Volume(40)], true), "{query}");
         }
-        for query in ["volume 140", "volume -3", "volume 40 loud", "volume x"] {
+        for query in [
+            "volume",
+            "set volume",
+            "volume 140",
+            "volume -3",
+            "volume 40 loud",
+            "volume x",
+        ] {
             assert!(!matches!(find(query).0[..], [Action::Volume(_)]), "{query}");
         }
     }
@@ -305,8 +327,27 @@ mod tests {
         assert_eq!(first("lock"), Some(Action::Lock));
         // Not sure yet, so an app of that name can come first.
         assert!(!find("shut").1 && !find("dark").1 && find("shut down").1);
+        for query in ["empty the bin", "Empty bin", "empty  the recycle bin"] {
+            assert_eq!(find(query), (vec![Action::EmptyBin], true), "{query}");
+        }
+        assert_eq!(find("timer"), (Vec::new(), false));
+        assert_eq!(first("cancel"), Some(Action::CancelTimer));
+        assert_eq!(first("stop the timer"), Some(Action::CancelTimer));
         for query in ["sl", "", "chrome", "leep"] {
             assert_eq!(first(query), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn what_cant_be_taken_back_says_it_asks_first() {
+        for (action, _) in PLAIN {
+            let asks = matches!(
+                action,
+                Action::Restart | Action::ShutDown | Action::LogOut | Action::EmptyBin
+            );
+            assert_eq!(action.verb() == "Review", asks, "{action:?}");
+            assert_eq!(action.note().starts_with("Confirm before"), asks);
+            assert_eq!(action.title().ends_with('…'), asks);
         }
     }
 

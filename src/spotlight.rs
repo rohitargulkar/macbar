@@ -26,7 +26,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, GetForegroundWindow, IDC_ARROW, IDC_IBEAM, PostMessageW,
     SW_HIDE, SW_SHOWNORMAL, SWP_SHOWWINDOW, SetForegroundWindow, ShowWindow, WA_INACTIVE,
-    WM_ACTIVATE, WM_APP, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST,
 };
@@ -267,6 +267,11 @@ fn usable_previous(front: HWND, own: HWND) -> Option<HWND> {
         .then_some(front)
 }
 
+/// Puts Spotlight away as its Quick Look, which had the keyboard, goes for another app.
+pub fn put_away() {
+    hide();
+}
+
 fn hide() {
     let hwnd = with(|s| {
         if s.visible {
@@ -409,10 +414,14 @@ impl Spot {
     /// and to where the list is scrolled.
     fn search_again(&mut self) {
         let (marked, scroll) = (self.hit().cloned(), self.scroll);
+        // Only a mark that was moved is kept: otherwise it goes to what's on top now.
+        let top = (self.lines.iter()).position(|line| matches!(line, Line::Hit(_)));
+        let moved = self.selected != top;
         self.search();
         let first = self.selected;
         let same = |line: &Line| matches!((line, &marked), (Line::Hit(a), Some(b)) if a == b);
-        if let Some(at) = self.lines.iter().position(same)
+        if moved
+            && let Some(at) = self.lines.iter().position(same)
             && Some(at) != first
         {
             self.selected = Some(at);
@@ -1092,6 +1101,8 @@ fn sign_of(hit: &Hit) -> Option<Sign> {
                 _ => Sign::Sliders,
             },
             Kind::Folder => Sign::Folder,
+            // One without an ending is a file all the same, as "LICENSE".
+            Kind::File if !e.name.contains('.') => Sign::File,
             Kind::File => return sign_of_file(&e.target),
         },
         Hit::Sum(_, how) if crate::calc::calculate(how).is_some() => Sign::Calculator,
@@ -1574,6 +1585,11 @@ unsafe extern "system" fn spotlight_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
+        // Alt+F4 puts it away; Windows would do away with the window for good.
+        WM_CLOSE => {
+            dismiss();
+            LRESULT(0)
+        }
         WM_ACTIVATE => {
             // Clicking anywhere else, or switching apps, puts Spotlight away; its own Quick
             // Look doesn't.
@@ -1618,7 +1634,11 @@ unsafe extern "system" fn spotlight_proc(
                 }
                 // Ctrl+Y previews a file, as Cmd+Y does on macOS.
                 0x59 if unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => toggle_look(hwnd),
-                k if k == VK_DOWN.0 || (k == VK_TAB.0) => step(hwnd, true),
+                k if k == VK_TAB.0 => {
+                    let back = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
+                    step(hwnd, !back);
+                }
+                k if k == VK_DOWN.0 => step(hwnd, true),
                 k if k == VK_UP.0 => step(hwnd, false),
                 k if k == VK_RETURN.0 => open_selected(how_held()),
                 k if k == VK_ESCAPE.0 && crate::quicklook::close_for(hwnd) => {}
@@ -1855,6 +1875,74 @@ fn register_class() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_best_match_that_comes_late_is_marked() {
+        let mut spot = listing(0);
+        SOURCES.set(search::Sources::ALL);
+        spot.host.windows = Vec::new;
+        spot.field = Field::with("abc");
+        spot.search();
+        // Nothing gathered yet: only the web search is there, and marked by itself.
+        assert!(matches!(spot.hit(), Some(Hit::Web(_))), "{:?}", spot.lines);
+        spot.host.windows = || vec![Entry::window(1, "abc", "App", "none", false)];
+        spot.windows = None;
+        spot.search_again();
+        assert!(
+            matches!(spot.hit(), Some(Hit::Entry(_))),
+            "marked: {:?}",
+            spot.hit()
+        );
+    }
+
+    #[test]
+    fn a_scrolled_answer_stays_in_the_list() {
+        let mut bad = Vec::new();
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let mut spot = spot("12-25", scale);
+            spot.lines = vec![
+                Line::Heading("Calculator"),
+                Line::Hit(Hit::Sum("-13".into(), "12-25".into())),
+                Line::Heading("Documents"),
+            ];
+            let files = (0..40).map(|i| entry(&format!("{i}.txt"), Kind::File, ""));
+            spot.lines.extend(files);
+            spot.selected = Some(1);
+            let rest = spot.paint().unwrap();
+            spot.scroll = spot.px(HEADING) + spot.px(ANSWER) - 4.0;
+            let scrolled = spot.paint().unwrap();
+            let (x, m) = (spot.px(MARGIN + INSET + 300.0) as u32, spot.px(MARGIN));
+            let list = (m + spot.px(FIELD)) as u32;
+            let wrong: Vec<i32> = (0..list - 1)
+                .filter(|&y| rest.pixel(x, y) != scrolled.pixel(x, y))
+                .map(|y| y as i32 - m as i32)
+                .collect();
+            println!("at {scale}: rows changed over the list, from the panel's top: {wrong:?}");
+            if !wrong.is_empty() {
+                bad.push(scale);
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    #[test]
+    fn alt_f4_leaves_the_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{IsWindow, SendMessageW, WM_SYSCOMMAND};
+        register_class();
+        let hwnd = crate::win::popup(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW,
+            w!("MacbarSpotlight"),
+            w!("test"),
+        )
+        .unwrap();
+        unsafe {
+            SendMessageW(hwnd, WM_SYSCOMMAND, Some(WPARAM(0xF060)), Some(LPARAM(0)));
+            assert!(
+                IsWindow(Some(hwnd)).as_bool(),
+                "the window is gone for good"
+            );
+        }
+    }
 
     /// Spotlight as it stands with `query` typed, for a picture.
     fn spot(query: &str, scale: f32) -> Spot {

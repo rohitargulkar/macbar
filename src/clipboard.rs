@@ -342,6 +342,15 @@ pub fn changed(hwnd: HWND) {
         }
         Some(Read::Png(png)) => {
             std::thread::spawn(move || {
+                // A small file can hold a huge picture: its size is looked at first.
+                let side = |at: usize| {
+                    let four = png.get(at..at + 4)?.try_into().ok()?;
+                    Some(u32::from_be_bytes(four) as usize)
+                };
+                let pixels = side(16).zip(side(20));
+                if !pixels.is_some_and(|(w, h)| w.saturating_mul(h) <= MOST_PIXELS) {
+                    return;
+                }
                 let pixels = Pixmap::decode_png(&png).ok();
                 if let Some(picture) = pixels.and_then(|p| pack(&p, Some(png))) {
                     add(Clip::Picture(Arc::new(picture)));

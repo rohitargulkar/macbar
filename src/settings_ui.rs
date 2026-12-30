@@ -1725,6 +1725,8 @@ pub fn open(host: Host) {
     // Taller than the screen allows, the page scrolls.
     let height =
         ((HEIGHT * scale).round() as i32).min(((screen.bottom - screen.top) as f32 * 0.85) as i32);
+    // Windows makes it no lower than this, so its place goes by that.
+    let height = height.max((MIN_SIZE.1 * scale) as i32);
     let x = screen.left + (screen.right - screen.left - width) / 2;
     let y = screen.top + (screen.bottom - screen.top - height) / 3;
     // A captioned window, so it has Windows' shadow, a taskbar button and minimizes; its
@@ -3237,7 +3239,7 @@ impl Window {
                 n.entry == Entry::Page(self.page)
             };
             if chosen {
-                let fill = crate::theme::accent(255);
+                let fill = crate::theme::accent_row(255);
                 crate::render::fill_rounded(canvas, x, top, w, h, 7.0 * s, fill);
             } else if self.hover == Hover::Entry(i) {
                 crate::render::fill_rounded(canvas, x, top, w, h, 7.0 * s, ink(0.08));

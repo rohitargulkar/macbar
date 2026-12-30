@@ -73,6 +73,11 @@ pub fn take(kind: Kind, clipboard: bool) {
     }
     // The last thumbnail would be in the picture.
     thumbnail_hide();
+    // What has just gone is off the screen only once Windows has drawn it anew.
+    unsafe {
+        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+        let _ = windows::Win32::Graphics::Dwm::DwmFlush();
+    }
     let Some(frozen) = Frozen::capture() else {
         return;
     };

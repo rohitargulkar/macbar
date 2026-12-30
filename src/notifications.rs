@@ -1,15 +1,19 @@
 //! Notification Center, hanging from the clock at the right of the main screen: widgets (see
 //! `widgets`). Edit Widgets, under the widgets,
-//! adds, removes and moves them. Windows' notifications aren't shown or read. Esc or a click
-//! elsewhere closes it.
+//! adds, removes and moves them. Windows' notifications aren't shown or read. The pointer or
+//! the keyboard work it, as Control Center: Tab and the arrows go from one to the next. Esc or a
+//! click elsewhere closes it.
 
 use std::cell::RefCell;
 
 use tiny_skia::{Color, Paint, Pixmap};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME, WPARAM};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, SWP_SHOWWINDOW, SetForegroundWindow, WA_INACTIVE, WM_ACTIVATE,
     WM_CAPTURECHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
@@ -80,6 +84,17 @@ impl Target {
     }
 }
 
+/// What a click on `widget` does.
+fn opener(widget: Widget) -> Target {
+    match widget {
+        Widget::System => Target::System,
+        Widget::Storage => Target::Storage,
+        Widget::Calendar => Target::Calendar,
+        Widget::Clock => Target::Clock,
+        Widget::Notes => Target::Notes,
+    }
+}
+
 /// A card to draw: where it is, and its corners' radius.
 type Card = ([f32; 4], f32);
 
@@ -107,6 +122,8 @@ struct State {
     position: POINT,
     size: (i32, i32),
     hovered: Option<Target>,
+    /// What the keyboard is on, once it's been used.
+    keyed: Option<Target>,
     /// What the button went down on: it's clicked only if let go there too.
     pressed: Option<Target>,
     targets: Vec<(Target, [f32; 4])>,
@@ -140,7 +157,7 @@ struct State {
 impl State {
     /// How tall `widget` is now, in points.
     fn tall(&self, widget: Widget) -> f32 {
-        let now = unsafe { GetLocalTime() };
+        let now = today();
         let first = first_weekday(now.wDay, now.wDayOfWeek);
         let weeks = widgets::weeks(days_in(now.wYear, now.wMonth), first);
         widget.height(weeks, self.note.len())
@@ -159,7 +176,13 @@ impl State {
         let mut top = m;
         let mut left = shown;
         while let [widget, rest @ ..] = left {
-            let tall = at(self.tall(*widget));
+            let mut tall = at(self.tall(*widget));
+            // A long note shows fewer of its lines, rather than not at all.
+            let over = (top + tall - m - room) / self.scale;
+            if *widget == Widget::Notes && over > 0.0 {
+                let lines = widgets::lines_in(self.tall(*widget) - over);
+                tall = at(widget.height(0, lines.min(self.note.len())));
+            }
             // One always shows, however small the screen.
             if !placed.is_empty() && top + tall - m > room {
                 break;
@@ -198,9 +221,10 @@ impl State {
             height: 0.0,
         };
         if self.editing {
-            // Those there's room for; without any, it says so.
+            // Those there's room for; without any, it says so, as it does where one that's
+            // shown has none.
             let mut hidden = self.options.order.hidden();
-            let some = !hidden.is_empty();
+            let some = !hidden.is_empty() || plan.widgets.len() < shown.len();
             hidden.retain(|&widget| {
                 let with: Vec<Widget> = shown.iter().copied().chain([widget]).collect();
                 self.rows(&with).0.len() == with.len()
@@ -302,6 +326,67 @@ impl State {
         self.editing = editing;
         self.moving = None;
         self.hovered = None;
+        let button = if editing { Target::Done } else { Target::Edit };
+        self.keyed = self.keyed.map(|_| button);
+    }
+
+    /// What the keyboard goes to, in order: all that answers now.
+    fn stops(&self) -> Vec<Target> {
+        let plan = self.plan();
+        let widgets = plan.widgets.iter().map(|&(widget, _)| match self.editing {
+            true => Target::Remove(widget),
+            false => opener(widget),
+        });
+        let buttons = plan.buttons.iter().map(|&(target, _)| target);
+        widgets
+            .chain(buttons)
+            .filter(|&target| target != Target::Full)
+            .collect()
+    }
+
+    /// Has the keyboard's next stop after the one it's on, or the one before that.
+    fn step(&mut self, on: bool) {
+        // There's always a button.
+        let stops = self.stops();
+        let n = stops.len();
+        let at = self.keyed.and_then(|k| stops.iter().position(|&t| t == k));
+        let next = match (at, on) {
+            (None, true) => 0,
+            (None, false) => n - 1,
+            (Some(i), true) => (i + 1) % n,
+            (Some(i), false) => (i + n - 1) % n,
+        };
+        self.keyed = Some(stops[next]);
+    }
+
+    /// Does what the keyboard is on, `target`. A widget taken out or put back leaves it on the
+    /// next of the same kind.
+    fn press_key(&mut self, target: Target) {
+        let alike = |state: &Self| -> Vec<Target> {
+            let kind = std::mem::discriminant(&target);
+            let mut stops = state.stops();
+            stops.retain(|stop| std::mem::discriminant(stop) == kind);
+            stops
+        };
+        let at = alike(self).iter().position(|&stop| stop == target);
+        self.click(target);
+        if self.editing && !self.stops().contains(&self.keyed.unwrap_or(target)) {
+            let left = alike(self);
+            let next = left.get(at.unwrap_or_default()).or(left.last());
+            self.keyed = Some(next.copied().unwrap_or(Target::Done));
+        }
+    }
+
+    /// Does what `key` asks of the panel. Returns whether that's anything.
+    fn key(&mut self, key: u16, shift: bool) -> bool {
+        match (key, self.keyed) {
+            (k, _) if k == VK_TAB.0 => self.step(!shift),
+            (k, _) if k == VK_DOWN.0 || k == VK_RIGHT.0 => self.step(true),
+            (k, _) if k == VK_UP.0 || k == VK_LEFT.0 => self.step(false),
+            (k, Some(target)) if k == VK_RETURN.0 || k == VK_SPACE.0 => self.press_key(target),
+            _ => return false,
+        }
+        true
     }
 
     /// Does what a click on `target` does: for editing's buttons here, and for a widget or
@@ -372,6 +457,7 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
         position: POINT::default(),
         size: (0, 0),
         hovered: None,
+        keyed: None,
         pressed: None,
         targets: Vec::new(),
         anchor,
@@ -447,6 +533,16 @@ fn open_note() {
         .create_new(true)
         .open(&path);
     crate::shell::edit_in_notepad(&path);
+}
+
+/// The date and time now.
+fn today() -> SYSTEMTIME {
+    // Tests can have another day.
+    #[cfg(test)]
+    if let Some(day) = tests::TODAY.get() {
+        return day;
+    }
+    unsafe { GetLocalTime() }
 }
 
 fn ms_to_next_minute() -> u32 {
@@ -571,7 +667,7 @@ impl State {
             }
         };
 
-        let today = unsafe { GetLocalTime() };
+        let today = today();
         let (year, month, day, weekday) = (today.wYear, today.wMonth, today.wDay, today.wDayOfWeek);
 
         let names = [
@@ -593,14 +689,8 @@ impl State {
 
         let plan = self.plan();
         for &(widget, area) in &plan.widgets {
-            let [x, top, wide, _] = area;
-            let target = match widget {
-                Widget::System => Target::System,
-                Widget::Storage => Target::Storage,
-                Widget::Calendar => Target::Calendar,
-                Widget::Clock => Target::Clock,
-                Widget::Notes => Target::Notes,
-            };
+            let [x, top, wide, tall] = area;
+            let target = opener(widget);
             let lit = if self.editing {
                 self.moving == Some(widget)
             } else {
@@ -615,7 +705,10 @@ impl State {
                     let (time, day) = crate::menubar::time_and_day(self.options.hour24);
                     widgets::clock(&mut canvas, x, top, s, &time, &day);
                 }
-                Widget::Notes => widgets::notes(&mut canvas, x, top, s, &self.note),
+                Widget::Notes => {
+                    let lines = widgets::lines_in(tall / s).min(self.note.len());
+                    widgets::notes(&mut canvas, x, top, s, &self.note[..lines]);
+                }
                 Widget::Calendar => {
                     let days = (days_in(year, month), first_weekday(day, weekday), day);
                     widgets::calendar(&mut canvas, (x, top), s, &month_name, days);
@@ -659,7 +752,7 @@ impl State {
             }
         }
         if self.editing {
-            for &(widget, [x, top, ..]) in &plan.widgets {
+            for (i, &(widget, [x, top, ..])) in plan.widgets.iter().enumerate() {
                 let r = BADGE * s;
                 let (cx, cy) = (x + r / 2.0, top + r / 2.0);
                 let target = Target::Remove(widget);
@@ -667,9 +760,22 @@ impl State {
                 // widget it sits on.
                 let reach = r + 3.0 * s;
                 let area = [cx - reach, cy - reach, 2.0 * reach, 2.0 * reach];
-                self.targets.insert(0, (target, area));
+                self.targets.insert(i, (target, area));
                 badge(&mut canvas, cx, cy, s, self.hovered == Some(target));
+                if self.keyed == Some(target) {
+                    let disc = (cx - r, cy - r, 2.0 * r, 2.0 * r);
+                    crate::design::focus_ring(&mut canvas, disc, r, s);
+                }
             }
+        }
+        // Badges have their ring already; everything else is a card.
+        let widgets = plan.widgets.iter().map(|&(w, area)| (opener(w), area));
+        let ringed = widgets
+            .chain(plan.buttons.iter().copied())
+            .find(|&(target, _)| self.keyed == Some(target));
+        if let Some((_, [x, y, w, h])) = ringed {
+            let r = (RADIUS * s).min(h / 2.0);
+            crate::design::focus_ring(&mut canvas, (x, y, w, h), r, s);
         }
         self.placed = plan.widgets;
         self.cards = cards.into_inner();
@@ -748,6 +854,26 @@ unsafe extern "system" fn notifications_proc(
             });
             LRESULT(0)
         }
+        WM_KEYDOWN => {
+            let key = wparam.0 as u16;
+            // Held down, these would go on taking widgets out.
+            let held = lparam.0 & (1 << 30) != 0;
+            if held && [VK_RETURN.0, VK_SPACE.0].contains(&key) {
+                return LRESULT(0);
+            }
+            let shift = unsafe { GetKeyState(i32::from(VK_SHIFT.0)) } < 0;
+            let done = with(|s| {
+                let done = s.key(key, shift);
+                if done && !s.done {
+                    s.draw();
+                }
+                done
+            });
+            if done != Some(true) {
+                return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+            }
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
             let (x, y) = point();
             with(|s| {
@@ -771,6 +897,10 @@ unsafe extern "system" fn notifications_proc(
             with(|s| {
                 if message == WM_LBUTTONDOWN {
                     s.pressed = s.target_at(x, y);
+                    // The ring goes: the pointer is in use now.
+                    if s.keyed.take().is_some() {
+                        s.draw();
+                    }
                 }
                 // A badge reaches a little past its card, so a press there counts too.
                 if !s.inside(x, y) && s.target_at(x, y).is_none() {
@@ -836,6 +966,23 @@ mod tests {
     use super::*;
     use crate::arrangement::Item;
 
+    thread_local! {
+        /// The day it is, for a test that needs a month of its own.
+        pub static TODAY: std::cell::Cell<Option<SYSTEMTIME>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// Has it be day `day` of `month` in `year`, which falls on `weekday` (0 Sunday).
+    fn set_day(year: u16, month: u16, day: u16, weekday: u16) {
+        TODAY.set(Some(SYSTEMTIME {
+            wYear: year,
+            wMonth: month,
+            wDay: day,
+            wDayOfWeek: weekday,
+            ..Default::default()
+        }));
+    }
+
     fn panel() -> State {
         State {
             hwnd: HWND::default(),
@@ -844,6 +991,7 @@ mod tests {
             position: POINT::default(),
             size: (0, 0),
             hovered: None,
+            keyed: None,
             pressed: None,
             targets: Vec::new(),
             anchor: POINT { x: 1900, y: 28 },
@@ -874,7 +1022,8 @@ mod tests {
 
     /// Draws the panel, which also finds where everything is.
     fn painted(state: &mut State) -> Pixmap {
-        let (width, height) = (WIDTH + 2.0 * MARGIN, state.height() + 2.0 * MARGIN);
+        let m = 2.0 * state.px(MARGIN);
+        let (width, height) = (state.px(WIDTH) + m, state.height() + m);
         state.size = (width as i32, height as i32);
         state.paint(width as u32, height as u32).unwrap()
     }
@@ -972,6 +1121,149 @@ mod tests {
         state.click(Target::Remove(Widget::Calendar));
         painted(&mut state);
         middle(&state, Target::Add(Widget::Notes));
+    }
+
+    /// The panel on a screen `tall` pixels high at `scale`, under the menu bar.
+    fn on_screen(scale: f32, tall: i32) -> State {
+        let mut state = panel();
+        state.scale = scale;
+        let bar = (28.0 * scale).round() as i32;
+        (state.anchor.y, state.monitor.top) = (bar, bar);
+        state.monitor.bottom = tall;
+        state
+    }
+
+    /// 1366 × 768, 1280 × 800 and 1920 × 1080 screens: their scale and height in pixels.
+    const SCREENS: [(f32, i32); 4] = [(1.0, 768), (1.25, 800), (1.5, 1080), (2.0, 1080)];
+
+    fn long_note() -> Vec<String> {
+        let line = "a line of the note that is a good deal longer than its card is wide";
+        (1..=6).map(|i| format!("{i}. {line}")).collect()
+    }
+
+    #[test]
+    fn everything_stays_on_a_short_screen_and_answers_where_it_is_drawn() {
+        // May 2027 has six weeks from Sunday.
+        set_day(2027, 5, 30, 0);
+        widgets::WEEK_START.set(Some(1));
+        for (scale, tall) in SCREENS {
+            for shown in [&Widget::ALL[..], &Widget::ALL[..1], &Widget::ALL[2..3], &[]] {
+                for editing in [false, true] {
+                    let mut state = on_screen(scale, tall);
+                    state.note = long_note();
+                    state.options.order = Widgets::of(shown);
+                    state.set_editing(editing);
+                    painted(&mut state);
+                    let what = format!("{shown:?} at {scale}, {tall} high, editing {editing}");
+                    let end = state.anchor.y as f32 + state.px(BELOW) + state.height();
+                    assert!(end <= tall as f32, "{what}: {end}");
+                    let stops = state.stops();
+                    for &target in &stops {
+                        let (x, y) = middle(&state, target);
+                        assert_eq!(state.target_at(x, y), Some(target), "{what}");
+                        state.key(VK_TAB.0, false);
+                        assert_eq!(state.keyed, Some(target), "{what}");
+                    }
+                    state.key(VK_TAB.0, false);
+                    assert_eq!(state.keyed, stops.first().copied());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_note_gives_up_lines_before_it_goes() {
+        set_day(2026, 12, 30, 3);
+        widgets::WEEK_START.set(Some(0));
+        let mut state = panel();
+        state.options.order = Widgets::of(Widget::ALL);
+        state.note = long_note();
+        let note = |state: &State| {
+            let widgets = state.plan().widgets.into_iter();
+            let mut notes = widgets.filter(|(widget, _)| *widget == Widget::Notes);
+            notes.next().map(|(_, area)| widgets::lines_in(area[3]))
+        };
+        assert_eq!(note(&state), Some(6));
+        // The rest and the buttons take 575 of the screen: this leaves room for three lines.
+        state.monitor.bottom = 28 + 575 + 76 + 3 * 18 + 5;
+        assert_eq!(note(&state), Some(3));
+        painted(&mut state);
+        state.monitor.bottom = 28 + 575 + 76 + 18;
+        assert_eq!(note(&state), Some(1));
+        // No room at all: while editing it says that something is to go.
+        state.monitor.bottom -= 1;
+        assert_eq!(note(&state), None);
+        state.set_editing(true);
+        painted(&mut state);
+        middle(&state, Target::Full);
+    }
+
+    #[test]
+    fn a_widget_dragged_on_a_short_screen_never_drops_out_of_sight() {
+        set_day(2026, 12, 30, 3);
+        widgets::WEEK_START.set(Some(0));
+        for (scale, tall) in SCREENS {
+            let mut state = on_screen(scale, tall);
+            state.note = long_note();
+            state.options.order = Widgets::of(Widget::ALL);
+            state.set_editing(true);
+            painted(&mut state);
+            let places = |state: &State| -> Vec<(i32, i32)> {
+                let middle =
+                    |a: &[f32; 4]| ((a[0] + a[2] / 2.0) as i32, (a[1] + a[3] / 2.0) as i32);
+                let below = state.size.1 - 1;
+                let on = state.placed.iter().map(|(_, a)| middle(a));
+                on.chain([(state.size.0 / 2, below)]).collect()
+            };
+            for from in 0..state.placed.len() {
+                for to in 0..=state.placed.len() {
+                    let (x, y) = places(&state)[from.min(state.placed.len() - 1)];
+                    state.start_moving(x, y);
+                    let held = state.moving.unwrap();
+                    let Some(&(x, y)) = places(&state).get(to) else {
+                        continue;
+                    };
+                    for _ in 0..3 {
+                        state.move_over(x, y);
+                        painted(&mut state);
+                    }
+                    assert!(state.placed.iter().any(|(widget, _)| *widget == held));
+                    assert_eq!(state.options.order.shown().len(), 5);
+                    state.moving = None;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_keyboard_goes_from_one_to_the_next_and_works_them() {
+        let mut state = panel();
+        assert!(!state.key(VK_RETURN.0, false), "it's on nothing yet");
+        state.key(VK_TAB.0, false);
+        assert_eq!(state.keyed, Some(Target::System));
+        state.key(VK_DOWN.0, false);
+        assert_eq!(state.keyed, Some(Target::Storage));
+        state.key(VK_UP.0, false);
+        state.key(VK_TAB.0, true);
+        assert_eq!(state.keyed, Some(Target::Edit), "round to the last");
+        // Into editing and back.
+        state.key(VK_RETURN.0, false);
+        assert!(state.editing);
+        assert_eq!(state.keyed, Some(Target::Done));
+        state.key(VK_TAB.0, false);
+        assert_eq!(state.keyed, Some(Target::Remove(Widget::System)));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Remove(Widget::Storage)));
+        state.keyed = Some(Target::Add(Widget::System));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Add(Widget::Notes)));
+        state.key(VK_SPACE.0, false);
+        assert_eq!(state.keyed, Some(Target::Done));
+        state.key(VK_RETURN.0, false);
+        assert_eq!((state.editing, state.keyed), (false, Some(Target::Edit)));
+        state.key(VK_TAB.0, false);
+        state.key(VK_RETURN.0, false);
+        assert!(state.done && state.after.is_some());
     }
 
     #[test]
@@ -1085,6 +1377,121 @@ mod tests {
                 let at = (at(1165), at(45));
                 crate::reference::compare(name, reference, &picture, at, &sheets);
             }
+        }
+    }
+
+    /// Draws the states the design doesn't show, without glass: beside the design's own at
+    /// first, then on short screens, with one widget, a long note, a month of six weeks, weeks
+    /// from Monday, and with the keyboard on one thing after another.
+    #[test]
+    #[ignore = "writes target/coast/nc-*.png"]
+    fn preview_states() {
+        crate::glass::set_on(false);
+        const GB: u64 = 1 << 30;
+        let plain = |w: u32, h: u32| {
+            let mut plain = Pixmap::new(w, h).unwrap();
+            plain.fill(Color::from_rgba8(96, 132, 160, 255));
+            plain
+        };
+        let blue = |picture: Pixmap| {
+            let mut shot = plain(picture.width(), picture.height());
+            crate::render::blit(&mut shot, &picture, 0.0, 0.0, 1.0);
+            shot
+        };
+        let full = |scale: f32, tall: i32| {
+            let mut state = on_screen(scale, tall);
+            state.stats = widgets::Stats {
+                cpu: Some(1.0),
+                memory: Some((62 * GB, 64 * GB)),
+                disk: Some((1863 * GB, 1907 * GB)),
+            };
+            state.note = long_note();
+            state.options.order = Widgets::of(Widget::ALL);
+            state
+        };
+        let hung = |state: &mut State| {
+            let picture = painted(state);
+            let mut shot = plain(state.px(380.0) as u32, state.monitor.bottom as u32);
+            let (wide, bar) = (shot.width() as f32, state.anchor.y as f32);
+            let sheet = crate::theme::sheet();
+            crate::render::fill_rounded(&mut shot, 0.0, 0.0, wide, bar, 0.0, sheet);
+            let x = wide - state.px(EDGE).round() + state.px(MARGIN) - picture.width() as f32;
+            let y = bar + state.px(BELOW).round() - state.px(MARGIN);
+            crate::render::blit(&mut shot, &picture, x, y, 1.0);
+            shot
+        };
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            set_day(2026, 12, 29, 2);
+            widgets::WEEK_START.set(Some(0));
+            let mut state = on_screen(crate::reference::scale(), 4000);
+            state.options.hour24 = false;
+            state.stats = widgets::Stats {
+                cpu: Some(0.12),
+                memory: Some((54 * GB / 10, 10 * GB)),
+                disk: Some((208 * GB, 512 * GB)),
+            };
+            state.note = vec!["Try Spotlight with the Windows key.".to_owned()];
+            state.options.order = Widgets::of(&[
+                Widget::Calendar,
+                Widget::System,
+                Widget::Storage,
+                Widget::Clock,
+                Widget::Notes,
+            ]);
+            let picture = painted(&mut state);
+            let at = |px| crate::reference::at(px) - state.px(MARGIN) as i32;
+            let at = (at(1165), at(45));
+            crate::reference::compare("nc-solid", "widgets-solid", &picture, at, &[]);
+
+            // Six weeks, from Monday.
+            set_day(2027, 5, 30, 0);
+            widgets::WEEK_START.set(Some(1));
+            for (scale, tall) in SCREENS {
+                let mut all = full(scale, tall);
+                let mut editing = full(scale, tall);
+                editing.set_editing(true);
+                let mut held = full(scale, tall);
+                held.set_editing(true);
+                painted(&mut held);
+                held.moving = Some(held.placed[0].0);
+                held.move_over(held.size.0 / 2, held.size.1 - 1);
+                let mut few = full(scale, tall);
+                few.options.order = Widgets::of(&Widget::ALL[..3]);
+                few.set_editing(true);
+                let shots = [&mut all, &mut editing, &mut held, &mut few].map(hung);
+                let name = format!("nc-short-{tall}-{}", (scale * 100.0) as i32);
+                crate::control::save_sheet(&name, &shots, 4);
+            }
+
+            let mut shots: Vec<Pixmap> = Vec::new();
+            for &widget in Widget::ALL {
+                let mut state = full(1.25, 2000);
+                state.options.order = Widgets::of(&[widget]);
+                state.stats = Default::default();
+                state.note.truncate(0);
+                shots.push(blue(painted(&mut state)));
+            }
+            let mut none = full(1.25, 2000);
+            none.options.order = Widgets::of(&[]);
+            none.set_editing(true);
+            shots.push(blue(painted(&mut none)));
+            crate::control::save_sheet("nc-one", &shots, 3);
+
+            let keyed = |editing: bool, target| {
+                let mut state = full(1.25, 2000);
+                state.options.order.remove(Widget::Clock);
+                state.set_editing(editing);
+                state.keyed = Some(target);
+                blue(painted(&mut state))
+            };
+            let shots = [
+                keyed(false, Target::Storage),
+                keyed(false, Target::Edit),
+                keyed(true, Target::Remove(Widget::Calendar)),
+                keyed(true, Target::Add(Widget::Clock)),
+            ];
+            crate::control::save_sheet("nc-keys", &shots, 4);
         }
     }
 

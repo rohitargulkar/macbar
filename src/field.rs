@@ -1,6 +1,6 @@
 //! The search field Spotlight, Apps and Settings share: what's typed and pasted, the caret,
-//! which the arrows, Home, End and a click move, selecting with Shift, Ctrl+A and copying, and
-//! drawing it all. With Ctrl the keys go by words, as in any text field of Windows'.
+//! which the arrows, Home, End and a click move, selecting with Shift, Ctrl+A and copying,
+//! taking back with Ctrl+Z, and drawing it all. With Ctrl the keys go by words, as in any text field of Windows'.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -8,7 +8,7 @@ use std::ops::Range;
 use tiny_skia::{IntRect, Pixmap, Rect, Transform};
 use windows::Win32::Foundation::{HGLOBAL, HWND};
 use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, VK_CONTROL, VK_DELETE, VK_END, VK_HOME, VK_LEFT, VK_RIGHT, VK_SHIFT,
 };
@@ -17,6 +17,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 pub const PASTE: u16 = 0x16;
 const COPY: u16 = 0x03;
 const CUT: u16 = 0x18;
+/// Ctrl+Z.
+const UNDO: u16 = 0x1A;
+/// How many changes Ctrl+Z can take back.
+const STEPS: usize = 40;
+/// The most that's pasted, in letters: nobody searches for more, and a whole book would hold
+/// every keystroke up.
+const PASTED: usize = 1000;
 const CF_UNICODETEXT: u32 = 13;
 
 pub struct Field {
@@ -28,8 +35,19 @@ pub struct Field {
     anchor: Option<usize>,
     /// Half of a character typed as two UTF-16 units, waiting for the other half.
     high_surrogate: Option<u16>,
+    /// The query and the caret before each change, for Ctrl+Z.
+    before: Vec<(String, usize)>,
+    /// What the last change did, while nothing came between: letters typed or deleted one
+    /// after another are taken back together.
+    run: Option<Run>,
     /// The query's picture, kept for drawing again while nothing changes, with what it shows.
     glyphs: RefCell<Option<(Shown, Glyphs)>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Run {
+    Typing,
+    Deleting,
 }
 
 /// What a picture of the query shows: the text, its size and the look it's for.
@@ -73,6 +91,8 @@ impl Default for Field {
             caret: 0,
             anchor: None,
             high_surrogate: None,
+            before: Vec::new(),
+            run: None,
             glyphs: RefCell::new(None),
         }
     }
@@ -112,6 +132,33 @@ impl Field {
     /// What's typed, unless it's all selected and so about to be replaced.
     pub fn kept(&self) -> &str {
         if self.all_selected() { "" } else { &self.query }
+    }
+
+    /// Keeps the query as it is before it changes, unless the change is one more of a `run`.
+    fn remember(&mut self, run: Option<Run>) {
+        let goes_on = run.is_some() && self.run == run;
+        self.run = run;
+        if goes_on {
+            return;
+        }
+        if self.before.len() == STEPS {
+            self.before.remove(0);
+        }
+        self.before.push((self.query.clone(), self.caret));
+    }
+
+    /// Takes the last change back.
+    fn undo(&mut self) -> Change {
+        self.run = None;
+        while let Some((query, caret)) = self.before.pop() {
+            // One that changed nothing isn't worth a press.
+            if query != self.query {
+                (self.query, self.caret, self.anchor) = (query, caret, None);
+                self.caret_on = true;
+                return Change::Text;
+            }
+        }
+        Change::None
     }
 
     /// Takes out what's selected. Returns whether anything was.
@@ -164,6 +211,7 @@ impl Field {
     /// there was anything.
     fn delete(&mut self, right: bool, word: bool) -> bool {
         self.caret_on = true;
+        self.remember(Some(Run::Deleting).filter(|_| self.selection().is_none()));
         if self.take_selection() {
             return true;
         }
@@ -184,10 +232,14 @@ impl Field {
         }
         self.caret = to;
         self.caret_on = true;
+        self.run = None;
     }
 
     /// Empties the field, as Esc does first; false if it was empty already.
     pub fn clear(&mut self) -> bool {
+        if !self.query.is_empty() {
+            self.remember(None);
+        }
         (self.caret, self.anchor) = (0, None);
         !std::mem::take(&mut self.query).is_empty()
     }
@@ -196,6 +248,7 @@ impl Field {
     pub fn select_all(&mut self) {
         self.anchor = (!self.query.is_empty()).then_some(0);
         self.caret = self.query.len();
+        self.run = None;
     }
 
     /// Handles a WM_KEYDOWN that moves the caret or deletes after it; None if `key` does
@@ -237,6 +290,9 @@ impl Field {
             return None;
         }
         let text = self.query[self.selection()?].to_owned();
+        if unit == CUT {
+            self.remember(None);
+        }
         let cut = unit == CUT && self.take_selection();
         Some((text, if cut { Change::Text } else { Change::None }))
     }
@@ -247,16 +303,22 @@ impl Field {
         match unit {
             // Backspace, and Ctrl+Backspace for a word.
             0x08 | 0x7F => {
-                self.delete(false, unit == 0x7F);
+                if !self.delete(false, unit == 0x7F) {
+                    return Change::None;
+                }
             }
+            UNDO => return self.undo(),
             // Ctrl+A
             0x01 => {
                 self.select_all();
                 return Change::Look;
             }
             PASTE => match pasted {
-                Some(text) => self.type_text(&text),
-                None => return Change::None,
+                Some(text) if !text.is_empty() => {
+                    self.remember(None);
+                    self.type_text(&text);
+                }
+                _ => return Change::None,
             },
             // Return, Esc and Tab are keys; other control characters do nothing.
             0..0x20 => return Change::None,
@@ -269,6 +331,7 @@ impl Field {
                     Some(high) => vec![high, unit],
                     None => vec![unit],
                 };
+                self.remember(Some(Run::Typing));
                 self.type_text(&String::from_utf16_lossy(&units));
             }
         }
@@ -280,11 +343,15 @@ impl Field {
     pub fn point_at(&mut self, x: f32, at: &Place, select: bool) {
         let x = x - at.x + self.view(at).0;
         let ends = self.query.char_indices().map(|(i, _)| i);
-        let nearest = ends
-            .chain([self.query.len()])
-            .map(|i| (i, (self.width_to(i, at) - x).abs()))
-            .min_by(|a, b| a.1.total_cmp(&b.1));
-        self.go(nearest.map_or(0, |(i, _)| i), select);
+        let places: Vec<usize> = ends.chain([self.query.len()]).collect();
+        // Halved until found: each look lays the whole text out, too slow to do for every letter.
+        let after = places
+            .partition_point(|&i| self.width_to(i, at) < x)
+            .min(places.len() - 1);
+        let (left, right) = (places[after.saturating_sub(1)], places[after]);
+        let off = |i: usize| (self.width_to(i, at) - x).abs();
+        let nearest = if off(left) <= off(right) { left } else { right };
+        self.go(nearest, select);
     }
 
     /// How far the caret's place `i` is into the text, in pixels.
@@ -380,6 +447,14 @@ impl Field {
     }
 }
 
+/// What's pasted into a field of `text`: its first line that says something.
+fn first_line(text: &str) -> String {
+    let line = text.lines().find(|line| !line.trim().is_empty());
+    let line = line.unwrap_or("").trim().chars().take(PASTED);
+    // A tab, as between two cells of a table, is a space here.
+    line.map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
 /// The clipboard's text, its first line only, for pasting into a field. Read it with nothing
 /// borrowed.
 pub fn clipboard_text(hwnd: HWND) -> Option<String> {
@@ -391,8 +466,10 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
             if start.is_null() {
                 return None;
             }
+            // Up to the zero at its end, which an app can have forgotten.
+            let most = GlobalSize(memory) / 2;
             let mut len = 0;
-            while *start.add(len) != 0 {
+            while len < most && *start.add(len) != 0 {
                 len += 1;
             }
             let text = String::from_utf16_lossy(std::slice::from_raw_parts(start, len));
@@ -400,7 +477,7 @@ pub fn clipboard_text(hwnd: HWND) -> Option<String> {
             Some(text)
         });
         let _ = CloseClipboard();
-        text.map(|t| t.lines().next().unwrap_or("").to_owned())
+        text.map(|text| first_line(&text))
     }
 }
 
@@ -496,6 +573,77 @@ mod tests {
         assert_eq!(seen(&field), "x|");
         // Deleting at the very end changes nothing.
         assert_eq!(field.press(VK_DELETE.0, false, false), Some(Change::None));
+    }
+
+    #[test]
+    fn changes_are_taken_back_one_after_another() {
+        let mut field = Field::default();
+        let type_in = |field: &mut Field, text: &str| {
+            for unit in text.encode_utf16() {
+                field.char(unit, None);
+            }
+        };
+        assert_eq!(field.char(UNDO, None), Change::None);
+        type_in(&mut field, "chrome tabs");
+        // A word deleted, then letters: both are one step.
+        field.char(0x7F, None);
+        field.char(0x08, None);
+        field.char(0x08, None);
+        assert_eq!(seen(&field), "chrom|");
+        field.press(VK_HOME.0, false, false);
+        type_in(&mut field, "my ");
+        assert_eq!(seen(&field), "my |chrom");
+        assert_eq!(field.char(UNDO, None), Change::Text);
+        assert_eq!(seen(&field), "|chrom");
+        field.char(UNDO, None);
+        assert_eq!(seen(&field), "chrome tabs|");
+        // Typing over all of it, cutting, pasting and emptying come back too.
+        field.select_all();
+        type_in(&mut field, "x");
+        field.char(UNDO, None);
+        assert_eq!(seen(&field), "chrome tabs|");
+        field.select_all();
+        field.copied(CUT);
+        field.char(PASTE, Some("edge".into()));
+        field.clear();
+        for was in ["edge|", "|", "chrome tabs|"] {
+            assert_eq!(field.char(UNDO, None), Change::Text);
+            assert_eq!(seen(&field), was);
+        }
+        // Copying and a Backspace with nothing to delete change nothing, and aren't steps.
+        field.select_all();
+        field.copied(COPY);
+        field.press(VK_HOME.0, false, false);
+        assert_eq!(field.char(0x08, None), Change::None);
+        field.char(UNDO, None);
+        assert_eq!(
+            (seen(&field), field.char(UNDO, None)),
+            ("|".to_owned(), Change::None)
+        );
+        // No more is kept than that.
+        for _ in 0..3 * STEPS {
+            field.char(PASTE, Some("a".into()));
+        }
+        assert_eq!(field.before.len(), STEPS);
+    }
+
+    #[test]
+    fn the_first_line_that_says_something_is_pasted() {
+        for (text, line) in [
+            ("chrome", "chrome"),
+            ("\r\n  report.pdf \r\nmore", "report.pdf"),
+            ("a\tb\r\n", "a b"),
+            (" \n\n", ""),
+            ("", ""),
+        ] {
+            assert_eq!(first_line(text), line, "{text:?}");
+        }
+        assert_eq!(first_line(&"x".repeat(1 << 20)).len(), PASTED);
+        // With nothing to paste, what's selected stays.
+        let mut field = Field::with("kept");
+        field.select_all();
+        assert_eq!(field.char(PASTE, Some(String::new())), Change::None);
+        assert_eq!(field.query, "kept");
     }
 
     #[test]
