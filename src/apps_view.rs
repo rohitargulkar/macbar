@@ -38,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, w};
 
 use crate::field::{Change, Field, Place};
+use crate::icon_store;
 use crate::render::Canvas;
 use crate::render::rounded_rect;
 use crate::surface::Surface;
@@ -471,10 +472,46 @@ fn icon_size() -> u32 {
     (GRID_ICON * scale).round() as u32
 }
 
-/// Gathers the apps and their icons in the background before Apps first opens, so it shows
-/// them straight away.
-pub fn preload() {
-    gather(icon_size());
+/// The file the apps' icons are kept in, and how old it may get before all are looked at again.
+const STORE: &str = "apps";
+const OLD: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// What an app's icon is kept by: how it's started, and then its name, so that Apps can list
+/// them all from the file alone.
+fn store_key(app: &Listed) -> String {
+    format!("{}\t{}", app.target, app.name)
+}
+
+/// Sees to it that the apps' icons are on file, for Apps and Spotlight to have them straight
+/// away. Nothing of them stays in memory while Apps is closed.
+pub fn prepare() {
+    if icon_store::age(STORE).is_none_or(|age| age > OLD) {
+        gather(icon_size());
+    }
+}
+
+/// The icon of the app that `target` starts, `size` pixels big, if it's on file.
+pub fn kept_icon(target: &str, size: u32) -> Option<Pixmap> {
+    let kept = icon_store::pick(STORE, icon_size(), &format!("{target}\t"))?;
+    crate::icons::resized(&kept, size)
+}
+
+/// The apps as they were last listed, from the file.
+fn kept_apps(icon_size: u32) -> Vec<Listed> {
+    let mut apps: Vec<Listed> = icon_store::read(STORE, &[icon_size])
+        .into_iter()
+        .filter_map(|(key, mut pictures)| {
+            let (target, name) = key.split_once('\t')?;
+            Some(Listed {
+                name: name.to_owned(),
+                target: target.to_owned(),
+                category: category_of(name),
+                icon: pictures.pop().map(Arc::new),
+            })
+        })
+        .collect();
+    sort_by_name(&mut apps);
+    apps
 }
 
 /// Lists the apps again on a background thread if it's been a while, then loads their icons
@@ -484,6 +521,7 @@ fn gather(icon_size: u32) {
     {
         let mut c = shared.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = c.icon_size == icon_size
+            && !c.apps.is_empty()
             && c.gathered
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(60));
         if fresh || c.gathering {
@@ -491,6 +529,8 @@ fn gather(icon_size: u32) {
         }
         c.gathering = true;
     }
+    // Now and then all of them are made again, while the old ones show.
+    let old = icon_store::age(STORE).is_none_or(|age| age > OLD);
     let tell = || {
         let raw = LISTENER.load(Ordering::Relaxed);
         if raw != 0 {
@@ -514,6 +554,7 @@ fn gather(icon_size: u32) {
                 HashMap::new()
             }
         };
+        let kept_before = kept.len();
         let mut apps: Vec<Listed> = Vec::new();
         for entry in found {
             if apps.iter().any(|a| a.target == entry.target) {
@@ -535,8 +576,9 @@ fn gather(icon_size: u32) {
         tell();
         // In list order, so the top of the list fills in first.
         let mut missing: Vec<usize> = (0..apps.len())
-            .filter(|&i| apps[i].icon.is_none())
+            .filter(|&i| old || apps[i].icon.is_none())
             .collect();
+        let mut news = !missing.is_empty();
         let mut since_told = 0;
         let mut store = |i: usize, icon: Pixmap, apps: &mut Vec<Listed>| {
             let icon = Arc::new(icon);
@@ -554,8 +596,10 @@ fn gather(icon_size: u32) {
             }
         };
         // In a helper process, so the memory the shell keeps for big icons goes with it.
-        let names: Vec<String> = missing.iter().map(|&i| apps[i].target.clone()).collect();
-        if let Some(mut loader) = crate::icon_helper::spawn(icon_size, &names) {
+        let address = |&i: &usize| crate::icon_helper::Address::name(&apps[i].target);
+        let addresses: Vec<_> = missing.iter().map(address).collect();
+        let loader = news.then(|| crate::icon_helper::spawn(&[icon_size], &addresses));
+        if let Some(mut loader) = loader.flatten() {
             let mut answered = vec![false; missing.len()];
             while let Some((k, icon)) = loader.next() {
                 let Some(&i) = missing.get(k) else { break };
@@ -578,10 +622,26 @@ fn gather(icon_size: u32) {
                 store(i, icon, &mut apps);
             }
         }
+        // Apps that were removed leave the file too.
+        news |= kept_before != apps.len();
+        if news {
+            let with_icon = apps
+                .iter()
+                .filter_map(|app| Some((store_key(app), app.icon.as_deref()?)));
+            let with_icon: Vec<(String, &Pixmap)> = with_icon.collect();
+            let icons = with_icon
+                .iter()
+                .map(|(key, icon)| (key.as_str(), vec![*icon]));
+            icon_store::write(STORE, &[icon_size], icons);
+        }
         {
             let mut c = shared.lock().unwrap_or_else(|e| e.into_inner());
             c.gathered = Some(Instant::now());
             c.gathering = false;
+            // Closed meanwhile, or never open: the file has them.
+            if LISTENER.load(Ordering::Relaxed) == 0 {
+                c.apps = Vec::new();
+            }
         }
         tell();
     });
@@ -911,11 +971,14 @@ fn open() {
     };
     let Ok(hwnd) = hwnd else { return };
     let front = unsafe { GetForegroundWindow() };
-    let apps = catalog()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .apps
-        .clone();
+    let apps = {
+        let mut c = catalog().lock().unwrap_or_else(|e| e.into_inner());
+        if c.apps.is_empty() {
+            c.icon_size = icon_size();
+            c.apps = kept_apps(c.icon_size);
+        }
+        c.apps.clone()
+    };
     let uses = crate::search::index()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -1035,6 +1098,12 @@ fn finish() {
         let _ = ShowWindow(pad.hwnd, SW_HIDE);
         listen(pad.hwnd, false);
         let _ = DestroyWindow(pad.hwnd);
+    }
+    drop(pad);
+    // The file has them for the next time.
+    let mut c = catalog().lock().unwrap_or_else(|e| e.into_inner());
+    if !c.gathering {
+        c.apps = Vec::new();
     }
 }
 

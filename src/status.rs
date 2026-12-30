@@ -505,15 +505,15 @@ mod timing {
                 start.elapsed().as_secs_f64() * 50.0
             );
         };
-        time("all of it", &|| drop(reader.read()));
-        time("network", &|| drop(reader.network()));
+        time("all of it", &|| _ = reader.read());
+        time("network", &|| _ = reader.network());
         time("adapter", &|| {
-            drop(reader.wlan.and_then(crate::network::adapter))
+            let _ = reader.wlan.and_then(crate::network::adapter);
         });
-        time("cable", &|| drop(crate::network::wired()));
-        time("volume", &|| drop(volume()));
-        time("headphones", &|| drop(crate::sound::on_headphones()));
-        time("battery", &|| drop(battery()));
-        time("recycle bin", &|| drop(crate::apps::recycle_bin_full()));
+        time("cable", &|| _ = crate::network::wired());
+        time("volume", &|| _ = volume());
+        time("headphones", &|| _ = crate::sound::on_headphones());
+        time("battery", &|| _ = battery());
+        time("recycle bin", &|| _ = crate::apps::recycle_bin_full());
     }
 }

@@ -1,7 +1,8 @@
 //! Windows that would show on the taskbar, with the app each belongs to, and a listener that says when windows come and go so the dock can look again.
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -574,12 +575,54 @@ pub fn taskbar_windows(all_desktops: bool) -> Vec<Window> {
     unsafe {
         let _ = EnumWindows(Some(visit), LPARAM((&raw mut found) as isize));
     }
+    // Those that are gone are forgotten.
+    let still = |id: &(isize, u32)| found.windows.iter().any(|w| w.hwnd.0 as isize == id.0);
+    KNOWN.with_borrow_mut(|known| known.retain(|id, _| still(id)));
     found.windows
+}
+
+/// A window's app as it was found, and when: Windows takes long over telling it, and is asked
+/// for every window each time one comes or goes.
+struct Known {
+    first: Instant,
+    found: Option<(Window, Instant)>,
+}
+
+/// An app may name itself only a moment after its window is there, and may change that, so
+/// what's known of a window counts from this long after it came, and for so long.
+const SETTLES: Duration = Duration::from_secs(10);
+const STANDS: Duration = Duration::from_secs(300);
+
+thread_local! {
+    /// By window and process: a window's number can be given to another's.
+    static KNOWN: RefCell<HashMap<(isize, u32), Known>> = RefCell::default();
+}
+
+/// What's known of window `hwnd` of process `pid`.
+fn known(hwnd: HWND, pid: u32) -> Option<Window> {
+    KNOWN.with_borrow(|known| {
+        let (window, at) = known.get(&(hwnd.0 as isize, pid))?.found.as_ref()?;
+        (at.elapsed() < STANDS).then(|| window.clone())
+    })
+}
+
+/// Notes `window` of process `pid` as it was found just now.
+fn note_known(window: &Window, pid: u32) {
+    let now = Instant::now();
+    KNOWN.with_borrow_mut(|known| {
+        let entry = known.entry((window.hwnd.0 as isize, pid)).or_insert(Known {
+            first: now,
+            found: None,
+        });
+        entry.found = (now.duration_since(entry.first) >= SETTLES).then(|| (window.clone(), now));
+    });
 }
 
 #[derive(Default)]
 struct Search {
     all_desktops: bool,
+    /// What knows the virtual desktops, once it's needed.
+    desktops: OnceCell<Option<IVirtualDesktopManager>>,
     windows: Vec<Window>,
     exes: HashMap<u32, Option<String>>,
     /// The app ID of each process that has one.
@@ -588,8 +631,15 @@ struct Search {
 
 unsafe extern "system" fn visit(hwnd: HWND, search: LPARAM) -> BOOL {
     let search = unsafe { &mut *(search.0 as *mut Search) };
-    if !has_button(hwnd) || !(cloak(hwnd) == 0 || search.all_desktops && on_other_desktop(hwnd)) {
+    if !has_button(hwnd) {
         return true.into();
+    }
+    if cloak(hwnd) != 0 {
+        // One for all of them: making it takes a while.
+        let away = || is_away(hwnd, search.desktops.get_or_init(desktops).as_ref());
+        if !search.all_desktops || !away() {
+            return true.into();
+        }
     }
     let class = class_name(hwnd);
     if SHELL_CLASSES.contains(&class.as_str()) {
@@ -597,6 +647,10 @@ unsafe extern "system" fn visit(hwnd: HWND, search: LPARAM) -> BOOL {
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if let Some(window) = known(hwnd, pid) {
+        search.windows.push(window);
+        return true.into();
+    }
     let exe = search
         .exes
         .entry(pid)
@@ -620,12 +674,14 @@ unsafe extern "system" fn visit(hwnd: HWND, search: LPARAM) -> BOOL {
         }
         aumid.get_or_insert_with(|| EXPLORER_APP_ID.to_owned());
     }
-    search.windows.push(Window {
+    let window = Window {
         hwnd,
         aumid,
         exe,
         exe_name,
-    });
+    };
+    note_known(&window, pid);
+    search.windows.push(window);
     true.into()
 }
 
@@ -673,13 +729,21 @@ fn cloak(hwnd: HWND) -> u32 {
 /// Whether `hwnd` is on another virtual desktop. Windows cloaks such a window, as it does
 /// the frames of suspended Store apps, which are on no desktop.
 pub fn on_other_desktop(hwnd: HWND) -> bool {
+    cloak(hwnd) == DWM_CLOAKED_SHELL && is_away(hwnd, desktops().as_ref())
+}
+
+/// What knows the virtual desktops. Made afresh for each look: one kept for good would stop
+/// answering when Explorer restarts.
+fn desktops() -> Option<IVirtualDesktopManager> {
+    unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) }.ok()
+}
+
+/// Whether `hwnd`, which Windows keeps off the screen, is on another desktop by `desktops`.
+fn is_away(hwnd: HWND, desktops: Option<&IVirtualDesktopManager>) -> bool {
     if cloak(hwnd) != DWM_CLOAKED_SHELL {
         return false;
     }
-    // Made each time: one kept would stop answering when Explorer restarts.
-    let desktops: windows::core::Result<IVirtualDesktopManager> =
-        unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL) };
-    desktops.is_ok_and(|desktops| unsafe {
+    desktops.is_some_and(|desktops| unsafe {
         desktops
             .IsWindowOnCurrentVirtualDesktop(hwnd)
             .is_ok_and(|current| !current.as_bool())

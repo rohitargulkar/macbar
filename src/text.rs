@@ -411,6 +411,41 @@ mod tests {
         }
     }
 
+    /// What drawing the first words costs in memory, and the next ones.
+    #[test]
+    #[ignore = "weighs the text engine: run alone with --nocapture"]
+    fn weigh_the_engine() {
+        use windows::Win32::System::ProcessStatus::{
+            K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let taken = |when: &str| {
+            let mut now = PROCESS_MEMORY_COUNTERS_EX::default();
+            let size = size_of_val(&now) as u32;
+            let _ = unsafe {
+                K32GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut now).cast(), size)
+            };
+            println!("{:>6.2} MB {when}", now.PrivateUsage as f64 / 1_048_576.0);
+        };
+        taken("at first");
+        for size in [16.25, 13.75, 27.5] {
+            let style = Style { size, bold: false };
+            render("Tue Dec 29", &style, 300);
+            taken(&format!("after words {size} pixels tall"));
+            let style = Style { size, bold: true };
+            render("Google Chrome 0123456789", &style, 500);
+            taken(&format!("after bold ones {size} tall"));
+        }
+        for i in 0..400 {
+            let style = Style {
+                size: 16.25,
+                bold: i % 2 == 0,
+            };
+            render(&format!("Line {i} of many"), &style, 500);
+        }
+        taken("after 400 more");
+    }
+
     #[test]
     fn a_clock_keeps_its_width_as_its_digits_change() {
         let style = Style {

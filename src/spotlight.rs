@@ -700,12 +700,18 @@ fn ask_for_icon(source: String, side: u32, app: bool, hwnd: HWND) {
         std::thread::spawn(move || {
             let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
             while let Ok((source, side, app, hwnd)) = asked.recv() {
-                let item: Option<IShellItem> =
-                    unsafe { SHCreateItemFromParsingName(&HSTRING::from(&source), None) }.ok();
-                let icon = item.and_then(|item| match app {
-                    true => crate::app_tile::or_plain(&item, side),
-                    false => crate::icons::load(&item, side),
-                });
+                let icon = if app {
+                    // Apps has it ready; otherwise the helper makes it, as the shell would keep
+                    // a large picture of every app that's found.
+                    crate::apps_view::kept_icon(&source, side).or_else(|| {
+                        let address = crate::icon_helper::Address::name(&source);
+                        crate::icon_helper::one(side, address)
+                    })
+                } else {
+                    let item: Option<IShellItem> =
+                        unsafe { SHCreateItemFromParsingName(&HSTRING::from(&source), None) }.ok();
+                    item.and_then(|item| crate::icons::load(&item, side))
+                };
                 (ICONS.lock().unwrap_or_else(|e| e.into_inner())).push((source, icon));
                 // Each message takes all that have come by the time it's read.
                 unsafe {

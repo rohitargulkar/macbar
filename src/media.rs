@@ -24,11 +24,9 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows::Win32::UI::Shell::SHCreateItemFromParsingName;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::core::HSTRING;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct NowPlaying {
@@ -441,18 +439,14 @@ fn load_icon(app: &str) {
     if app.is_empty() || known {
         return;
     }
-    let source = HSTRING::from(format!(r"shell:AppsFolder\{app}"));
-    // The shell wants a thread of the kind that has windows.
-    let icon = std::thread::spawn(move || {
-        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let item = unsafe { SHCreateItemFromParsingName(&source, None) }.ok()?;
-        // As the Dock shows it, without the margin that it keeps round every icon.
-        let margin = ART / 18;
-        let tile = crate::app_tile::or_plain(&item, ART + 2 * margin)?;
-        let inside = tiny_skia::IntRect::from_xywh(margin as i32, margin as i32, ART, ART)?;
-        tile.clone_rect(inside).map(Arc::new)
-    });
-    let icon = icon.join().ok().flatten();
+    // As the Dock shows it, without the margin that it keeps round every icon. By the helper,
+    // so what the shell keeps for an icon this big goes with it.
+    let margin = ART / 18;
+    let source = crate::icon_helper::Address::name(&format!(r"shell:AppsFolder\{app}"));
+    let inside = tiny_skia::IntRect::from_xywh(margin as i32, margin as i32, ART, ART);
+    let icon = crate::icon_helper::one(ART + 2 * margin, source)
+        .and_then(|tile| tile.clone_rect(inside?))
+        .map(Arc::new);
     if let Ok(mut place) = ICON.lock() {
         *place = Some((app.to_owned(), icon));
     }

@@ -26,6 +26,7 @@ mod devices;
 mod diagnostics;
 mod dialog;
 mod dismissed;
+mod dock_icons;
 mod dock_list;
 mod drag;
 mod drop;
@@ -41,6 +42,7 @@ mod glyphs;
 mod guard;
 mod hotkeys;
 mod icon_helper;
+mod icon_store;
 mod icons;
 mod instance;
 mod island;
@@ -327,6 +329,10 @@ const WM_STATUS: u32 = WM_APP + 24;
 const WM_VOLUME: u32 = WM_APP + 30;
 /// Posted to a menu bar as the pointer goes on to the item at lParam with another's menu open.
 const WM_FOLLOW: u32 = WM_APP + 31;
+/// What the bin's icon goes by (see `App::key`).
+const RECYCLE_BIN_KEY: &str = "::recycle-bin";
+/// Icons for the Dock have been made (see `dock_icons`).
+const WM_DOCK_ICONS: u32 = WM_APP + 32;
 /// Windows' key for a full stop: with Win, it opens the emoji panel.
 const VK_PERIOD: u8 = 0xBE;
 /// Sent to the menu bar after each copy, for the clipboard history.
@@ -555,6 +561,11 @@ struct Dock {
     launches: HashMap<String, Launch>,
     /// Apps asking for attention, by key, and when their current round of bounces began.
     attention: HashMap<String, Instant>,
+    /// The keys of the icons being made, and of those the helper couldn't make.
+    asked: std::collections::HashSet<String>,
+    no_helper: std::collections::HashSet<String>,
+    /// Icons were made that aren't on file yet.
+    icons_new: bool,
     /// The window with the newest progress bar, and since when it has one.
     busy_since: Option<(HWND, Instant)>,
     /// Those that brought a hidden Dock up, and until when it stays; None is until the user has
@@ -2607,6 +2618,9 @@ impl Dock {
             return false;
         }
 
+        if self.waits_for_icons(&apps) {
+            return false;
+        }
         self.icon_cache.retain(|key, _| keys.contains(key));
         let custom = self.settings.has(Feature::CustomIcons);
         self.icons = apps
@@ -2637,6 +2651,9 @@ impl Dock {
         self.apps = apps;
         self.breaks = breaks;
         self.docked_end = pinned;
+        if std::mem::take(&mut self.icons_new) {
+            self.keep_icons();
+        }
         if resized {
             let sizes = (self.layout.icon, self.layout.big);
             self.rebuild_layout();
@@ -2647,6 +2664,155 @@ impl Dock {
         }
         self.redraw();
         resized
+    }
+
+    /// The Dock's two icon sizes, as icons are made for them.
+    fn icon_sizes(&self) -> [u32; 2] {
+        [self.layout.icon as u32, self.layout.big as u32]
+    }
+
+    /// The icon of `app` as it's asked of the shell; None for one that Macbar draws itself.
+    fn wanted_icon(&self, app: &apps::App) -> Option<dock_icons::Wanted> {
+        let own = matches!(
+            app.kind,
+            apps::Kind::Spacer
+                | apps::Kind::Group
+                | apps::Kind::AllApps
+                | apps::Kind::Start
+                | apps::Kind::Window
+        );
+        let custom = self.settings.has(Feature::CustomIcons)
+            && app.kind == apps::Kind::App
+            && custom_icons::has(&app.key());
+        if own || custom {
+            return None;
+        }
+        Some(dock_icons::Wanted {
+            key: app.key(),
+            address: app.icon_address()?,
+        })
+    }
+
+    /// Whether the icon of one of `apps` still has to be made, before they can take their
+    /// places. The Dock takes them all at once when they've come, a moment later; only as
+    /// Macbar starts does it wait, and then just for those that aren't on file.
+    fn waits_for_icons(&mut self, apps: &[apps::App]) -> bool {
+        let new = |app: &&apps::App| {
+            let key = app.key();
+            !self.icon_cache.contains_key(&key) && !self.no_helper.contains(&key)
+        };
+        let mut wanted: Vec<dock_icons::Wanted> = apps
+            .iter()
+            .filter(new)
+            .filter_map(|app| self.wanted_icon(app))
+            .collect();
+        if wanted.is_empty() {
+            return false;
+        }
+        let sizes = self.icon_sizes();
+        if !self.icons.is_empty() {
+            wanted.retain(|w| !self.asked.contains(&w.key));
+            self.ask_for_icons(wanted);
+            return true;
+        }
+        let mut kept = dock_icons::kept(sizes);
+        let are_old = dock_icons::are_old();
+        // Made in the background, with what there is until then.
+        let mut later = Vec::new();
+        wanted.retain(|w| {
+            let pictures = kept.remove(&w.key);
+            let pair = pictures.and_then(|p| <[Pixmap; 2]>::try_from(p).ok());
+            if w.key == RECYCLE_BIN_KEY {
+                // It has one icon full and another empty, so it isn't kept: its place is held.
+                let nothing = render::Icon {
+                    small: None,
+                    large: None,
+                };
+                self.icon_cache.insert(w.key.clone(), Rc::new(nothing));
+                later.push(w.clone());
+                return false;
+            }
+            if pair.is_none() {
+                return true;
+            }
+            self.take_icon(&w.key, pair);
+            if are_old {
+                later.push(w.clone());
+            }
+            false
+        });
+        self.ask_for_icons(later);
+        if !wanted.is_empty() {
+            for (w, pair) in wanted.iter().zip(dock_icons::load(sizes, &wanted)) {
+                self.take_icon(&w.key, pair);
+            }
+            self.icons_new = true;
+        }
+        false
+    }
+
+    /// Has the icons `wanted` made in the background.
+    fn ask_for_icons(&mut self, wanted: Vec<dock_icons::Wanted>) {
+        if wanted.is_empty() {
+            return;
+        }
+        self.asked.extend(wanted.iter().map(|w| w.key.clone()));
+        dock_icons::ask(self.icon_sizes(), wanted, self.hwnd, WM_DOCK_ICONS);
+    }
+
+    /// The icon of `key` has come, or that there's none to be had from the helper.
+    fn take_icon(&mut self, key: &str, pair: dock_icons::Pair) {
+        self.asked.remove(key);
+        let Some([small, large]) = pair else {
+            // It's looked for here after all.
+            self.no_helper.insert(key.to_owned());
+            return;
+        };
+        let icon = Rc::new(render::Icon {
+            small: Some(small),
+            large: Some(large),
+        });
+        for (app, place) in self.apps.iter().zip(&mut self.icons) {
+            if app.key() == key {
+                *place = icon.clone();
+            }
+        }
+        self.icon_cache.insert(key.to_owned(), icon);
+    }
+
+    /// Puts the shell's icons in the Dock on file, for the next start.
+    fn keep_icons(&self) {
+        let shell = self.apps.iter().filter_map(|app| {
+            let wanted = self.wanted_icon(app)?;
+            let icon = self.icon_cache.get(&wanted.key)?;
+            let pair = [icon.small.as_ref()?, icon.large.as_ref()?];
+            (wanted.key != RECYCLE_BIN_KEY).then_some((wanted.key, pair))
+        });
+        let shell: Vec<(String, [&Pixmap; 2])> = shell.collect();
+        let shell = shell.iter().map(|(key, pair)| (key.as_str(), *pair));
+        dock_icons::keep(self.icon_sizes(), shell);
+    }
+
+    /// Icons asked for have come: they take the places of the old ones.
+    fn icons_came(&mut self) {
+        let sizes = self.icon_sizes();
+        let mut again = Vec::new();
+        for (key, pair) in dock_icons::take() {
+            // Made for a size the Dock has left since: asked for again.
+            let fits = |pair: &[Pixmap; 2]| [pair[0].width(), pair[1].width()] == sizes;
+            if pair.as_ref().is_some_and(|pair| !fits(pair)) {
+                self.asked.remove(&key);
+                let app = self.apps.iter().find(|app| app.key() == key);
+                again.extend(app.and_then(|app| self.wanted_icon(app)));
+                continue;
+            }
+            self.take_icon(&key, pair);
+        }
+        self.ask_for_icons(again);
+        self.keep_icons();
+        // Those of apps that waited for them aren't among these yet.
+        self.icons_new = true;
+        self.redraw();
     }
 
     /// Apps that were running unkept at the last look and have closed since join the front
@@ -2729,18 +2895,28 @@ impl Dock {
 
     /// Loads every icon again, for a new size or look.
     fn reload_icons(&mut self) {
-        self.icon_cache.clear();
-        let layout = &self.layout;
+        let before = std::mem::take(&mut self.icon_cache);
         let custom = self.settings.has(Feature::CustomIcons);
-        self.icons = self
-            .apps
-            .iter()
-            .map(|app| {
-                let icon = Rc::new(load_icon(app, layout, custom));
-                self.icon_cache.insert(app.key(), icon.clone());
-                icon
-            })
-            .collect();
+        let mut wanted = Vec::new();
+        self.icons = Vec::with_capacity(self.apps.len());
+        for app in &self.apps {
+            let key = app.key();
+            // The shell's are made in the background, with the old ones at the new size till then.
+            let resized = before
+                .get(&key)
+                .and_then(|icon| resized_icon(icon, &self.layout));
+            let icon = match (self.wanted_icon(app), resized) {
+                (Some(shell), Some(resized)) if !self.no_helper.contains(&key) => {
+                    wanted.push(shell);
+                    resized
+                }
+                _ => load_icon(app, &self.layout, custom),
+            };
+            let icon = Rc::new(icon);
+            self.icon_cache.insert(key, icon.clone());
+            self.icons.push(icon);
+        }
+        self.ask_for_icons(wanted);
     }
 
     /// Looks whether the Recycle Bin filled up or emptied, and if so redraws its icon.
@@ -2756,23 +2932,25 @@ impl Dock {
         else {
             return;
         };
-        let custom = self.settings.has(Feature::CustomIcons);
-        let icon = Rc::new(load_icon(&self.apps[index], &self.layout, custom));
-        self.icon_cache.insert(self.apps[index].key(), icon.clone());
-        self.icons[index] = icon;
-        self.redraw();
+        // The old one stays until the other has come.
+        let wanted = self.wanted_icon(&self.apps[index]);
+        self.ask_for_icons(wanted.into_iter().collect());
     }
 
     /// Loads the icon of the app with `key` again, after it was given a picture or lost one.
     fn reload_icon(&mut self, key: &str) {
-        self.icon_cache.remove(key);
         let custom = self.settings.has(Feature::CustomIcons);
         for i in 0..self.apps.len() {
-            if self.apps[i].key() == key {
-                let icon = Rc::new(load_icon(&self.apps[i], &self.layout, custom));
-                self.icon_cache.insert(key.to_string(), icon.clone());
-                self.icons[i] = icon;
+            if self.apps[i].key() != key {
+                continue;
             }
+            if let Some(wanted) = self.wanted_icon(&self.apps[i]) {
+                self.ask_for_icons(vec![wanted]);
+                continue;
+            }
+            let icon = Rc::new(load_icon(&self.apps[i], &self.layout, custom));
+            self.icon_cache.insert(key.to_string(), icon.clone());
+            self.icons[i] = icon;
         }
         self.redraw();
     }
@@ -3715,20 +3893,12 @@ fn load_icon(app: &apps::App, layout: &render::Layout, custom: bool) -> render::
         }
     }
     let item = app.shell_item();
-    if app.kind == apps::Kind::App
-        && let Some([Some(small), Some(large)]) =
-            (item.as_ref()).map(|item| app_tile::load(item, [layout.icon, layout.big]))
-    {
-        return render::Icon {
-            small: Some(small),
-            large: Some(large),
-        };
-    }
+    let plain = app.kind != apps::Kind::App;
+    let mut pictures =
+        icon_helper::pictures(item.as_ref(), &[layout.icon, layout.big], plain).into_iter();
     render::Icon {
-        small: item
-            .as_ref()
-            .and_then(|item| icons::load(item, layout.icon)),
-        large: item.as_ref().and_then(|item| icons::load(item, layout.big)),
+        small: pictures.next().flatten(),
+        large: pictures.next().flatten(),
     }
 }
 
@@ -3759,8 +3929,8 @@ fn dock_busy() -> bool {
 
 fn main() -> windows::core::Result<()> {
     // A helper loading icons for Apps: it touches nothing else, so it comes first.
-    if let Some(size) = icon_helper::requested() {
-        icon_helper::run(size);
+    if let Some(sizes) = icon_helper::requested() {
+        icon_helper::run(&sizes);
         return Ok(());
     }
     // One drawing a PDF's pages for Quick Look.
@@ -4009,6 +4179,9 @@ fn main() -> windows::core::Result<()> {
                 animating: false,
                 launches: HashMap::new(),
                 attention: HashMap::new(),
+                asked: Default::default(),
+                no_helper: Default::default(),
+                icons_new: false,
                 busy_since: None,
                 calling: HashMap::new(),
 
@@ -6167,13 +6340,8 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
             crate::win::stop_timer(hwnd, STARTUP_HIDE_TIMER);
-            // Apps' icons load in the background now, not on its first opening.
-            let apps_in_use = with_dock(|d| {
-                d.settings.has(Feature::AllApps) || d.settings.win_key == settings::WinTap::Apps
-            });
-            if apps_in_use == Some(true) {
-                apps_view::preload();
-            }
+            // Apps' icons are put on file now if they aren't there, not on its first opening.
+            apps_view::prepare();
             with_dock(|d| {
                 if d.hides() && !d.tracking && d.calling.is_empty() {
                     d.reveal.target = 0.0;
@@ -6405,6 +6573,15 @@ unsafe extern "system" fn window_proc(
         }
         WM_DISPLAYCHANGE => {
             check_soon(hwnd);
+            LRESULT(0)
+        }
+        WM_DOCK_ICONS => {
+            if with_dock(|d| d.icons_came()).is_none() {
+                retry_later(hwnd, message);
+                return LRESULT(0);
+            }
+            // The apps that waited for them take their places.
+            schedule_refresh(hwnd, false);
             LRESULT(0)
         }
         WM_BADGES => {

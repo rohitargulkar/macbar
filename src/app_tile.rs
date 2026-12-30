@@ -118,19 +118,23 @@ fn look(picture: &Pixmap) -> Option<Seen> {
 }
 
 /// The icon of the app `item` as a tile for each of `sizes`, from one look at the icon.
-pub fn load<const N: usize>(item: &IShellItem, sizes: [u32; N]) -> [Option<Pixmap>; N] {
-    let most = sizes.into_iter().max().unwrap_or(1);
+pub fn load(item: &IShellItem, sizes: &[u32]) -> Vec<Option<Pixmap>> {
+    let most = sizes.iter().copied().max().unwrap_or(1);
     // Some icons aren't to be had at every size.
     let picture = [(most * FINER).max(96), 256, most]
         .into_iter()
         .find_map(|size| crate::icons::load(item, size));
-    sizes.map(|size| picture.as_ref().and_then(|picture| tile(picture, size)))
+    let tile = |&size: &u32| picture.as_ref().and_then(|picture| tile(picture, size));
+    sizes.iter().map(tile).collect()
 }
 
 /// The icon of the app `item` as a tile `size` big, or as it is if no tile can be made of it.
 pub fn or_plain(item: &IShellItem, size: u32) -> Option<Pixmap> {
-    let [tile] = load(item, [size]);
-    tile.or_else(|| crate::icons::load(item, size))
+    let mut tiles = load(item, &[size]);
+    tiles
+        .pop()
+        .flatten()
+        .or_else(|| crate::icons::load(item, size))
 }
 
 /// Stands in for an icon that's still on its way, in the place `size` big at `(x, y)`: its
@@ -434,7 +438,7 @@ mod tests {
                 sheet.draw_pixmap(x, 12, plain.as_ref(), &as_is, Transform::identity(), None);
             }
             let start = std::time::Instant::now();
-            let [tiled] = load(&item, [88]);
+            let tiled = load(&item, &[88]).pop().flatten();
             println!("{}: {} ms", app.name, start.elapsed().as_millis());
             if let Some(tiled) = tiled {
                 sheet.draw_pixmap(x, 126, tiled.as_ref(), &as_is, Transform::identity(), None);

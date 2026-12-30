@@ -207,6 +207,23 @@ impl App {
         }
     }
 
+    /// Where the helper finds the app's icon, or None if it has none of the shell's.
+    pub fn icon_address(&self) -> Option<crate::icon_helper::Address> {
+        use crate::icon_helper::Address;
+        let address = match &self.target {
+            _ if self.kind == Kind::Window => return None,
+            Target::Pin(id_list) => Address::id_list(id_list),
+            Target::Parsing(name) if name.is_empty() => return None,
+            Target::Parsing(name) => Address::name(name),
+        };
+        // Folders and the bin have no tile.
+        Some(if self.kind == Kind::App {
+            address
+        } else {
+            address.plain()
+        })
+    }
+
     pub fn launch(&self) {
         self.launch_with(None);
     }
