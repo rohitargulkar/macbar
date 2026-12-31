@@ -32,7 +32,7 @@ use super::{
     round_line, triangle,
 };
 use crate::media::{self, Command, NowPlaying, Offers, Timeline};
-use crate::render::{Canvas, blit, circle, fill_rounded, paint, tinted};
+use crate::render::{Canvas, blit, fill_rounded, paint, tinted};
 use crate::text;
 
 /// Looks for a click elsewhere while a click keeps the song open.
@@ -1955,7 +1955,7 @@ pub(super) mod tests {
         // Stands in for the icon that the app's ID gives.
         let mut icon = Pixmap::new(128, 128).unwrap();
         icon.fill(Color::from_rgba8(240, 240, 242, 255));
-        circle(&mut icon, 64.0, 64.0, 34.0, colour((52, 120, 246), 1.0));
+        crate::render::circle(&mut icon, 64.0, 64.0, 34.0, colour((52, 120, 246), 1.0));
         let app = NowPlaying {
             title: "Lecture 12: Surface integrals".to_owned(),
             artist: "Panopto".to_owned(),

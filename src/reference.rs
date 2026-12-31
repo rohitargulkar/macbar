@@ -89,7 +89,8 @@ pub fn compare(
         .unwrap();
 }
 
-/// The part `(x, y, width, height)`, measured at 125 %, of the design's picture `name`.
+/// The part `(x, y, width, height)`, measured at 125 %, of the design's picture `name`, which
+/// may be in a folder of its own that `MACBAR_PARTS` names.
 pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
     let folder = std::env::var("MACBAR_PARTS").or_else(|_| std::env::var("MACBAR_REFERENCE"));
     let folder = folder.ok()?;
@@ -103,16 +104,16 @@ pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
 fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass::Look) {
     let (left, top) = (x as f32 + bar.left, y as f32 + bar.top);
     let (w, h, r) = (bar.width, bar.height, bar.radius);
-    let at = windows::Win32::Foundation::POINT { x: 0, y: 0 };
-    let behind = crate::liquid::Behind::of(screen.clone(), at);
     let blurred = blur(screen, look.saturation);
-    let shadow = crate::render::Shadow {
-        steps: 14,
-        spread: 2.6,
-        drop: 13.0,
-        alpha: 5,
-    };
-    crate::render::shadow(screen, left, top, w, h, r, shadow);
+    if look.shadow.is_some() {
+        let shadow = crate::render::Shadow {
+            steps: 10,
+            spread: 1.7,
+            drop: 6.0,
+            alpha: crate::theme::pick(9, 6),
+        };
+        crate::render::shadow(screen, left, top, w, h, r, shadow);
+    }
     let shape = crate::render::rounded_rect(left, top, w, h, r).unwrap();
     let mut mask = Mask::new(screen.width(), screen.height()).unwrap();
     mask.fill_path(&shape, FillRule::Winding, true, Transform::identity());
@@ -125,42 +126,20 @@ fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass:
         Transform::identity(),
         Some(&mask),
     );
-    let dark = crate::theme::dark();
-    let mut own = crate::theme::pick(look.tint.0, look.tint.1);
-    let area = windows::Win32::Foundation::RECT {
-        left: left as i32,
-        top: top as i32,
-        right: (left + w) as i32,
-        bottom: (top + h) as i32,
-    };
-    if look.liquid {
-        own = crate::glass::enough(own, dark, behind.light(area));
-    }
-    let tint = Color::from_rgba8(own[0], own[1], own[2], own[3]);
+    let tint = look.tint;
+    let tint = crate::theme::rgba(tint.0, tint.1);
     crate::render::fill_rounded(screen, left, top, w, h, r, tint);
     if look.rim {
-        let place = Bar {
-            left,
-            top,
-            width: w,
-            height: h,
-            radius: r,
-        };
-        let size = (screen.width(), screen.height());
-        let liquid = match look.liquid {
-            true => crate::liquid::panel(dark, own),
-            false => crate::liquid::dock(own),
-        };
-        crate::design::sheen(screen, &shape, (top, h), 1.0);
-        let rim = crate::liquid::rim(Some(&behind), at, size, &place, &liquid, scale()).unwrap();
-        crate::render::blit(screen, &rim, 0.0, 0.0, 1.0);
+        let edge = crate::render::rounded_rect(left + 0.5, top + 0.5, w - 1.0, h - 1.0, r).unwrap();
+        crate::design::wash(screen, &shape, (left, top, w, h));
+        crate::design::lit_edge(screen, &edge, (left, top, w, h), scale(), 1.0);
     }
 }
 
-/// `picture` blurred as CSS's `blur(25px)` does, its colours `saturation` times as strong.
+/// `picture` blurred as CSS's `blur(16px)` does, its colours `saturation` times as strong.
 fn blur(picture: &Pixmap, saturation: f32) -> Pixmap {
     let (w, h) = (picture.width() as usize, picture.height() as usize);
-    let reach = (24.8 * scale()).round() as usize;
+    let reach = (15.8 * scale()).round() as usize;
     let mut from: Vec<[f32; 3]> = picture
         .data()
         .chunks_exact(4)

@@ -105,6 +105,7 @@ impl<T: Item, const N: usize> Arrangement<T, N> {
         }
     }
 
+    #[cfg(test)]
     /// Swaps one item for another in the same place.
     pub fn replace(&mut self, old: T, new: T) {
         if !self.shown().contains(&new)

@@ -24,9 +24,11 @@ pub struct Layout {
     /// Size of the icon right under the cursor, relative to its resting size.
     magnify: f32,
     pub gap: u32,
-    /// Between the bar's edge and the icons: at its ends and under them, and over them, where
+    /// Between the bar's edge and the icons: under them, and over them, where
     /// there's no dot to make room for.
     pub pad: u32,
+    /// Between the bar's ends and the icons: more, as they're round.
+    pub ends: u32,
     over: u32,
     /// Space between the bar and the bottom of the screen.
     pub margin: u32,
@@ -91,6 +93,7 @@ impl Layout {
             // 58 tall, and room for a divider.
             gap: px(icon_size * 8.0 / 40.0),
             pad: px(icon_size * 10.0 / 40.0),
+            ends: px(icon_size * 14.0 / 40.0),
             over: px(icon_size * 8.0 / 40.0),
             margin: px(8.0),
             count: count as u32,
@@ -168,7 +171,7 @@ impl Layout {
     /// room for it. Dividers can make one side reach further; the window keeps the same room
     /// on both sides so the bar stays centred.
     fn widest_reach(&self) -> f32 {
-        let pad = self.pad as f32;
+        let pad = self.ends as f32;
         let row = self.row();
         let mut reach: f32 = pad;
         let mut u = -pad;
@@ -189,7 +192,7 @@ impl Layout {
 
     /// The bar's length at rest: all of the window that has to be on the screen.
     pub fn bar_length(&self) -> u32 {
-        self.row() as u32 + 2 * self.pad
+        self.row() as u32 + 2 * self.ends
     }
 
     /// Depth of the dock itself: the bar plus room beyond it for magnified icons.
@@ -258,7 +261,7 @@ impl Layout {
     /// The point under the cursor stays under it, so icons never slide away from the pointer.
     fn frame_at(&self, u: f32, amount: f32) -> Frame {
         let (base, slot, row) = (self.base(), self.slot(), self.row());
-        let pad = self.pad as f32;
+        let pad = self.ends as f32;
         let u = u.clamp(-pad, row + pad);
         let reach = REACH * slot;
         let n = self.count as usize;
@@ -321,9 +324,9 @@ impl Layout {
         }
     }
 
-    /// The radius of the bar's corners, 21 round a 40 px icon.
+    /// The radius of the bar's corners, 27 round a 40 px icon: the shelf's ends are nearly round.
     pub fn radius(&self) -> f32 {
-        self.base() * 21.0 / 40.0
+        self.base() * 27.0 / 40.0
     }
 
     /// The bar's left, top, right and bottom edges as along the bottom, when fully shown.
@@ -331,9 +334,9 @@ impl Layout {
         let pad = self.pad as f32;
         let bottom = self.thickness() as f32;
         (
-            frame.lefts[0] - pad,
+            frame.lefts[0] - self.ends as f32,
             bottom - self.base() - pad - self.over as f32,
-            frame.right() + pad,
+            frame.right() + self.ends as f32,
             bottom,
         )
     }
@@ -416,8 +419,8 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
     canvas.fill(Color::TRANSPARENT);
     let height = layout.thickness() as f32 + drop;
     let pad = layout.pad as f32;
-    let bar_left = frame.lefts[0] - pad;
-    let bar_right = frame.right() + pad;
+    let bar_left = frame.lefts[0] - layout.ends as f32;
+    let bar_right = frame.right() + layout.ends as f32;
     let bar_top = height - layout.base() - pad - layout.over as f32;
 
     let mut paint = Paint::default();
@@ -494,7 +497,10 @@ pub fn draw(canvas: &mut Pixmap, layout: &Layout, frame: &Frame, scene: &Scene) 
         }
         let width = ((4.0 + 8.0 * front) * unit).max(2.0);
         let dot_radius = ((2.0 - 0.5 * front) * unit).max(1.0);
-        paint.set_color(crate::theme::ink(255));
+        paint.set_color(match front > 0.5 {
+            true => crate::theme::active(),
+            false => crate::theme::ink(190),
+        });
         let centre = left + size / 2.0;
         let (left, top, right, bottom) = layout.to_window(
             centre - width / 2.0,
@@ -693,13 +699,6 @@ pub fn blit(canvas: &mut Pixmap, image: &Pixmap, x: f32, y: f32, opacity: f32) {
 /// in the colour of text for the look: as it is in dark, a near-black in light.
 pub fn blit_text(canvas: &mut Pixmap, text: &Pixmap, x: f32, y: f32, opacity: f32) {
     if crate::theme::dark() {
-        // A faint shadow, so white words still read on clear glass over something white.
-        if crate::glass::on() {
-            let shade = tinted(text, (0, 0, 0));
-            for dx in [-1.0, 0.0, 1.0] {
-                blit(canvas, &shade, x + dx, y + 1.0, 0.18 * opacity);
-            }
-        }
         blit(canvas, text, x, y, opacity);
     } else {
         blit(
@@ -772,32 +771,6 @@ pub fn arc(path: &mut PathBuilder, cx: f32, cy: f32, radius: f32, from: f32, to:
             path.line_to(x, y);
         }
     }
-}
-
-/// A rectangle whose corners have a radius each: top left, top right, bottom right and bottom
-/// left. For a row that fills the end of a rounded card.
-pub fn cornered_rect([x, y, w, h]: [f32; 4], [a, b, c, d]: [f32; 4]) -> Option<Path> {
-    let (right, bottom) = (x + w, y + h);
-    let k = 0.447_715_2;
-    let mut path = PathBuilder::new();
-    path.move_to(x + a, y);
-    path.line_to(right - b, y);
-    path.cubic_to(right - b * k, y, right, y + b * k, right, y + b);
-    path.line_to(right, bottom - c);
-    path.cubic_to(
-        right,
-        bottom - c * k,
-        right - c * k,
-        bottom,
-        right - c,
-        bottom,
-    );
-    path.line_to(x + d, bottom);
-    path.cubic_to(x + d * k, bottom, x, bottom - d * k, x, bottom - d);
-    path.line_to(x, y + a);
-    path.cubic_to(x, y + a * k, x + a * k, y, x + a, y);
-    path.close();
-    path.finish()
 }
 
 /// How a panel's soft shadow looks: `steps` rounded rectangles, each `spread` pixels bigger
@@ -996,14 +969,6 @@ mod tests {
                     let x = 285.6 + 60.0 * i as f32 + if i > 14 { 18.8 } else { 0.0 };
                     let look = if dark { "desk-dark" } else { "desk-light" };
                     let small = crate::reference::part(look, (x.round() as i32, 928, 50, 50));
-                    // Without the corners of the picture it was cut from.
-                    let small = small.map(|cut| {
-                        let side = cut.width();
-                        let mut own = Pixmap::new(side, side).unwrap();
-                        let r = if i > 14 { 0.0 } else { side as f32 * 0.24 };
-                        rounded_picture(&mut own, &cut, 0.0, 0.0, side as f32, r);
-                        own
-                    });
                     let large = small
                         .as_ref()
                         .and_then(|icon| shrink(icon, at(88) as u32, at(88) as u32));
@@ -1071,8 +1036,8 @@ mod tests {
 
     #[test]
     fn the_shelf_has_the_designs_proportions_at_every_scale() {
-        // From the design, for a 40 px icon: 843 by 58 for 17 icons and a divider, 10 at the
-        // ends and under the icons, 8 over them and between two, 23 round a divider.
+        // From the design, for a 40 px icon: 851 by 58 for 17 icons and a divider, 14 at the
+        // ends, 10 under the icons, 8 over them and between two, 23 round a divider.
         for s in [1.0, 1.25, 1.5, 2.0] {
             let layout = Layout::new(17, s, 40.0, MAGNIFY, &[15]);
             let near = |ours: f32, design: f32, off: f32| {
@@ -1083,12 +1048,12 @@ mod tests {
             };
             let f = layout.rest();
             let (left, top, right, bottom) = layout.bar_bounds(&f);
-            near(right - left, 843.0, 1.6);
+            near(right - left, 851.0, 1.6);
             near(bottom - top, 58.0, 0.51);
-            near(f.lefts[0] - left, 10.0, 0.51);
+            near(f.lefts[0] - left, 14.0, 0.51);
             near(f.lefts[1] - f.lefts[0], 48.0, 0.01);
             near(f.lefts[15] - f.lefts[14], 63.0, 0.51);
-            near(layout.radius(), 21.0, 0.01);
+            near(layout.radius(), 27.0, 0.01);
             near(layout.reserved() as f32, 66.0, 0.51);
             near(layout.dividers(&f)[0] - f.lefts[14], 51.5, 0.51);
         }
@@ -1311,8 +1276,8 @@ mod tests {
         for l in layouts(4) {
             let f = l.rest();
             assert!(f.sizes.iter().all(|&s| s == 48.0));
-            let left = f.lefts[0] - l.pad as f32;
-            let right = f.right() + l.pad as f32;
+            let left = f.lefts[0] - l.ends as f32;
+            let right = f.right() + l.ends as f32;
             assert!((left - (l.length() as f32 - right)).abs() < 0.01);
         }
     }
@@ -1342,9 +1307,9 @@ mod tests {
             for l in layouts(count) {
                 for x in -50..(l.length() as i32 + 50) {
                     let f = l.frame(x as f32, 1.0);
-                    assert!(f.lefts[0] - l.pad as f32 >= 0.0, "count {count} x {x}");
+                    assert!(f.lefts[0] - l.ends as f32 >= 0.0, "count {count} x {x}");
                     assert!(
-                        f.right() + l.pad as f32 <= l.length() as f32,
+                        f.right() + l.ends as f32 <= l.length() as f32,
                         "count {count} x {x}"
                     );
                 }

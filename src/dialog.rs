@@ -154,13 +154,7 @@ impl Dialog {
             Look::Grey(Shown::Hovered) => crate::theme::ink(38),
             Look::Grey(_) => crate::theme::group(),
         };
-        crate::design::piece(
-            canvas,
-            (x, y, w, h),
-            crate::design::ACTION_RADIUS * s,
-            s,
-            fill,
-        );
+        crate::design::piece(canvas, (x, y, w, h), crate::design::ACTION_RADIUS * s, fill);
         let style = text::Style {
             size: BUTTON_TEXT * s,
             bold: matches!(look, Look::Accent(_)),

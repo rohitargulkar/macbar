@@ -1,8 +1,8 @@
 //! Glass for Macbar's panels (the Dock, the menu bar and the rest): what's under a panel shows
 //! through blurred, as on macOS. The panels are layered windows, which the compositor can't
 //! blur behind, so a window with no surface of its own lies right under each, over the same
-//! area, and the compositor draws the glass there: the blurred backdrop under a thin tint, lit
-//! from above with a sheen and a bright edge, over a soft shadow, cut to the panel's rounded
+//! area, and the compositor draws the glass there: the blurred backdrop under a tint, with light
+//! falling on it from the top left and a fine bright line along its top, over a soft shadow, cut to the panel's rounded
 //! shape, which follows the panel as it changes size and slides. The pointer passes straight
 //! through it. A panel that opens over an app gets flat glass, as macOS's looks there.
 
@@ -15,9 +15,10 @@ use windows::Graphics::Effects::{
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBrush, CompositionColorBrush, CompositionEffectBrush,
-    CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry,
-    CompositionVisualSurface, Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
+    CompositionBrush, CompositionColorGradientStop, CompositionEffectBrush,
+    CompositionEffectSourceParameter, CompositionLinearGradientBrush, CompositionMappingMode,
+    CompositionRoundedRectangleGeometry, CompositionVisualSurface, Compositor, ContainerVisual,
+    ShapeVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -38,8 +39,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, implement, w};
 use windows_numerics::{Vector2, Vector3};
 
-use crate::liquid::Behind;
-
 /// The glass's place inside its panel's window: left, top, width and height, and its corners'
 /// radius, in pixels.
 #[derive(Clone, Copy, PartialEq)]
@@ -56,14 +55,13 @@ pub struct Bar {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     pub tint: ([u8; 4], [u8; 4]),
-    /// A fine edge that catches the light at two of its corners, and a little light on its face.
+    /// Light on its face, and a fine line of it along its top and its bottom.
     pub rim: bool,
-    /// A soft shadow under it: blur radius, how far down, and how dark (alpha).
-    pub shadow: Option<(f32, f32, u8)>,
+    /// A soft shadow under it: blur radius, how far down, and how dark (alpha) in dark and in
+    /// light.
+    pub shadow: Option<(f32, f32, (u8, u8))>,
     /// How much the colours behind are lifted: 1 leaves them, 1.4 is CSS's `saturate(140%)`.
     pub saturation: f32,
-    /// Its edge bends what's behind it (see `liquid.rs`), and it's as clear as words on it allow.
-    pub liquid: bool,
 }
 
 impl Look {
@@ -83,82 +81,65 @@ pub fn scale() -> f32 {
     unsafe { GetDpiForSystem() as f32 / 96.0 }
 }
 
-/// The Dock: thin, as it only holds icons, so the wallpaper comes through.
+/// The colour of all of Macbar's glass: a deep blue in dark, the palest one in light, with
+/// enough of it for words to read over anything.
+const TINT: ([u8; 4], [u8; 4]) = ([11, 20, 40, 200], [239, 246, 255, 173]);
+
+/// The Dock.
 pub const DOCK: Look = Look {
-    tint: ([22, 25, 38, 120], [230, 237, 255, 86]),
+    tint: TINT,
     rim: true,
-    shadow: Some((18.0, 5.0, 52)),
-    saturation: 1.55,
-    liquid: false,
+    shadow: Some((20.0, 5.0, (87, 56))),
+    saturation: 1.0,
 };
 
-/// The menu bar: thin too, but for its words, with no edge, which would run along the
-/// screen's own.
+/// The menu bar: with no light or edge, which would run along the screen's own.
 pub const MENU_BAR: Look = Look {
-    tint: ([11, 16, 37, 100], [250, 250, 255, 84]),
     rim: false,
     shadow: None,
-    saturation: 1.45,
-    liquid: false,
+    ..DOCK
 };
 
-/// Panels, all of them full of words: dense enough to read over a window as well as over the
-/// wallpaper.
-pub const PANEL: Look = Look {
-    tint: ([24, 26, 33, 206], [244, 246, 250, 182]),
-    rim: true,
-    shadow: Some((34.0, 14.0, 52)),
-    saturation: 1.45,
-    liquid: true,
-};
+/// Panels: one sheet of the same glass each.
+pub const PANEL: Look = DOCK;
 
 /// Cards that stand in a column, such as Notification Center's: the same with a shorter
 /// shadow, which would otherwise fall on the card below.
 pub const CARD: Look = Look {
-    shadow: Some((12.0, 4.0, 40)),
+    shadow: Some((12.0, 4.0, (76, 48))),
     ..PANEL
 };
 
 /// Small labels, such as an app's name over its Dock icon, with a small shadow.
 pub const LABEL: Look = Look {
-    shadow: Some((8.0, 2.0, 40)),
-    liquid: false,
+    shadow: Some((8.0, 2.0, (76, 48))),
     ..PANEL
 };
 
-/// The least of its own colour a liquid panel has, in dark and in light, where what's behind it
-/// lets its words be read all the same.
-const CLEAREST: (u8, u8) = (140, 138);
-
-/// `colour` with as much of it as words need over something as bright as `light`: its darkest
-/// and its brightest patch, 0 to 1.
-pub fn enough([r, g, b, a]: [u8; 4], dark: bool, (least, most): (f32, f32)) -> [u8; 4] {
-    // White words are lost on something bright, dark ones on something dark.
-    let (clearest, hard) = match dark {
-        true => (CLEAREST.0, (most - 0.2) / 0.5),
-        false => (CLEAREST.1, (0.75 - least) / 0.5),
-    };
-    let more = f32::from(a.saturating_sub(clearest)) * hard.clamp(0.0, 1.0);
-    [r, g, b, clearest.min(a) + more.round() as u8]
+/// White light, none of it yet: `stops` are how far along each is and its strength.
+fn light(c: &Compositor, stops: &[(f32, u8)]) -> windows::core::Result<Light> {
+    let brush = c.CreateLinearGradientBrush()?;
+    brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+    let mut made = Vec::with_capacity(stops.len());
+    for &(at, alpha) in stops {
+        let stop = c.CreateColorGradientStopWithOffsetAndColor(at, rgba(255, 255, 255, alpha))?;
+        brush.ColorStops()?.Append(&stop)?;
+        made.push(stop);
+    }
+    Ok(Light { brush, stops: made })
 }
 
-/// White light along `stops` (see `design::EDGE`) from the corner at `(0, 0)` to `end`, in
-/// shares of what it's put on.
-fn light(
-    c: &Compositor,
-    stops: &[(f32, u8, u8)],
-    dark: bool,
-    end: Vector2,
-) -> windows::core::Result<CompositionBrush> {
-    let brush = c.CreateLinearGradientBrush()?;
-    brush.SetStartPoint(v2(0.0, 0.0))?;
-    brush.SetEndPoint(end)?;
-    for &(at, on_dark, on_light) in stops {
-        let white = rgba(255, 255, 255, if dark { on_dark } else { on_light });
-        let stop = c.CreateColorGradientStopWithOffsetAndColor(at, white)?;
-        brush.ColorStops()?.Append(&stop)?;
+/// A gradient that's put in place once the glass has a size.
+struct Light {
+    brush: CompositionLinearGradientBrush,
+    stops: Vec<CompositionColorGradientStop>,
+}
+
+impl Light {
+    fn run(&self, from: (f32, f32), to: (f32, f32)) -> windows::core::Result<()> {
+        self.brush.SetStartPoint(v2(from.0, from.1))?;
+        self.brush.SetEndPoint(v2(to.0, to.1))
     }
-    brush.cast()
 }
 
 /// The Glass setting is on. Off until Macbar reads its settings, and so in tests' pictures.
@@ -235,10 +216,6 @@ pub struct Glass {
     generation: u32,
     /// The compositor couldn't make it: the panel draws its own background.
     failed: bool,
-    /// The bent rim, in a window of its own between the glass and the panel.
-    rim: Option<HWND>,
-    /// What the panel opened over, for as long as it shows.
-    behind: Option<Behind>,
 }
 
 struct Scene {
@@ -253,10 +230,13 @@ struct Scene {
     outline: CompositionRoundedRectangleGeometry,
     rim: ShapeVisual,
     rim_outline: CompositionRoundedRectangleGeometry,
+    /// How thick the line round it is, in pixels.
+    line: f32,
+    /// The light on its face and along its edge, where it has any.
+    wash: Option<Light>,
+    edge: Option<Light>,
     /// Whether it was made for the dark look.
     dark: bool,
-    /// Its own colour.
-    tint: CompositionColorBrush,
 }
 
 impl Glass {
@@ -269,8 +249,6 @@ impl Glass {
             bar: None,
             generation: 0,
             failed: false,
-            rim: None,
-            behind: None,
         }
     }
 
@@ -287,14 +265,13 @@ impl Glass {
 
     /// Hides the glass until it's next put somewhere.
     pub fn hide(&mut self) {
-        if self.placed.take().is_some() {
-            for window in [self.window, self.rim].into_iter().flatten() {
-                unsafe {
-                    let _ = ShowWindow(window, SW_HIDE);
-                }
+        if self.placed.take().is_some()
+            && let Some(window) = self.window
+        {
+            unsafe {
+                let _ = ShowWindow(window, SW_HIDE);
             }
         }
-        self.behind = None;
     }
 
     /// Fades the glass with its panel, from 0 (gone) to 1.
@@ -302,79 +279,23 @@ impl Glass {
         if let Some(scene) = &self.scene {
             let _ = scene.root.SetOpacity(opacity);
         }
-        if let Some(rim) = self.rim {
-            crate::surface::fade(rim, (opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
-        }
     }
 
     /// Tucks the glass back right under `panel`, after the panel was raised to the front.
     pub fn restack(&self, panel: HWND) {
-        if self.placed.is_none() {
-            return;
-        }
-        let mut over = panel;
-        for window in [self.rim, self.window].into_iter().flatten() {
-            unsafe {
-                let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
-                let _ = SetWindowPos(window, Some(over), 0, 0, 0, 0, still);
-            }
-            over = window;
-        }
-    }
-
-    /// Draws the bent rim for the glass at `bar` on the screen, and gives the glass as much
-    /// colour as its words need there.
-    fn bend(&mut self, panel: HWND, bar: Bar, dark: bool) {
-        let at = POINT {
-            x: bar.left.floor() as i32,
-            y: bar.top.floor() as i32,
-        };
-        let own = Bar {
-            left: bar.left - at.x as f32,
-            top: bar.top - at.y as f32,
-            ..bar
-        };
-        let size = (
-            (own.left + own.width).ceil() as u32,
-            (own.top + own.height).ceil() as u32,
-        );
-        let area = RECT {
-            left: at.x,
-            top: at.y,
-            right: at.x + size.0 as i32,
-            bottom: at.y + size.1 as i32,
-        };
-        if self.placed.is_none() {
-            // More than it needs now: a panel can grow while it's open, and is in the way then.
-            self.behind = Behind::take(RECT {
-                left: area.left - 24,
-                top: area.top - 24,
-                right: area.right + 24,
-                bottom: area.bottom + 240,
-            });
-        }
-        let behind = self.behind.as_ref().filter(|behind| behind.holds(area));
-        let (on_dark, on_light) = self.look.tint;
-        let mut colour = tint(if dark { on_dark } else { on_light }, tinted());
-        if let Some(behind) = behind.filter(|_| !tinted()) {
-            colour = enough(colour, dark, behind.light(area));
-        }
-        if let Some(scene) = &self.scene {
-            let [r, g, b, a] = colour;
-            let _ = scene.tint.SetColor(rgba(r, g, b, a));
-        }
-        let rim = self.rim.or_else(|| make_layer().ok());
-        self.rim = rim;
-        let liquid = crate::liquid::panel(dark, colour);
-        if let Some(rim) = rim
-            && let Some(canvas) = crate::liquid::rim(behind, at, size, &own, &liquid, scale())
-            && let Some(surface) = crate::surface::Surface::from_pixmap(&canvas)
+        if self.placed.is_some()
+            && let Some(window) = self.window
         {
-            // Windows keeps the picture; nothing of it stays here.
-            surface.present(rim, &canvas, at);
             unsafe {
-                let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
-                let _ = SetWindowPos(rim, Some(panel), 0, 0, 0, 0, still);
+                let _ = SetWindowPos(
+                    window,
+                    Some(panel),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                );
             }
         }
     }
@@ -438,9 +359,9 @@ impl Glass {
         self.window = Some(window);
         let dark = crate::theme::dark();
         let generation = GENERATION.load(Ordering::Relaxed);
-        let remade = self.generation != generation
-            || self.scene.as_ref().is_none_or(|scene| scene.dark != dark);
-        if remade {
+        if self.generation != generation
+            || self.scene.as_ref().is_none_or(|scene| scene.dark != dark)
+        {
             self.drop_scene();
             self.generation = generation;
             // Without it the blurred backdrop shows black.
@@ -460,15 +381,6 @@ impl Glass {
                 return;
             }
         }
-        let moved = self.bar != Some(bar) || self.placed != Some(area);
-        if self.look.liquid && (moved || remade) {
-            let on_screen = Bar {
-                left: bar.left + area.left as f32,
-                top: bar.top + area.top as f32,
-                ..bar
-            };
-            self.bend(panel, on_screen, dark);
-        }
         if self.bar != Some(bar)
             && let Some(scene) = &self.scene
         {
@@ -476,12 +388,11 @@ impl Glass {
             self.bar = Some(bar);
         }
         if self.placed != Some(area) {
-            let over = self.rim.filter(|_| self.look.liquid).unwrap_or(panel);
             self.placed = Some(area);
             unsafe {
                 let _ = SetWindowPos(
                     window,
-                    Some(over),
+                    Some(panel),
                     area.left,
                     area.top,
                     area.right - area.left,
@@ -496,7 +407,7 @@ impl Glass {
 impl Drop for Glass {
     fn drop(&mut self) {
         self.drop_scene();
-        for window in [self.window.take(), self.rim.take()].into_iter().flatten() {
+        if let Some(window) = self.window.take() {
             unsafe {
                 let _ = DestroyWindow(window);
             }
@@ -517,15 +428,6 @@ fn make_window() -> windows::core::Result<HWND> {
             | WS_EX_TOPMOST
             | WS_EX_TOOLWINDOW
             | WS_EX_NOACTIVATE,
-        w!("MacbarGlass"),
-        w!("Macbar"),
-    )
-}
-
-/// The window of a bent rim: a picture that the pointer passes through.
-fn make_layer() -> windows::core::Result<HWND> {
-    crate::win::popup(
-        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         w!("MacbarGlass"),
         w!("Macbar"),
     )
@@ -561,7 +463,7 @@ impl Scene {
                 y: down,
                 z: 0.0,
             })?;
-            shadow.SetColor(rgba(0, 0, 0, alpha))?;
+            shadow.SetColor(rgba(5, 13, 28, if dark { alpha.0 } else { alpha.1 }))?;
             shadow_host.SetShadow(&shadow)?;
         }
 
@@ -571,16 +473,29 @@ impl Scene {
         glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
         let (on_dark, on_light) = look.tint;
         let [r, g, b, a] = tint(if dark { on_dark } else { on_light }, tinted());
-        let tint = c.CreateColorBrushWithColor(rgba(r, g, b, a))?;
         let fills: [CompositionBrush; 2] = [
             saturated_backdrop(&c, look.saturation)?.cast()?,
-            tint.cast()?,
+            c.CreateColorBrushWithColor(rgba(r, g, b, a))?.cast()?,
         ];
-        let sheen = match look.rim {
-            true => Some(light(&c, &crate::design::SHEEN, dark, v2(0.0, 1.0))?),
-            false => None,
+        let (wash, edge) = match look.rim {
+            true => {
+                let on = |(at, on_dark, on_light)| (at, if dark { on_dark } else { on_light });
+                let [upper, lower] = [crate::design::UPPER_EDGE, crate::design::LOWER_EDGE]
+                    .map(|edge| crate::design::edge_light(edge, scale(), dark));
+                // The middle two are put in place with the glass: where its corners end.
+                let along = [(0.0, upper), (0.0, 0), (1.0, 0), (1.0, lower)];
+                (
+                    Some(light(&c, &crate::design::WASH.map(on))?),
+                    Some(light(&c, &along)?),
+                )
+            }
+            false => (None, None),
         };
-        for brush in fills.into_iter().chain(sheen) {
+        let lit = match &wash {
+            Some(wash) => Some(wash.brush.cast()?),
+            None => None,
+        };
+        for brush in fills.into_iter().chain(lit) {
             let fill = c.CreateSpriteVisual()?;
             fill.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
             fill.SetBrush(&brush)?;
@@ -590,12 +505,11 @@ impl Scene {
         // A fine edge.
         let rim_outline = c.CreateRoundedRectangleGeometry()?;
         let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_outline)?;
-        // A liquid one's edge is in its bent rim.
-        if look.rim && !look.liquid {
-            let edge = light(&c, &crate::design::EDGE, dark, v2(1.0, 1.0))?;
-            rim_shape.SetStrokeBrush(&edge)?;
+        if let Some(edge) = &edge {
+            rim_shape.SetStrokeBrush(&edge.brush)?;
         }
-        rim_shape.SetStrokeThickness(1.0)?;
+        let line = (crate::design::UPPER_EDGE.1 * scale()).max(1.0);
+        rim_shape.SetStrokeThickness(line)?;
         let rim = c.CreateShapeVisual()?;
         rim.Shapes()?.Append(&rim_shape)?;
 
@@ -613,8 +527,10 @@ impl Scene {
             outline,
             rim,
             rim_outline,
+            line,
+            wash,
+            edge,
             dark,
-            tint,
         })
     }
 
@@ -638,12 +554,24 @@ impl Scene {
         self.outline.SetCornerRadius(radius)?;
         self.rim.SetOffset(at)?;
         self.rim.SetSize(size)?;
-        // The line is centred on its path, so the path runs half a pixel inside.
-        self.rim_outline.SetOffset(v2(0.5, 0.5))?;
+        // The line is centred on its path, so the path runs half of it inside.
+        let half = self.line / 2.0;
+        self.rim_outline.SetOffset(v2(half, half))?;
         self.rim_outline
-            .SetSize(v2(bar.width - 1.0, bar.height - 1.0))?;
-        let radius = (bar.radius - 0.5).max(0.0);
+            .SetSize(v2(bar.width - self.line, bar.height - self.line))?;
+        let radius = (bar.radius - half).max(0.0);
         self.rim_outline.SetCornerRadius(v2(radius, radius))?;
+        if let Some(wash) = &self.wash {
+            let (from, to) = crate::design::wash_line(bar.width, bar.height);
+            wash.run(from, to)?;
+        }
+        if let Some(edge) = &self.edge {
+            // It fades out as far down as the corners go, and in again at the bottom.
+            let round = (bar.radius / bar.height.max(1.0)).clamp(0.01, 0.5);
+            edge.stops[1].SetOffset(round)?;
+            edge.stops[2].SetOffset(1.0 - round)?;
+            edge.run((0.0, 0.0), (0.0, bar.height))?;
+        }
         Ok(())
     }
 }

@@ -464,7 +464,6 @@ impl State {
                     canvas,
                     (pill_left, mid - pill_h / 2.0, pill_w, pill_h),
                     pill_h / 2.0,
-                    s,
                     colour,
                 );
                 crate::render::blit_text_on(
@@ -499,7 +498,7 @@ impl State {
                         crate::theme::sheet()
                     };
                     let disc = (cx - r, mid - r, 2.0 * r, 2.0 * r);
-                    crate::design::piece(canvas, disc, r, s, colour);
+                    crate::design::piece(canvas, disc, r, colour);
                     let ink = if lit {
                         Color::WHITE
                     } else {
@@ -604,7 +603,6 @@ impl State {
                             canvas,
                             (left + 4.0 * s, top, cell_w - 8.0 * s, tall),
                             crate::design::BUTTON_RADIUS * s,
-                            s,
                             if pressed {
                                 crate::theme::pressed()
                             } else {
@@ -644,7 +642,7 @@ impl State {
                     };
                     let height = (area.bottom - area.top) as f32;
                     let place = (left, top, cell_w, height);
-                    crate::design::piece(canvas, place, height / 2.0, s, colour);
+                    crate::design::piece(canvas, place, height / 2.0, colour);
                     if let Some((text, used)) = text::render(&open_in(), &style, cell_w as u32) {
                         crate::render::blit_text(
                             canvas,

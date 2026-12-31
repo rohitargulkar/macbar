@@ -38,6 +38,20 @@ fn face(size: f32, s: f32) -> PCWSTR {
     }
 }
 
+thread_local! {
+    /// Text is a little heavier than most on this thread now.
+    static MEDIUM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Draws with `draw`, whose text is a little heavier: for glass, over which thin letters
+/// get lost.
+pub fn medium<R>(draw: impl FnOnce() -> R) -> R {
+    let before = MEDIUM.replace(true);
+    let drawn = draw();
+    MEDIUM.set(before);
+    drawn
+}
+
 /// The screen's scale.
 fn scale() -> f32 {
     unsafe { GetDpiForSystem() as f32 / 96.0 }
@@ -211,11 +225,12 @@ mod direct {
     };
     use windows::Win32::Graphics::DirectWrite::{
         DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_FEATURE, DWRITE_FONT_FEATURE_TAG_TABULAR_FIGURES,
-        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-        DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-        DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, DWRITE_TRIMMING,
-        DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
-        IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
+        DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
+        DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_HIT_TEST_METRICS, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS,
+        DWRITE_TEXT_RANGE, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+        DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+        IDWriteTextLayout,
     };
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
     use windows::Win32::Graphics::Gdi::HDC;
@@ -301,10 +316,11 @@ mod direct {
             height: f32,
         ) -> Option<(IDWriteTextLayout, IDWriteTextFormat)> {
             unsafe {
-                let weight = if style.bold {
-                    DWRITE_FONT_WEIGHT_SEMI_BOLD
-                } else {
-                    DWRITE_FONT_WEIGHT_NORMAL
+                let weight = match (style.bold, super::MEDIUM.get()) {
+                    (true, true) => DWRITE_FONT_WEIGHT_BOLD,
+                    (true, false) => DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                    (false, true) => DWRITE_FONT_WEIGHT_MEDIUM,
+                    (false, false) => DWRITE_FONT_WEIGHT_NORMAL,
                 };
                 let format = self
                     .write

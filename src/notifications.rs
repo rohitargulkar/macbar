@@ -728,7 +728,7 @@ impl State {
                 } else {
                     crate::theme::accent_row(255)
                 };
-                crate::design::piece(&mut canvas, area.into(), h / 2.0, s, fill);
+                crate::design::piece(&mut canvas, area.into(), h / 2.0, fill);
             }
             let words = match target {
                 Target::Edit => "Edit Widgets".to_owned(),

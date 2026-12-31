@@ -125,11 +125,12 @@ const SAMPLE_MS: u32 = 350;
 /// Something in the panel the pointer can land on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
-    /// The round switch, and the rest of the row (which opens its settings, or its menu).
+    /// The switch, and the rest of the row (which opens its settings, or its menu).
     WifiSwitch,
     WifiRow,
     BluetoothSwitch,
     BluetoothRow,
+    NearbySwitch,
     NearbySharing,
     TaskView,
     ScreenMirroring,
@@ -253,9 +254,6 @@ struct State {
     targets: Vec<(Target, RECT)>,
     /// What lights up of each target under the pointer or the keyboard.
     marks: Vec<Mark>,
-    /// The cards that groups of rows stand on, and the lines between their rows.
-    cards: Vec<Mark>,
-    lines: Vec<[f32; 4]>,
     hovered: Option<Target>,
     /// What the keyboard is on, once it's been used.
     keyed: Option<Target>,
@@ -313,14 +311,12 @@ struct State {
     coming: crate::fade::Coming,
 }
 
-/// A rounded place in the window: a card, or what lights up of a target. Its corners from the
-/// top left round to the bottom left.
+/// What lights up of a target: its place in the window, and its corners' radius.
 #[derive(Clone, Copy)]
 struct Mark {
-    /// None for a card.
-    target: Option<Target>,
+    target: Target,
     area: [f32; 4],
-    corners: [f32; 4],
+    radius: f32,
 }
 
 /// What the panel found of the computer that rarely changes, for the next time it opens: it
@@ -344,23 +340,32 @@ thread_local! {
 
 /// The panel, and the room inside its edge and between its groups.
 const PANEL_W: f32 = 352.0;
-const PAD: f32 = crate::design::INSET;
-const GAP: f32 = crate::design::GAP;
+const PAD: f32 = 18.0;
+const GAP: f32 = 14.0;
 const FULL: f32 = PANEL_W - 2.0 * PAD;
-/// How tall a row is of the connections, the sliders, what's playing and the figures.
-const LINK_H: f32 = 58.0;
-const SLIDER_H: f32 = 70.0;
-const MUSIC_H: f32 = 64.0;
-const FACTS_H: f32 = 36.0;
+/// How tall the panel's name is, and a row of the connections, the sliders, what's playing and
+/// the figures.
+const TITLE_H: f32 = 26.0;
+const LINK_H: f32 = 34.0;
+const SLIDER_H: f32 = 44.0;
+const MUSIC_H: f32 = 48.0;
+const FACTS_H: f32 = 24.0;
 /// The buttons: four to a row.
-const TILE_H: f32 = 60.0;
-const TILE_GAP: f32 = 6.0;
-const TILE_W: f32 = (FULL - 3.0 * TILE_GAP) / 4.0;
-/// A round switch, and how far it answers.
-const DISC: f32 = 34.0;
-const REACH: f32 = 38.0;
-/// From a group's edge to a slider and its words.
-const SLIDER_IN: f32 = 14.0;
+const TILE_H: f32 = 53.0;
+const TILE_GAP: f32 = 4.0;
+const TILE_W: f32 = FULL / 4.0;
+/// The corners of what lights up.
+const ROUND: f32 = crate::design::ROW_RADIUS;
+/// From the ends of a row to what's in it, a symbol's size, and from there to the words.
+const IN: f32 = 4.0;
+const SIGN: f32 = 19.0;
+const WORDS: f32 = IN + SIGN + 10.0;
+/// Where a slider starts.
+const TRACK_X: f32 = IN + SIGN + 11.0;
+/// How far a switch answers past its sides.
+const REACH: f32 = 6.0;
+/// The room for the battery at the start of the figures.
+const BATTERY_W: f32 = 78.0;
 /// The room round the panel for its shadow.
 const MARGIN: f32 = 20.0;
 /// How far the panel stays from the screen's right edge, and from the menu bar.
@@ -393,8 +398,8 @@ const CHIP_H: f32 = 30.0;
 const BADGE: f32 = 10.0;
 /// A row of a list in the controls' place, as Nearby Sharing's choices, the row over it that
 /// goes back, and the line that says what went wrong.
-const ROW_H: f32 = 43.0;
-const HEAD_H: f32 = 36.0;
+const ROW_H: f32 = 36.0;
+const HEAD_H: f32 = TITLE_H;
 const NOTE_H: f32 = 24.0;
 /// Nearby Sharing's choices, by the number Windows keeps for each.
 const SHARING: [&str; 3] = ["Off", "My devices only", "Everyone nearby"];
@@ -441,8 +446,6 @@ pub fn show(anchor: POINT, info: Info) -> (Left, Controls) {
         size: (0, 0),
         targets: Vec::new(),
         marks: Vec::new(),
-        cards: Vec::new(),
-        lines: Vec::new(),
         hovered: None,
         keyed: None,
         dragging: None,
@@ -619,48 +622,22 @@ impl State {
         let [x, y, w, h] = self.place(area[0], area[1], area[2], area[3]);
         self.targets.push((target, rect(x, y, w, h)));
         self.marks.push(Mark {
-            target: Some(target),
+            target,
             area: self.place(mark[0], mark[1], mark[2], mark[3]),
-            corners: [self.px(radius); 4],
+            radius: self.px(radius),
         });
-    }
-
-    /// Adds a card, `tall` points high at `y`.
-    fn add_card(&mut self, y: f32, tall: f32) {
-        self.cards.push(Mark {
-            target: None,
-            area: self.place(PAD, y, FULL, tall),
-            corners: [self.px(crate::design::GROUP_RADIUS); 4],
-        });
-    }
-
-    /// Adds a line as thin as the screen has them, at `y` across or, `tall`, at `x` down.
-    fn add_line(&mut self, x: f32, y: f32, long: f32, tall: bool) {
-        let [x, y, w, h] = match tall {
-            true => self.place(x, y, 0.0, long),
-            false => self.place(x, y, long, 0.0),
-        };
-        self.lines.push([x, y, w.max(1.0), h.max(1.0)]);
     }
 
     /// The controls in the groups they're shown in: neighbours that go together are in one.
-    /// The button that starts editing, None here, is among the last of the buttons.
-    fn groups(&self) -> Vec<(Group, Vec<Option<Kind>>)> {
-        let mut groups: Vec<(Group, Vec<Option<Kind>>)> = Vec::new();
+    fn groups(&self) -> Vec<(Group, Vec<Kind>)> {
+        let mut groups: Vec<(Group, Vec<Kind>)> = Vec::new();
         for &kind in self.info.controls.shown() {
             if !self.has(kind) {
                 continue;
             }
             match groups.last_mut() {
-                Some((group, kinds)) if *group == kind.group() => kinds.push(Some(kind)),
-                _ => groups.push((kind.group(), vec![Some(kind)])),
-            }
-        }
-        if !self.editing {
-            let buttons = |(group, _): &&mut (Group, _)| *group == Group::Buttons;
-            match groups.iter_mut().rev().find(buttons) {
-                Some((_, kinds)) => kinds.push(None),
-                None => groups.push((Group::Buttons, vec![None])),
+                Some((group, kinds)) if *group == kind.group() => kinds.push(kind),
+                _ => groups.push((kind.group(), vec![kind])),
             }
         }
         groups
@@ -670,8 +647,6 @@ impl State {
     fn arrange(&mut self) {
         self.targets.clear();
         self.marks.clear();
-        self.cards.clear();
-        self.lines.clear();
         self.placed.clear();
         self.note = None;
         let bottom = if self.sharing_open {
@@ -693,7 +668,12 @@ impl State {
 
     /// The controls in their groups, and what editing offers. Returns where they end.
     fn lay_out_groups(&mut self) -> f32 {
-        let mut y = PAD;
+        // Its name, and at the other end the button that starts editing.
+        if !self.editing {
+            let x = PAD + FULL - TITLE_H;
+            self.add(Target::Edit, [x, PAD, TITLE_H, TITLE_H], ROUND);
+        }
+        let mut y = PAD + TITLE_H + GAP;
         for (group, kinds) in self.groups() {
             y += GAP
                 + match group {
@@ -709,18 +689,25 @@ impl State {
         }
         // A little past the badge, so it's easy to press.
         let (disc, reach) = (self.px(BADGE), self.px(BADGE + 3.0));
-        for (kind, [x, y, ..]) in self.placed.clone() {
-            let (cx, cy) = (x + self.px(BADGE - 3.0), y + self.px(BADGE - 3.0));
+        for (kind, [x, y, _, h]) in self.placed.clone() {
+            // In a row it takes the symbol's place; else it's on the corner.
+            let (cx, cy) = match kind.group() {
+                Group::Links | Group::Facts => (x + self.px(IN + SIGN / 2.0), y + h / 2.0),
+                Group::Sliders => (x + self.px(IN + SIGN / 2.0), y + self.px(SLIDER_H / 2.0)),
+                Group::Music => (x + self.px(4.0), y + self.px(4.0)),
+                Group::Buttons => (x + self.px(18.0), y + self.px(8.0)),
+            };
             let area = rect(cx - reach, cy - reach, 2.0 * reach, 2.0 * reach);
             self.targets.push((Target::Remove(kind), area));
             // For the ring of the keyboard.
             self.marks.push(Mark {
-                target: Some(Target::Remove(kind)),
+                target: Target::Remove(kind),
                 area: [cx - disc, cy - disc, 2.0 * disc, 2.0 * disc],
-                corners: [disc; 4],
+                radius: disc,
             });
         }
-        let half = (FULL - GAP) / 2.0;
+        let between = 8.0;
+        let half = (FULL - between) / 2.0;
         let hidden = self.info.controls.hidden();
         let add = hidden.into_iter().filter(|&kind| self.has(kind));
         let mut chips: Vec<Target> = add.map(Target::Add).collect();
@@ -730,8 +717,8 @@ impl State {
         }
         chips.extend([Target::Reset, Target::Done]);
         for (i, chip) in chips.into_iter().enumerate() {
-            let x = PAD + (i % 2) as f32 * (half + GAP);
-            let top = y + (i / 2) as f32 * (CHIP_H + GAP);
+            let x = PAD + (i % 2) as f32 * (half + between);
+            let top = y + (i / 2) as f32 * (CHIP_H + between);
             if chip != Target::Edit {
                 self.add(chip, [x, top, half, CHIP_H], CHIP_H / 2.0);
             }
@@ -742,124 +729,96 @@ impl State {
         y
     }
 
-    fn lay_out_links(&mut self, top: f32, kinds: &[Option<Kind>]) -> f32 {
-        let rows = kinds.len().div_ceil(2);
-        let tall = rows as f32 * LINK_H;
-        self.add_card(top, tall);
-        for (i, &kind) in kinds.iter().flatten().enumerate() {
-            let y = top + (i / 2) as f32 * LINK_H;
-            // The last of an odd number has its row to itself.
-            let alone = i % 2 == 0 && i + 1 == kinds.len();
-            let half = FULL / 2.0;
-            let x = PAD + (i % 2) as f32 * half;
-            let w = if alone { FULL } else { half };
-            if i % 2 == 0 && i > 0 {
-                self.add_line(PAD, y, FULL, false);
-            }
-            if i % 2 == 1 {
-                self.add_line(x, y, LINK_H, true);
-            }
+    fn lay_out_links(&mut self, top: f32, kinds: &[Kind]) -> f32 {
+        for (i, &kind) in kinds.iter().enumerate() {
+            let y = top + i as f32 * LINK_H;
             let (switch, row) = match kind {
                 Kind::Wifi => (Target::WifiSwitch, Target::WifiRow),
                 Kind::Bluetooth => (Target::BluetoothSwitch, Target::BluetoothRow),
                 Kind::Focus => (Target::FocusSwitch, Target::FocusRow),
-                // Its disc isn't a switch: both lead to the choices there are.
-                _ => (Target::NearbySharing, Target::NearbySharing),
+                _ => (Target::NearbySwitch, Target::NearbySharing),
             };
-            if switch != row {
-                let past = (REACH - DISC) / 2.0;
-                let (left, high) = (x + 10.0, y + (LINK_H - DISC) / 2.0);
-                let disc = [left, high, DISC, DISC];
-                let area = [left - past, high - past, REACH, REACH];
-                self.add_within(switch, area, disc, DISC / 2.0);
+            if self.switches(kind) {
+                let (w, h) = crate::design::SWITCH;
+                let (x, high) = (PAD + FULL - IN - w, y + (LINK_H - h) / 2.0);
+                let area = [x - REACH, y, w + REACH + IN, LINK_H];
+                self.add_within(switch, area, [x, high, w, h], h / 2.0);
             }
-            let words = [x + 50.0, y + 9.0, w - 57.0, 40.0];
-            self.add_within(row, [x, y, w, LINK_H], words, 7.0);
-            self.placed.push((kind, self.place(x, y, w, LINK_H)));
+            self.add(row, [PAD, y, FULL, LINK_H], ROUND);
+            self.placed.push((kind, self.place(PAD, y, FULL, LINK_H)));
         }
-        tall
+        kinds.len() as f32 * LINK_H
     }
 
-    fn lay_out_sliders(&mut self, top: f32, kinds: &[Option<Kind>]) -> f32 {
+    /// Whether `kind` has a switch here: a cable has none.
+    fn switches(&self, kind: Kind) -> bool {
+        kind != Kind::Wifi || self.radios.is_none_or(|r| r.wifi.is_some())
+    }
+
+    fn lay_out_sliders(&mut self, top: f32, kinds: &[Kind]) -> f32 {
         let mut y = top;
-        let card = self.cards.len();
-        for &kind in kinds.iter().flatten() {
+        for &kind in kinds {
             let from = y;
             let sliders: Vec<Target> = match kind {
                 Kind::Sound => vec![Target::Volume],
                 _ => (0..self.displays.len()).map(Target::Brightness).collect(),
             };
             for slider in sliders {
-                let left = PAD + SLIDER_IN;
-                let long = FULL - 2.0 * SLIDER_IN;
-                if y > top {
-                    self.add_line(left, y, long, false);
-                }
+                let (left, end) = (PAD + TRACK_X, PAD + FULL - IN);
                 if slider == Target::Volume {
-                    self.add(Target::Mute, [left - 1.0, y + 10.0, 26.0, 25.0], 7.0);
-                    let words = self.words_wide(self.output_name(), 11.5, false);
-                    let from = left + 31.0 + self.words_wide("Sound", 13.0, true) + 7.0;
-                    // As far as the figure at the end.
-                    let wide = (words + 26.0).min(left + long - 52.0 - from);
-                    self.add(Target::Outputs, [from, y + 10.0, wide, 25.0], 7.0);
+                    self.add(Target::Mute, [PAD, y + 8.0, IN + SIGN + 4.0, 28.0], ROUND);
+                    // Its words and the arrow after them, up to the slider's own name.
+                    let words = self.words_wide(self.output_name(), 12.0, false);
+                    let name = self.words_wide("Sound", 13.0, false);
+                    let wide = (words + 24.0).min(end - left - name - 12.0);
+                    let x = end + 4.0 - wide;
+                    self.add(Target::Outputs, [x, y + 2.0, wide, 21.0], 7.0);
                 }
-                self.add(slider, [left, y + 34.5, long, 26.0], 9.0);
+                self.add(slider, [left, y + 23.0, end - left, 20.0], ROUND);
                 y += SLIDER_H;
             }
             let area = self.place(PAD, from, FULL, y - from);
             self.placed.push((kind, area));
         }
-        self.add_card(top, y - top);
-        // Under the lines on it.
-        self.cards[card..].rotate_right(1);
         y - top
     }
 
     fn lay_out_music(&mut self, top: f32) -> f32 {
-        self.add_card(top, MUSIC_H);
         self.placed
             .push((Kind::Music, self.place(PAD, top, FULL, MUSIC_H)));
         // Its buttons answer only while something is playing.
         if self.now.is_some() {
-            let buttons = [Target::Previous, Target::PlayPause, Target::Next];
-            for (i, target) in buttons.into_iter().enumerate() {
-                let x = PAD + FULL - 10.0 - (3 - i) as f32 * 32.0;
-                self.add(target, [x, top + 16.0, 32.0, 32.0], 16.0);
+            for (target, x, wide) in TRANSPORT {
+                let x = PAD + FULL - x;
+                self.add(target, [x, top + 8.0, wide, 32.0], ROUND);
             }
         }
         MUSIC_H
     }
 
-    fn lay_out_buttons(&mut self, top: f32, kinds: &[Option<Kind>]) -> f32 {
+    fn lay_out_buttons(&mut self, top: f32, kinds: &[Kind]) -> f32 {
         for (i, &kind) in kinds.iter().enumerate() {
-            let x = PAD + (i % 4) as f32 * (TILE_W + TILE_GAP);
+            let x = PAD + (i % 4) as f32 * TILE_W;
             let y = top + (i / 4) as f32 * (TILE_H + TILE_GAP);
-            let target = kind.map_or(Target::Edit, button_of);
-            let radius = crate::design::BUTTON_RADIUS;
-            self.add(target, [x, y, TILE_W, TILE_H], radius);
-            if let Some(kind) = kind {
-                self.placed.push((kind, self.place(x, y, TILE_W, TILE_H)));
-            }
+            self.add(button_of(kind), [x, y, TILE_W, TILE_H], ROUND);
+            self.placed.push((kind, self.place(x, y, TILE_W, TILE_H)));
         }
         let rows = kinds.len().div_ceil(4) as f32;
         rows * (TILE_H + TILE_GAP) - TILE_GAP
     }
 
-    fn lay_out_facts(&mut self, top: f32, kinds: &[Option<Kind>]) -> f32 {
-        // The first at the left end, the other at the right, where the computer's figures
-        // stay without the battery too.
-        let first_left = kinds != [Some(Kind::System)];
-        for (i, &kind) in kinds.iter().flatten().enumerate() {
+    fn lay_out_facts(&mut self, top: f32, kinds: &[Kind]) -> f32 {
+        let mut x = PAD;
+        for (i, &kind) in kinds.iter().enumerate() {
+            // The computer's figures have all the room the battery leaves.
             let (target, wide) = match kind {
-                Kind::Battery => (Target::Battery, FULL - SYSTEM_W - 16.0),
-                _ => (Target::System, SYSTEM_W),
+                Kind::Battery => (Target::Battery, BATTERY_W),
+                _ if kinds.len() > 1 => (Target::System, FULL - BATTERY_W - 6.0),
+                _ => (Target::System, FULL),
             };
-            let x = match i == 0 && first_left {
-                true => PAD + 5.0,
-                false => PAD + FULL - 5.0 - wide,
-            };
-            self.add(target, [x, top + 1.0, wide, 34.0], 7.0);
+            self.add(target, [x, top, wide, FACTS_H], 7.0);
             self.placed.push((kind, self.place(x, top, wide, FACTS_H)));
+            x += if i == 0 { wide + 6.0 } else { 0.0 };
         }
         FACTS_H
     }
@@ -882,14 +841,15 @@ impl State {
             size: size * self.scale,
             bold,
         };
-        text::place(words, words.len(), &style) / self.scale
+        // As heavy as they're drawn.
+        text::medium(|| text::place(words, words.len(), &style)) / self.scale
     }
 
-    /// A list in the controls' place: the way back, `rows` on one card and `more` on another.
+    /// A list in the controls' place: the way back, `rows` together and `more` under them.
     /// Returns where it ends.
     fn lay_out_list(&mut self, rows: Vec<Target>, more: Vec<Target>) -> f32 {
-        self.add(Target::Back, [PAD + 4.0, PAD + 4.0, 28.0, 28.0], 7.0);
-        let mut y = PAD + HEAD_H + GAP;
+        self.add(Target::Back, [PAD, PAD, TITLE_H, TITLE_H], ROUND);
+        let mut y = PAD + HEAD_H + GAP / 2.0;
         for (i, rows) in [rows, more].into_iter().enumerate() {
             if rows.is_empty() {
                 continue;
@@ -898,16 +858,8 @@ impl State {
                 self.note = Some(self.place(PAD, y - GAP, FULL, NOTE_H + GAP));
                 y += NOTE_H;
             }
-            self.add_card(y, rows.len() as f32 * ROW_H);
-            let (last, r) = (rows.len() - 1, self.px(crate::design::GROUP_RADIUS));
-            for (n, target) in rows.into_iter().enumerate() {
-                self.add(target, [PAD, y, FULL, ROW_H], 0.0);
-                // The ends of the card are as round as it is.
-                if let Some(mark) = self.marks.last_mut() {
-                    let (top, bottom) = (n == 0, n == last);
-                    let round = |end: bool| if end { r } else { 0.0 };
-                    mark.corners = [round(top), round(top), round(bottom), round(bottom)];
-                }
+            for target in rows {
+                self.add(target, [PAD, y, FULL, ROW_H], ROUND);
                 y += ROW_H;
             }
             y += GAP;
@@ -1199,6 +1151,11 @@ impl State {
             Target::QuickSettings => self.close_then(After::WinKey(b'A')),
             Target::Screenshot => self.close_then(After::Screenshot),
             Target::BluetoothRow => self.close_then(After::BluetoothMenu),
+            Target::NearbySwitch => {
+                // On means the user's own devices; for everyone there's the list.
+                set_nearby_sharing(u32::from(self.sharing == 0));
+                self.sharing = nearby_sharing();
+            }
             Target::NearbySharing => return self.show_sharing(true),
             Target::Back if self.outputs_open => return self.show_outputs(false),
             Target::Back if self.system_open => return self.show_system(false),
@@ -1441,6 +1398,10 @@ impl State {
     }
 
     fn render(&self) -> Option<Pixmap> {
+        text::medium(|| self.render_all())
+    }
+
+    fn render_all(&self) -> Option<Pixmap> {
         let mut canvas = Pixmap::new(self.size.0 as u32, self.size.1 as u32)?;
         let c = &mut canvas;
         let s = self.scale;
@@ -1466,15 +1427,11 @@ impl State {
             }
         }
 
-        // The cards, and the buttons, which are one each.
-        for mark in &self.cards {
-            glass_mark(c, mark, s, crate::theme::group());
-        }
         for mark in &self.marks {
-            let target = mark.target.unwrap_or(Target::Back);
+            let target = mark.target;
             match target {
-                Target::Done => glass_mark(c, mark, s, crate::theme::accent(255)),
-                _ if is_button(target) => glass_mark(c, mark, s, crate::theme::group()),
+                Target::Done => fill_mark(c, mark, crate::theme::accent(255)),
+                Target::Reset | Target::Add(_) => fill_mark(c, mark, crate::theme::group()),
                 // The switches light up themselves, and a slider has its knob.
                 _ if is_switch(target) || is_slider(target) => continue,
                 _ => {}
@@ -1485,16 +1442,13 @@ impl State {
                 Touch::Down => fill_mark(c, mark, crate::theme::pressed()),
             }
         }
-        for &[x, y, w, h] in &self.lines {
-            fill_rounded(c, x, y, w, h, 0.0, crate::theme::line());
-        }
         // The one held to be moved.
         let held = self
             .placed
             .iter()
             .find(|(kind, _)| self.moving == Some(*kind));
         if let Some(&(_, [x, y, w, h])) = held {
-            fill_rounded(c, x, y, w, h, 12.0 * s, crate::theme::pressed());
+            fill_rounded(c, x, y, w, h, ROUND * s, crate::theme::pressed());
         }
 
         for &(kind, area) in &self.placed {
@@ -1507,33 +1461,41 @@ impl State {
                 Group::Facts => self.draw_system(c, area),
             }
         }
-        if let Some(mark) = self.marks.iter().find(|m| m.target == Some(Target::Edit)) {
-            self.draw_button(c, Target::Edit, mark.area);
-        }
+        self.draw_title(c);
         self.draw_sliders(c);
         self.draw_editing(c);
         self.draw_list(c);
 
         if let Some(keyed) = self.keyed
-            && let Some(mark) = self.marks.iter().find(|m| m.target == Some(keyed))
+            && let Some(mark) = self.marks.iter().find(|m| m.target == keyed)
         {
             let [x, y, w, h] = mark.area;
-            // A row fills its card from side to side: the ring stays inside. On whole pixels
-            // it can be a little less wide than that.
-            let whole = w > self.px(FULL) - 2.0;
-            let (x, y, w, h, r) = match mark.corners[0] == mark.corners[2] && !whole {
-                true => (x, y, w, h, mark.corners[0]),
-                false => {
-                    let by = 4.0 * s;
-                    (x + by, y + by, w - 2.0 * by, h - 2.0 * by, 11.0 * s)
-                }
-            };
-            crate::design::focus_ring(c, (x, y, w, h), r, s);
+            crate::design::focus_ring(c, (x, y, w, h), mark.radius, s);
         }
         Some(canvas)
     }
 
-    /// A connection: its round switch, its name over its state, and the way on.
+    /// The panel's name over the controls, and the button that starts editing.
+    fn draw_title(&self, canvas: &mut Pixmap) {
+        if self.sharing_open || self.outputs_open || self.system_open {
+            return;
+        }
+        let s = self.scale;
+        let [x, y, w, h] = self.place(PAD, PAD, FULL, TITLE_H);
+        let title = if self.editing {
+            "Edit Controls"
+        } else {
+            "Control Center"
+        };
+        self.words(canvas, title, (18.0, true), x, y + h / 2.0, w, 1.0);
+        if let Some(edit) = self.area(Target::Edit) {
+            let (cx, cy) = centre(&edit);
+            let ink = crate::theme::ink(255);
+            crate::signs::draw(canvas, Sign::Edit, cx, cy, 17.0 * s, ink);
+        }
+    }
+
+    /// A connection: its symbol, its name, its state and its switch.
     fn draw_link(&self, canvas: &mut Pixmap, kind: Kind, [x, y, w, h]: [f32; 4]) {
         let s = self.scale;
         let (sign, name, state, on, switch) = match kind {
@@ -1567,44 +1529,37 @@ impl State {
                     1 => "My devices",
                     _ => "Everyone",
                 };
-                let (on, switch) = (self.sharing != 0, Target::NearbySharing);
+                let (on, switch) = (self.sharing != 0, Target::NearbySwitch);
                 (Sign::Nearby, "Nearby", state.to_owned(), on, switch)
             }
         };
         let mid = y + h / 2.0;
-        let (cx, r) = (x + (10.0 + DISC / 2.0) * s, DISC / 2.0 * s);
-        // Nearby's disc lights up with its row.
-        let touch = match switch {
-            Target::NearbySharing => Touch::None,
-            switch => self.touch(switch),
+        let lit = if on {
+            crate::theme::active()
+        } else {
+            crate::theme::ink(255)
         };
-        let (fill, ink) = match (on, touch) {
-            (true, Touch::None) => (crate::theme::accent(255), Color::WHITE),
-            (true, Touch::Over) => (crate::theme::accent_hover(255), Color::WHITE),
-            (true, Touch::Down) => (crate::theme::accent_pressed(255), Color::WHITE),
-            (false, Touch::None) => (crate::theme::hover(), crate::theme::ink(255)),
-            (false, _) => (crate::theme::pressed(), crate::theme::ink(255)),
-        };
-        circle(canvas, cx, mid, r, fill);
-        crate::signs::draw(canvas, sign, cx, mid, 18.0 * s, ink);
-        let end = x + w - 17.5 * s;
-        let ink = crate::theme::ink(255);
-        crate::signs::draw(canvas, Sign::Right, end, mid, 12.0 * s, ink);
-        let left = x + 54.0 * s;
-        let room = end - 6.0 * s - left;
-        // The longest name is a little smaller, so that it fits.
-        let size = if kind == Kind::Focus { 12.0 } else { 12.5 };
-        self.words(canvas, name, (size, true), left, mid - 7.9 * s, room, 1.0);
-        let faint = crate::theme::faint();
-        self.words(
-            canvas,
-            &state,
-            (11.5, false),
-            left,
-            mid + 8.6 * s,
-            room,
-            faint,
-        );
+        // Its remove badge stands there.
+        if !self.editing {
+            let cx = x + (IN + SIGN / 2.0) * s;
+            crate::signs::draw(canvas, sign, cx, mid, SIGN * s, lit);
+        }
+        let mut end = x + w - IN * s;
+        if self.switches(kind) {
+            end -= crate::design::SWITCH.0 * s;
+            let held = self.touch(switch) == Touch::Down;
+            crate::design::switch_held(canvas, (end, mid), s, on, held);
+        } else {
+            let ink = crate::theme::ink(255);
+            crate::signs::draw(canvas, Sign::Right, end - 6.5 * s, mid, 13.0 * s, ink);
+            end -= 13.0 * s;
+        }
+        end -= 12.0 * s;
+        let left = x + WORDS * s;
+        let known = self.words_wide(name, 13.0, false) * s;
+        self.words(canvas, name, (13.0, false), left, mid, end - left, 1.0);
+        let room = end - left - known - 12.0 * s;
+        self.words_to(canvas, &state, 12.0, end, mid, room, lit);
     }
 
     /// The name of the connection, whether it's on, and what it's connected to.
@@ -1628,37 +1583,30 @@ impl State {
         }
     }
 
-    /// A button: its sign over its name.
+    /// A button: its sign over its name. What's on is in the accent.
     fn draw_button(&self, canvas: &mut Pixmap, target: Target, [x, y, w, _]: [f32; 4]) {
         let s = self.scale;
         let (sign, name) = match target {
-            Target::TaskView => (Sign::Task, "Task View"),
             Target::ScreenMirroring => (Sign::Mirror, "Mirror"),
-            // What it switches to.
-            Target::DarkMode if self.windows_dark => (Sign::Dark, "Light Mode"),
-            Target::DarkMode => (Sign::Dark, "Dark Mode"),
+            Target::DarkMode => (Sign::Dark, "Dark mode"),
             Target::Screenshot => (Sign::Screenshot, "Screenshot"),
             Target::Timer => (Sign::Timer, "Timer"),
-            Target::Search => (Sign::Search, "Spotlight"),
-            Target::Language => (
-                Sign::Keyboard,
-                self.info.language.as_deref().unwrap_or_default(),
-            ),
-            Target::QuickSettings => (Sign::Sliders, "Windows"),
-            _ => (Sign::Edit, "Edit"),
+            Target::Search => (Sign::Search, "Search"),
+            Target::Language => (Sign::Language, "Language"),
+            Target::QuickSettings => (Sign::Sliders, "Settings"),
+            _ => (Sign::Task, "Task view"),
+        };
+        let on = target == Target::DarkMode && self.windows_dark;
+        let ink = match on {
+            true => crate::theme::active(),
+            false => crate::theme::ink(255),
         };
         let cx = x + w / 2.0;
-        let ink = crate::theme::ink(255);
-        crate::signs::draw(canvas, sign, cx, y + 20.0 * s, 21.0 * s, ink);
-        let style = text::Style {
-            size: 11.5 * s,
-            bold: true,
-        };
-        let room = (w - 6.0 * s) as u32;
-        if let Some((image, used)) = text::render(name, &style, room) {
-            let (left, top) = (cx - used as f32 / 2.0, y + 43.0 * s);
+        crate::signs::draw(canvas, sign, cx, y + 17.0 * s, 21.0 * s, ink);
+        if let Some((image, used)) = self.picture(name, 11.5, on, w - 4.0 * s) {
+            let (left, top) = (cx - used as f32 / 2.0, y + 39.5 * s);
             let top = top - image.height() as f32 / 2.0;
-            crate::render::blit_text(canvas, &image, left, top, 1.0);
+            blit_in(canvas, &image, left, top, ink);
         }
     }
 
@@ -1666,74 +1614,58 @@ impl State {
     /// while nothing is.
     fn draw_music(&self, canvas: &mut Pixmap, [x, y, w, h]: [f32; 4]) {
         let s = self.scale;
-        let (left, side) = ((x + 12.0 * s).round(), (44.0 * s).round());
-        let (top, mid) = ((y + (h - side) / 2.0).round(), y + h / 2.0);
-        let round = 0.22 * side;
+        let side = (46.0 * s).round();
+        let (left, top, mid) = (x.round(), (y + (h - side) / 2.0).round(), y + h / 2.0);
+        let round = 9.0 * s;
         let art = self.now.as_ref().and_then(|now| now.art.as_ref());
         match art {
             Some(art) => crate::render::rounded_picture(canvas, art, left, top, side, round),
             None => {
                 fill_rounded(canvas, left, top, side, side, round, crate::theme::hover());
                 let (cx, cy) = (left + side / 2.0, top + side / 2.0);
-                let ink = crate::theme::ink(120);
+                let ink = crate::theme::ink(150);
                 crate::signs::draw(canvas, Sign::Note, cx, cy, 20.0 * s, ink);
             }
         }
-        let text_x = x + 66.0 * s;
-        let room = x + w - (10.0 + 96.0 + 8.0) * s - text_x;
-        let faint = crate::theme::faint();
+        let text_x = left + side + 10.0 * s;
+        let room = x + w - (TRANSPORT[0].1 + 8.0) * s - text_x;
+        let title = (14.0, true);
         match &self.now {
             Some(now) if !now.artist.is_empty() => {
-                let (title, artist) = (now.title.as_str(), now.artist.as_str());
+                self.words(canvas, &now.title, title, text_x, mid - 9.0 * s, room, 1.0);
+                let artist = (12.0, false);
                 self.words(
                     canvas,
-                    title,
-                    (13.0, true),
+                    &now.artist,
+                    artist,
                     text_x,
-                    mid - 8.8 * s,
+                    mid + 9.5 * s,
                     room,
                     1.0,
                 );
-                self.words(
-                    canvas,
-                    artist,
-                    (12.0, false),
-                    text_x,
-                    mid + 9.2 * s,
-                    room,
-                    faint,
-                );
             }
-            Some(now) => self.words(canvas, &now.title, (13.0, true), text_x, mid, room, 1.0),
-            None => self.words(
-                canvas,
-                "Not Playing",
-                (13.0, true),
-                text_x,
-                mid,
-                room,
-                faint,
-            ),
+            Some(now) => self.words(canvas, &now.title, title, text_x, mid, room, 1.0),
+            None => {
+                let faint = crate::theme::faint();
+                self.words(canvas, "Not Playing", title, text_x, mid, room, faint);
+            }
         }
         let playing = self.now.as_ref().is_some_and(|now| now.playing);
         let ink = crate::theme::ink(if self.now.is_some() { 255 } else { 100 });
-        let play = if playing { Sign::Pause } else { Sign::Play };
-        if self.now.is_some() && matches!(self.touch(Target::PlayPause), Touch::None) {
-            crate::render::circle(
-                canvas,
-                x + w - 58.0 * s,
-                mid,
-                15.0 * s,
-                crate::theme::hover(),
-            );
-        }
-        for (i, sign) in [Sign::Previous, play, Sign::Next].into_iter().enumerate() {
-            let cx = x + w - (10.0 + 80.0 - i as f32 * 32.0) * s;
-            crate::signs::draw(canvas, sign, cx, mid, 17.0 * s, ink);
+        for (target, from, wide) in TRANSPORT {
+            let (sign, size) = match target {
+                Target::Previous => (Sign::Previous, SIGN),
+                Target::Next => (Sign::Next, SIGN),
+                _ if playing => (Sign::Pause, 22.0),
+                _ => (Sign::Play, 22.0),
+            };
+            let cx = x + w - (from - wide / 2.0) * s;
+            crate::signs::draw(canvas, sign, cx, mid, size * s, ink);
         }
     }
 
-    /// The sliders: each with its sign, its name and how far it's up over it.
+    /// The sliders: each with its symbol beside it, and its name over it. At the end of the name
+    /// a display has how far it's up, and sound what it plays on.
     fn draw_sliders(&self, canvas: &mut Pixmap) {
         let s = self.scale;
         let displays = self.displays.iter().enumerate();
@@ -1743,74 +1675,66 @@ impl State {
             (Target::Volume, "Sound", level)
         });
         let ink = crate::theme::ink(255);
-        let faint = crate::theme::faint();
         for (slider, name, value) in displays.chain(sound) {
             let Some(area) = self.area(slider) else {
                 continue;
             };
             let (left, right) = (area.left as f32, area.right as f32);
-            let head = area.top as f32 - 12.0 * s;
-            let mut end = right;
-            let muted = slider == Target::Volume && self.volume.is_some_and(|v| v.muted);
-            let figure = if muted {
-                "Muted".to_owned()
-            } else {
-                format!("{}%", (value * 100.0).round())
-            };
-            if let Some((image, used)) = self.picture(&figure, 12.0, false, 60.0 * s) {
-                end = right - used as f32;
-                let top = head - image.height() as f32 / 2.0;
-                crate::render::blit_text(canvas, &image, end.round(), top, faint);
-            }
-            let mut name_x = left + 25.0 * s;
-            if slider == Target::Volume {
-                name_x = left + 31.0 * s;
-                let sign = if muted { Sign::Mute } else { Sign::Sound };
-                crate::signs::draw(canvas, sign, left + 12.0 * s, head, 18.0 * s, ink);
-                if let Some(list) = self.area(Target::Outputs) {
-                    let end = list.right as f32 - 9.0 * s;
-                    let from = list.left as f32 + 3.0 * s;
-                    let mut faded = ink;
-                    faded.apply_opacity(faint);
-                    crate::signs::draw(canvas, Sign::Right, end, head, 12.0 * s, faded);
-                    let room = end - 6.0 * s - from;
-                    let output = self.output_name();
-                    self.words(canvas, output, (11.5, false), from, head, room, faint);
-                }
-            } else {
-                crate::signs::draw(canvas, Sign::Sun, left + 9.0 * s, head, 18.0 * s, ink);
-            }
-            self.words(canvas, name, (13.0, true), name_x, head, end - name_x, 1.0);
             let mid = (area.top + area.bottom) as f32 / 2.0;
-            crate::design::slider(canvas, (left, right - left, mid), s, value);
+            let head = mid - 20.0 * s;
+            let sign = match slider {
+                Target::Volume if self.volume.is_some_and(|v| v.muted) => Sign::Mute,
+                Target::Volume => Sign::Sound,
+                _ => Sign::Sun,
+            };
+            let first = matches!(slider, Target::Volume | Target::Brightness(0));
+            if !(self.editing && first) {
+                let cx = left - (TRACK_X - IN - SIGN / 2.0) * s;
+                crate::signs::draw(canvas, sign, cx, mid - 11.0 * s, SIGN * s, ink);
+            }
+            // One display goes by what its slider does.
+            let name = if name == "Display" {
+                "Brightness"
+            } else {
+                name
+            };
+            let mut end = right;
+            if let Some(list) = self
+                .area(Target::Outputs)
+                .filter(|_| slider == Target::Volume)
+            {
+                end = list.right as f32 - 10.5 * s;
+                crate::signs::draw(canvas, Sign::Right, end, head, 13.0 * s, ink);
+                end -= 9.5 * s;
+                let room = end - list.left as f32 - 2.0 * s;
+                self.words_to(canvas, self.output_name(), 12.0, end, head, room, ink);
+                end = list.left as f32;
+            } else {
+                let figure = format!("{}%", (value * 100.0).round());
+                self.words_to(canvas, &figure, 12.0, end, head, 60.0 * s, ink);
+                end -= 48.0 * s;
+            }
+            self.words(canvas, name, (13.0, false), left, head, end - left, 1.0);
+            let size = match self.touch(slider) {
+                _ if self.dragging == Some(slider) => 12.0,
+                Touch::None => crate::design::KNOB,
+                _ => 16.0,
+            };
+            crate::design::slider_with(canvas, (left, right - left, mid), s, value, size);
         }
     }
 
-    /// The battery: its charge, and in the room beside it what it's doing.
+    /// The battery and its charge.
     fn draw_battery(&self, canvas: &mut Pixmap, [x, y, w, h]: [f32; 4]) {
         let Some(power) = &self.power else { return };
         let s = self.scale;
         let mid = y + h / 2.0;
-        let end = x + w;
-        // Clear of its remove badge.
-        let x = x + if self.editing { 14.0 * s } else { 0.0 };
-        crate::menubar::draw_battery(canvas, x + 6.0 * s, mid, 1.05 * s, power.battery);
-        let left = x + 38.0 * s;
-        let figure = format!("{}%", power.battery.percent);
-        let Some((image, used)) = self.picture(&figure, 12.0, false, w) else {
-            return;
-        };
-        let top = mid - image.height() as f32 / 2.0;
-        crate::render::blit_text(canvas, &image, left, top, 1.0);
-        let Some(doing) = power_state(power) else {
-            return;
-        };
-        let from = left + used as f32 + 7.0 * s;
-        let room = end - from;
-        if self.words_wide(&doing, 11.5, false) * s <= room {
-            let faint = crate::theme::faint();
-            self.words(canvas, &doing, (11.5, false), from, mid, room, faint);
+        if !self.editing {
+            crate::menubar::draw_battery(canvas, x + s, mid, s, power.battery);
         }
+        let figure = format!("{}%", power.battery.percent);
+        let left = x + 30.0 * s;
+        self.words(canvas, &figure, (12.0, true), left, mid, x + w - left, 1.0);
     }
 
     /// How busy the computer is: its processor, and how much of its memory.
@@ -1819,28 +1743,40 @@ impl State {
         let mid = y + h / 2.0;
         // A digit less leaves its room, so nothing moves.
         let share = |n: u8| format!("{}{n}%", if n < 10 { "\u{2007}" } else { "" });
-        let words = match &self.usage {
-            Some(usage) => format!(
-                "CPU {}   Memory {}",
-                share(usage.cpu),
-                share(usage.memory())
-            ),
-            None => "CPU –   Memory –".to_owned(),
+        let (cpu, memory) = match &self.usage {
+            Some(usage) => (share(usage.cpu), share(usage.memory())),
+            None => ("–".to_owned(), "–".to_owned()),
+        };
+        // Its symbol, its name and its figure, 5 apart.
+        let wide = |words: &str, bold| {
+            let picture = self.picture(words, 12.0, bold, 120.0 * s);
+            picture.map_or(0.0, |(_, used)| used as f32 / s)
+        };
+        let widths = |name: &str, figure: &str| {
+            let name = wide(name, false);
+            (name, 22.0 + name + 5.0 + wide(figure, true))
         };
         let ink = crate::theme::ink(255);
-        crate::signs::draw(canvas, Sign::Right, x + w - 12.0 * s, mid, 12.0 * s, ink);
-        let right = x + w - 24.0 * s;
-        let Some((image, used)) = self.picture(&words, 12.0, false, w) else {
-            return;
+        let (cpu_name, cpu_wide) = widths("CPU", &cpu);
+        let (memory_name, memory_wide) = widths("Memory", &memory);
+        // Memory at the end; the processor halfway to it, or at the start of a row of its own.
+        let memory_x = x + w - memory_wide * s;
+        let cpu_x = match w < self.px(FULL) - 1.0 {
+            true => x + (memory_x - x - cpu_wide * s) / 2.0,
+            false => x,
         };
-        let left = (right - used as f32).round();
-        crate::render::blit_text(canvas, &image, left, mid - image.height() as f32 / 2.0, 1.0);
-        // Its remove badge stands there.
-        if self.editing {
-            return;
+        for (sign, words, wide, figure, x) in [
+            (Sign::Processor, "CPU", cpu_name, cpu, cpu_x),
+            (Sign::Memory, "Memory", memory_name, memory, memory_x),
+        ] {
+            if !(self.editing && sign == Sign::Processor) {
+                crate::signs::draw(canvas, sign, x + 8.5 * s, mid, 17.0 * s, ink);
+            }
+            let x = x + 22.0 * s;
+            self.words(canvas, words, (12.0, false), x, mid, 90.0 * s, 1.0);
+            let x = x + (wide + 5.0) * s;
+            self.words(canvas, &figure, (12.0, true), x, mid, 40.0 * s, 1.0);
         }
-        let share = self.usage.map_or(0.0, |usage| f32::from(usage.cpu) / 100.0);
-        draw_gauge(canvas, left - 14.5 * s, mid, 17.0 * s, ink, share);
     }
 
     /// The list in the controls' place. Nearby Sharing's choices: a way back, the three with a
@@ -1859,22 +1795,28 @@ impl State {
             let (left, right) = (area.left as f32, area.right as f32);
             let (cx, cy) = centre(&area);
             let row = |canvas: &mut Pixmap, sign: Option<Sign>, words: &str, ticked: bool| {
-                let mut x = left + 14.0 * s;
+                // The one in force is in the accent, with a tick.
+                let ink = if ticked { crate::theme::active() } else { ink };
+                let mut x = left + 8.0 * s;
                 if let Some(sign) = sign {
-                    crate::signs::draw(canvas, sign, left + 21.0 * s, cy, 18.0 * s, ink);
-                    x = left + 38.0 * s;
+                    let cx = left + (IN + SIGN / 2.0) * s;
+                    crate::signs::draw(canvas, sign, cx, cy, SIGN * s, ink);
+                    x = left + WORDS * s;
                 }
-                let room = right - 38.0 * s - x;
-                self.words(canvas, words, (13.0, false), x, cy, room, 1.0);
+                let room = right - 30.0 * s - x;
+                if let Some((image, _)) = self.picture(words, 13.0, ticked, room) {
+                    let y = cy - image.height() as f32 / 2.0 - 0.7 * s;
+                    blit_in(canvas, &image, x, y, ink);
+                }
                 if ticked {
-                    crate::signs::draw(canvas, Sign::Check, right - 20.0 * s, cy, 16.0 * s, ink);
+                    crate::signs::draw(canvas, Sign::Check, right - 16.0 * s, cy, 16.0 * s, ink);
                 }
             };
             match target {
                 Target::Back => {
                     crate::signs::draw(canvas, Sign::Left, cx, cy, 18.0 * s, ink);
-                    let x = right + 10.0 * s;
-                    self.words(canvas, title, (13.0, true), x, cy, 200.0 * s, 1.0);
+                    let x = right + 6.0 * s;
+                    self.words(canvas, title, (18.0, true), x, cy, 240.0 * s, 1.0);
                 }
                 Target::Output(i) => {
                     if let Some(output) = self.outputs.get(i) {
@@ -1897,11 +1839,8 @@ impl State {
                         Some(usage) => fact.figure(usage),
                         None => "–".to_owned(),
                     };
-                    if let Some((image, used)) = self.picture(&figure, 13.0, false, right - left) {
-                        let x = (right - 14.0 * s - used as f32).round();
-                        let y = cy - image.height() as f32 / 2.0;
-                        crate::render::blit_text(canvas, &image, x, y, crate::theme::faint());
-                    }
+                    let end = right - 8.0 * s;
+                    self.words_to(canvas, &figure, 13.0, end, cy, right - left, ink);
                 }
                 Target::Monitor if own_monitor().is_some() => {
                     row(canvas, None, "Open Activity…", false);
@@ -1916,7 +1855,7 @@ impl State {
         }
         if let Some([x, y, w, h]) = self.note {
             let words = "Windows didn't switch to it. Sound Settings may.";
-            let (x, w) = (x + 14.0 * s, w - 28.0 * s);
+            let (x, w) = (x + 8.0 * s, w - 16.0 * s);
             let faint = crate::theme::faint();
             self.words(canvas, words, (12.0, false), x, y + h / 2.0, w, faint);
         }
@@ -1950,7 +1889,7 @@ impl State {
             } else {
                 Color::from_rgba8(236, 236, 240, 255)
             };
-            // A dark rim, which it needs over a white switch or in light.
+            // A dark rim, which it needs in light.
             circle(
                 canvas,
                 cx,
@@ -1975,6 +1914,24 @@ impl State {
         text::render(words, &text::Style { size, bold }, room as u32)
     }
 
+    /// Writes `words` in `ink` so that they end at `end`, their middle at `mid`.
+    #[allow(clippy::too_many_arguments)]
+    fn words_to(
+        &self,
+        canvas: &mut Pixmap,
+        words: &str,
+        size: f32,
+        end: f32,
+        mid: f32,
+        room: f32,
+        ink: Color,
+    ) {
+        if let Some((image, used)) = self.picture(words, size, false, room) {
+            let y = mid - image.height() as f32 / 2.0 - 0.7 * self.scale;
+            blit_in(canvas, &image, (end - used as f32).round(), y, ink);
+        }
+    }
+
     /// Writes `words` of a size and boldness from `x`, their middle at `mid`.
     #[allow(clippy::too_many_arguments)]
     fn words(
@@ -1995,8 +1952,12 @@ impl State {
     }
 }
 
-/// How wide the computer's figures are, at the end of their row.
-const SYSTEM_W: f32 = 190.0;
+/// The buttons beside what's playing: how far each starts from the row's end, and its width.
+const TRANSPORT: [(Target, f32, f32); 3] = [
+    (Target::Previous, 102.0, 30.0),
+    (Target::PlayPause, 68.0, 34.0),
+    (Target::Next, 30.0, 30.0),
+];
 
 /// What the button of `kind` does.
 fn button_of(kind: Kind) -> Target {
@@ -2012,28 +1973,10 @@ fn button_of(kind: Kind) -> Target {
     }
 }
 
-/// Whether `target` is a button with a card of its own.
-fn is_button(target: Target) -> bool {
-    matches!(
-        target,
-        Target::TaskView
-            | Target::ScreenMirroring
-            | Target::DarkMode
-            | Target::Screenshot
-            | Target::Timer
-            | Target::Search
-            | Target::Language
-            | Target::QuickSettings
-            | Target::Edit
-            | Target::Reset
-            | Target::Add(_)
-    )
-}
-
 fn is_switch(target: Target) -> bool {
     matches!(
         target,
-        Target::WifiSwitch | Target::BluetoothSwitch | Target::FocusSwitch
+        Target::WifiSwitch | Target::BluetoothSwitch | Target::NearbySwitch | Target::FocusSwitch
     )
 }
 
@@ -2041,16 +1984,16 @@ fn is_slider(target: Target) -> bool {
     matches!(target, Target::Brightness(_) | Target::Volume)
 }
 
-/// `mark` as a piece of glass of its own.
-fn glass_mark(canvas: &mut Pixmap, mark: &Mark, s: f32, colour: Color) {
+fn fill_mark(canvas: &mut Pixmap, mark: &Mark, colour: Color) {
     let [x, y, w, h] = mark.area;
-    crate::design::piece(canvas, (x, y, w, h), mark.corners[0], s, colour);
+    crate::design::piece(canvas, (x, y, w, h), mark.radius, colour);
 }
 
-fn fill_mark(canvas: &mut Pixmap, mark: &Mark, colour: Color) {
-    if let Some(shape) = crate::render::cornered_rect(mark.area, mark.corners) {
-        canvas.fill_shape(&shape, &paint(colour));
-    }
+/// Writes the words of `image` in `ink`.
+fn blit_in(canvas: &mut Pixmap, image: &Pixmap, x: f32, y: f32, ink: Color) {
+    let ink = ink.to_color_u8();
+    let words = crate::render::tinted(image, (ink.red(), ink.green(), ink.blue()));
+    blit(canvas, &words, x, y, 1.0);
 }
 
 fn centre(r: &RECT) -> (f32, f32) {
@@ -2079,32 +2022,6 @@ fn fill_with(canvas: &mut Pixmap, path: PathBuilder, colour: Color) {
     if let Some(path) = path.finish() {
         canvas.fill_shape(&path, &paint(colour));
     }
-}
-
-/// What the battery is doing, in a few words; None while that isn't known.
-fn power_state(power: &Power) -> Option<String> {
-    let plugged_in = power.plugged_in == Some(true);
-    Some(match power.seconds_left {
-        _ if power.battery.charging => "Charging".to_owned(),
-        _ if plugged_in && power.battery.percent >= 100 => "Charged".to_owned(),
-        _ if plugged_in => "Not Charging".to_owned(),
-        Some(seconds) if seconds < 3600 => format!("{} min left", seconds / 60),
-        Some(seconds) => format!("{}:{:02} left", seconds / 3600, seconds / 60 % 60),
-        None => return None,
-    })
-}
-
-/// A dial `size` pixels wide, its hand turned as far as `share`, from 0 to 1.
-fn draw_gauge(canvas: &mut Pixmap, cx: f32, cy: f32, size: f32, ink: Color, share: f32) {
-    crate::signs::draw(canvas, Sign::Dial, cx, cy, size, ink);
-    let k = size / 24.0;
-    // From low at the left over the top to low at the right.
-    let angle = (165.0 - 150.0 * share.clamp(0.0, 1.0)).to_radians();
-    let mut hand = PathBuilder::new();
-    let y = cy + 2.0 * k;
-    hand.move_to(cx, y);
-    hand.line_to(cx + angle.cos() * 7.4 * k, y - angle.sin() * 7.4 * k);
-    stroke_with(canvas, hand, ink, 1.9 * k);
 }
 
 /// A screen in front of another, for mirroring to one.
@@ -2914,8 +2831,6 @@ mod tests {
             size: (0, 0),
             targets: Vec::new(),
             marks: Vec::new(),
-            cards: Vec::new(),
-            lines: Vec::new(),
             keyed: None,
             switching: false,
             refused: false,
@@ -3054,18 +2969,19 @@ mod tests {
                 let at = |v: f32| ((MARGIN + v) * scale).round() as i32;
                 (at(x), at(y), at(x + w), at(y + h))
             };
-            assert_eq!(edge(area(Target::WifiRow)), place(12.0, 12.0, 164.0, 58.0));
+            assert_eq!(edge(area(Target::Edit)), place(308.0, 18.0, 26.0, 26.0));
+            assert_eq!(edge(area(Target::WifiRow)), place(18.0, 58.0, 316.0, 34.0));
             assert_eq!(
                 edge(area(Target::FocusRow)),
-                place(176.0, 70.0, 164.0, 58.0)
+                place(18.0, 160.0, 316.0, 34.0)
             );
-            assert_eq!(
-                edge(area(Target::Brightness(0))),
-                place(26.0, 170.5, 300.0, 26.0)
-            );
-            assert_eq!(edge(area(Target::Volume)), place(26.0, 240.5, 300.0, 26.0));
-            assert_eq!(edge(area(Target::TaskView)), place(12.0, 356.0, 77.5, 60.0));
-            assert_eq!(edge(area(Target::Edit)), place(262.5, 422.0, 77.5, 60.0));
+            let slider = |y| place(52.0, y, 278.0, 20.0);
+            assert_eq!(edge(area(Target::Brightness(0))), slider(231.0));
+            assert_eq!(edge(area(Target::Volume)), slider(275.0));
+            assert_eq!(edge(area(Target::TaskView)), place(18.0, 372.0, 79.0, 53.0));
+            let last = area(Target::QuickSettings);
+            assert_eq!(edge(last), place(255.0, 429.0, 79.0, 53.0));
+            assert_eq!(edge(area(Target::Battery)), place(18.0, 496.0, 78.0, 24.0));
             assert_eq!(area(Target::Battery).top, area(Target::System).top);
         }
     }
@@ -3106,7 +3022,6 @@ mod tests {
             let groups = state.groups().into_iter();
             groups.map(|(group, kinds)| (group, kinds.len())).collect()
         };
-        // Edit is the eighth button.
         assert_eq!(
             groups(&state),
             [
@@ -3125,23 +3040,20 @@ mod tests {
                 (Group::Links, 1),
                 (Group::Music, 1),
                 (Group::Links, 1),
-                (Group::Buttons, 2),
+                (Group::Buttons, 1),
                 (Group::Sliders, 1)
             ]
         );
         state.lay_out();
-        // Alone in its row, it has all of it.
-        let wifi = state.area(Target::WifiRow).unwrap();
-        assert_eq!((wifi.right - wifi.left) as f32, FULL);
     }
 
     #[test]
     fn the_keyboard_goes_from_one_to_the_next_and_works_them() {
         let mut state = panel(&[0.5], None);
         assert!(state.key(VK_TAB.0, false));
-        assert_eq!(state.keyed, Some(Target::WifiSwitch));
+        assert_eq!(state.keyed, Some(Target::Edit));
         state.key(VK_TAB.0, false);
-        assert_eq!(state.keyed, Some(Target::WifiRow));
+        assert_eq!(state.keyed, Some(Target::WifiRow), "a cable has no switch");
         state.key(VK_TAB.0, true);
         state.key(VK_TAB.0, true);
         assert_eq!(state.keyed, Some(Target::System), "round to the last");
@@ -3156,14 +3068,15 @@ mod tests {
         state.show_system(false);
         assert_eq!(state.keyed, Some(Target::System), "back on what opened it");
         assert!(!state.key(b'A'.into(), false));
-        // Nearby's disc and its name are one stop.
+        // Nearby's switch and its name are a stop each.
         let mut stops = Vec::new();
         for _ in 0..state.targets.len() {
             state.key(VK_DOWN.0, false);
             stops.push(state.keyed.unwrap());
         }
-        let nearby = stops.iter().filter(|&&t| t == Target::NearbySharing);
-        assert_eq!(nearby.count(), 1);
+        for target in [Target::NearbySwitch, Target::NearbySharing] {
+            assert_eq!(stops.iter().filter(|&&t| t == target).count(), 1);
+        }
     }
 
     #[test]
@@ -3209,8 +3122,6 @@ mod tests {
         assert_eq!(state.keyed, Some(Target::Remove(Kind::Battery)));
         // Put back, it goes on to what else can be; never to a badge, which would take it out.
         state.keyed = Some(Target::Add(Kind::Wifi));
-        state.key(VK_SPACE.0, false);
-        assert_eq!(state.keyed, Some(Target::Add(Kind::QuickSettings)));
         state.key(VK_SPACE.0, false);
         assert_eq!(state.keyed, Some(Target::Add(Kind::System)));
         state.key(VK_SPACE.0, false);
@@ -3328,7 +3239,7 @@ mod tests {
                 for &target in &stops {
                     state.key(VK_TAB.0, false);
                     assert_eq!(state.keyed, Some(target), "{what}");
-                    assert!(state.marks.iter().any(|m| m.target == Some(target)));
+                    assert!(state.marks.iter().any(|m| m.target == target));
                 }
                 state.key(VK_TAB.0, false);
                 assert_eq!(state.keyed, stops.first().copied(), "{what}");
@@ -3358,6 +3269,7 @@ mod tests {
     fn quick_settings_joins_the_other_buttons() {
         let mut state = panel(&[0.5], None);
         state.click(Target::Edit);
+        state.click(Target::Remove(Kind::QuickSettings));
         state.click(Target::Add(Kind::QuickSettings));
         state.click(Target::Done);
         let groups: Vec<Group> = state.groups().iter().map(|(group, _)| *group).collect();
@@ -3389,26 +3301,37 @@ mod tests {
         for dark in [false, true] {
             theme::in_look(dark, || {
                 let tint = crate::glass::PANEL.tint;
+                let glass = theme::rgba(tint.0, tint.1);
                 // Without glass, and with it over something black or white.
-                // Its own colour goes by how bright that is.
-                let glass = |light: f32| {
-                    let own = theme::pick(tint.0, tint.1);
-                    let [r, g, b, a] = crate::glass::enough(own, dark, (light, light));
-                    over([light; 3], Color::from_rgba8(r, g, b, a), 1.0)
-                };
-                let all = (0..=20).map(|i| glass(i as f32 / 20.0));
-                for sheet in all.chain([over([0.0; 3], theme::sheet(), 1.0)]) {
+                for sheet in [
+                    over([0.0; 3], theme::sheet(), 1.0),
+                    over([0.0; 3], glass, 1.0),
+                    over([1.0; 3], glass, 1.0),
+                ] {
                     let card = over(sheet, theme::group(), 1.0);
-                    let lit = over(card, theme::hover(), 1.0);
+                    let lit = over(sheet, theme::hover(), 1.0);
                     let pressed = over(card, theme::pressed(), 1.0);
-                    for (on, name) in [(sheet, "sheet"), (card, "card"), (lit, "lit")] {
+                    let mut lights = vec![(sheet, "sheet"), (card, "card"), (lit, "lit")];
+                    // Where the light falls on the glass, too.
+                    for (_, in_dark, in_light) in crate::design::WASH {
+                        let white =
+                            Color::from_rgba8(255, 255, 255, theme::pick(in_dark, in_light));
+                        lights.push((over(sheet, white, 1.0), "washed"));
+                    }
+                    for (on, name) in lights {
+                        let active = contrast(over(on, theme::active(), 1.0), on);
+                        println!("active on {name}: {active:.1}");
+                        assert!(active >= 3.0, "active on {name}, dark {dark}: {active}");
                         let main = contrast(over(on, theme::ink(255), 1.0), on);
                         let faint = contrast(over(on, theme::ink(255), theme::faint()), on);
                         println!("dark {dark} {sheet:?} {name}: {main:.1} {faint:.1}");
                         assert!(main >= 4.5 && faint >= 4.5, "{name}, dark {dark}: {faint}");
                     }
-                    let main = contrast(over(pressed, theme::ink(255), 1.0), pressed);
-                    assert!(main >= 4.5, "pressed, dark {dark}: {main}");
+                    // A button of its own has only plain words on it.
+                    for on in [over(card, theme::hover(), 1.0), pressed] {
+                        let main = contrast(over(on, theme::ink(255), 1.0), on);
+                        assert!(main >= 4.5, "touched, dark {dark}: {main}");
+                    }
                 }
             });
         }
@@ -3427,6 +3350,8 @@ mod tests {
     #[test]
     fn quick_settings_takes_the_screenshot_buttons_place() {
         let mut state = panel(&[], None);
+        state.info.controls.remove(Kind::QuickSettings);
+        state.lay_out();
         let screenshot = state.area(Target::Screenshot).unwrap();
         assert!(state.area(Target::QuickSettings).is_none());
         state
@@ -3454,7 +3379,6 @@ mod tests {
         let (x, y) = middle(&state, Target::TaskView);
         assert_eq!(state.target_at(x, y), None);
         assert_eq!(state.control_at(x, y), Some(Kind::TaskView));
-        assert!(state.area(Target::Add(Kind::QuickSettings)).is_some());
         assert!(state.area(Target::Add(Kind::Music)).is_none());
         let (x, y) = middle(&state, Target::Remove(Kind::Music));
         assert_eq!(state.target_at(x, y), Some(Target::Remove(Kind::Music)));
@@ -3505,7 +3429,6 @@ mod tests {
         state.click(Target::NearbySharing);
         assert!(state.area(Target::WifiRow).is_none());
         assert!(state.area(Target::Volume).is_none() && state.placed.is_empty());
-        assert_eq!(state.cards.len(), 2);
         for who in 0..3 {
             let (x, y) = middle(&state, Target::Share(who));
             assert_eq!(state.target_at(x, y), Some(Target::Share(who)));
@@ -3525,16 +3448,16 @@ mod tests {
         state.lay_out();
         let (battery, system) = (at(&state, Target::Battery), at(&state, Target::System));
         assert!(battery.right < system.left && battery.top == system.top);
-        assert!(at(&state, Target::Edit).bottom < battery.top);
+        assert!(at(&state, Target::QuickSettings).bottom < battery.top);
         // No battery and one keyboard: neither shows, nor is offered for adding.
         (state.power, state.info.language) = (None, None);
         state.lay_out();
         assert!(state.area(Target::Battery).is_none() && state.area(Target::Language).is_none());
-        // The computer's figures stay at the right end.
-        assert_eq!(at(&state, Target::System).left, system.left);
-        // What's left moves up: Edit is the seventh button, under the third.
+        // The computer's figures still end where they did.
+        assert_eq!(at(&state, Target::System).right, system.right);
+        // What's left moves up: the last button is the seventh, under the third.
         assert_eq!(
-            at(&state, Target::Edit).left,
+            at(&state, Target::QuickSettings).left,
             at(&state, Target::DarkMode).left
         );
         state.click(Target::Edit);
@@ -3595,11 +3518,11 @@ mod tests {
             [Target::Mute, Target::Volume, Target::Outputs].map(|t| state.area(t).unwrap());
         assert!(mute.right < list.left && list.bottom <= volume.top);
         assert_eq!(state.output_name(), "Speakers");
-        // A long name leaves the figure at the end its room.
+        // A long name leaves the slider's own its room.
         state.outputs[0].name = "A very long name of a device that never ends".to_owned();
         state.lay_out();
         let list = state.area(Target::Outputs).unwrap();
-        assert!(list.right <= volume.right - 38);
+        assert!(list.left >= volume.left + 40);
     }
 
     #[test]
@@ -3628,7 +3551,7 @@ mod tests {
             assert_eq!(state.target_at(x, y), Some(target));
         }
         assert!(state.area(Target::Output(3)).is_none());
-        // What isn't an output has a card of its own.
+        // What isn't an output stands apart.
         let [last, other] = [Target::Output(2), Target::Headphones].map(|t| state.area(t).unwrap());
         assert_eq!((other.top - last.bottom) as f32, GAP);
         state.click(Target::Back);
@@ -3670,22 +3593,6 @@ mod tests {
         state.show_outputs(true);
         state.click(Target::Output(0));
         assert!(!state.outputs_open && !state.switching);
-    }
-
-    #[test]
-    fn the_battery_says_what_it_is_doing() {
-        let says = |percent, charging, plugged_in, seconds| {
-            power_state(&power(percent, charging, plugged_in, seconds)).unwrap()
-        };
-        assert_eq!(says(62, false, Some(false), Some(7500)), "2:05 left");
-        assert_eq!(says(9, false, Some(false), Some(45 * 60)), "45 min left");
-        assert_eq!(says(62, true, Some(true), Some(7500)), "Charging");
-        assert_eq!(says(100, false, Some(true), None), "Charged");
-        assert_eq!(says(80, false, Some(true), None), "Not Charging");
-        let unknown = |plugged_in| power_state(&power(62, false, plugged_in, None));
-        assert_eq!(unknown(Some(false)), None);
-        // As the menu bar knows it, before the rest is read.
-        assert_eq!(unknown(None), None);
     }
 
     #[test]
@@ -3739,7 +3646,12 @@ mod tests {
 
     #[test]
     fn a_switch_is_found_before_its_row_and_sliders_run_end_to_end() {
-        let state = panel(&[0.5], None);
+        let mut state = panel(&[0.5], None);
+        state.radios = Some(Radios {
+            wifi: Some(true),
+            bluetooth: Some(true),
+        });
+        state.lay_out();
         let switch = state.area(Target::WifiSwitch).unwrap();
         let (cx, cy) = centre(&switch);
         assert_eq!(
@@ -3748,10 +3660,10 @@ mod tests {
         );
         let row = state.area(Target::WifiRow).unwrap();
         assert_eq!(
-            state.target_at(row.right - 5, cy as i32),
+            state.target_at(row.left + 5, cy as i32),
             Some(Target::WifiRow)
         );
-        // Do Not Disturb's moon switches it; the rest of its button opens the settings.
+        // Do Not Disturb's switch turns it on and off; the rest of its row opens the settings.
         let moon = state.area(Target::FocusSwitch).unwrap();
         let (cx, cy) = centre(&moon);
         assert_eq!(
@@ -3760,7 +3672,7 @@ mod tests {
         );
         let row = state.area(Target::FocusRow).unwrap();
         assert_eq!(
-            state.target_at(row.right - 5, cy as i32),
+            state.target_at(row.left + 5, cy as i32),
             Some(Target::FocusRow)
         );
         let slider = state.area(Target::Volume).unwrap();

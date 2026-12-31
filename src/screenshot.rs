@@ -765,7 +765,7 @@ impl Overlay {
                 } else {
                     crate::theme::accent_row(255)
                 };
-                crate::design::piece(&mut canvas, (x, y, bw, bh), bh / 2.0, s, color);
+                crate::design::piece(&mut canvas, (x, y, bw, bh), bh / 2.0, color);
                 let style = text::Style {
                     size: crate::design::BODY_TEXT * s,
                     bold: true,
@@ -788,7 +788,7 @@ impl Overlay {
                 } else {
                     crate::theme::hover()
                 };
-                crate::design::piece(&mut canvas, (x, y, bw, bh), bh / 2.0, s, color);
+                crate::design::piece(&mut canvas, (x, y, bw, bh), bh / 2.0, color);
             }
             let (mut cx, cy) = (x + bw / 2.0, y + bh / 2.0);
             if let Button::Mode(mode) = button

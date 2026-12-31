@@ -327,7 +327,6 @@ impl State {
             &mut canvas,
             (lx, ly, list_width as f32, list_height as f32),
             crate::design::BUTTON_RADIUS * s,
-            s,
             crate::theme::group(),
         );
         let row_h = self.px(ROW) as f32;
@@ -340,7 +339,6 @@ impl State {
                     &mut canvas,
                     (lx + 4.0 * s, ry, list_width as f32 - 8.0 * s, row_h),
                     crate::design::ROW_RADIUS * s,
-                    s,
                     crate::theme::accent_row(255),
                 );
             }

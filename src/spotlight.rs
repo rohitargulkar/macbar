@@ -837,7 +837,7 @@ impl Spot {
                 (false, true) => crate::theme::pressed(),
                 (false, false) => crate::theme::hover(),
             };
-            crate::design::piece(canvas, (x, y, w, h), h / 2.0, s, fill);
+            crate::design::piece(canvas, (x, y, w, h), h / 2.0, fill);
             let (cx, cy) = (x + w / 2.0, y + h / 2.0);
             let faint = crate::theme::faint();
             if knob == Knob::Clear {
@@ -892,7 +892,7 @@ impl Spot {
                         let (x, w) = (m + inset, width - 2.0 * inset);
                         let r = crate::design::ROW_RADIUS * s;
                         let accent = crate::theme::accent_row(255);
-                        crate::design::piece(canvas, (x, top, w, h), r, s, accent);
+                        crate::design::piece(canvas, (x, top, w, h), r, accent);
                     }
                     self.paint_hit(canvas, hit, (top, h), (lit, leads[i]));
                 }

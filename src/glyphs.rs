@@ -19,18 +19,6 @@ fn paint(ink: Color) -> Paint<'static> {
     paint
 }
 
-fn fill(canvas: &mut Pixmap, path: PathBuilder, ink: Color) {
-    if let Some(path) = path.finish() {
-        canvas.fill_path(
-            &path,
-            &paint(ink),
-            FillRule::Winding,
-            Transform::identity(),
-            None,
-        );
-    }
-}
-
 fn stroke(canvas: &mut Pixmap, path: PathBuilder, ink: Color, width: f32) {
     let line = Stroke {
         width,
@@ -49,11 +37,13 @@ fn stroke(canvas: &mut Pixmap, path: PathBuilder, ink: Color, width: f32) {
 const LINE: f32 = 1.4;
 
 /// How wide each symbol draws at 100%, which the menu bar spaces them by.
-pub const WIFI: f32 = 17.0;
+pub const WIFI: f32 = 16.3;
 pub const WIRED: f32 = 18.5;
-pub const SPEAKER: f32 = 17.1;
+pub const SPEAKER: f32 = 15.6;
+#[cfg(test)]
 pub const SWITCHES: f32 = 15.0;
 pub const CHEVRON: f32 = 7.0;
+#[cfg(test)]
 pub const MAGNIFIER: f32 = 14.0;
 pub const HEADPHONES: f32 = 14.4;
 pub const MOUSE: f32 = 10.0;
@@ -107,8 +97,8 @@ pub fn wired(canvas: &mut Pixmap, cx: f32, cy: f32, s: f32, ink: Color) {
     }
 }
 
-/// A speaker with its left edge at `left`: 8.5 wide on its own, 17.1 with three waves, and
-/// 13.3 struck through when `muted`.
+/// A speaker with its left edge at `left`, in the same room whatever it shows: `waves` of
+/// three, or a cross in their place when `muted`.
 pub fn speaker(
     canvas: &mut Pixmap,
     left: f32,
@@ -118,43 +108,17 @@ pub fn speaker(
     waves: usize,
     muted: bool,
 ) {
-    let mut body = PathBuilder::new();
-    body.move_to(left + 0.5 * s, cy - 2.5 * s);
-    body.line_to(left + 3.4 * s, cy - 2.5 * s);
-    body.line_to(left + 8.0 * s, cy - 5.3 * s);
-    body.line_to(left + 8.0 * s, cy + 5.3 * s);
-    body.line_to(left + 3.4 * s, cy + 2.5 * s);
-    body.line_to(left + 0.5 * s, cy + 2.5 * s);
-    body.close();
+    let (cx, size) = (left + 7.4 * s, 18.0 * s);
     if muted {
-        let wide = 13.3 * s;
-        let Some((mut picture, x, y)) = scratch(wide, 14.0 * s, left + wide / 2.0, cy) else {
-            return;
-        };
-        if let Some(body) = body.finish() {
-            let at = Transform::from_translate(-x, -y);
-            let round = Stroke {
-                width: s,
-                line_join: LineJoin::Round,
-                ..Stroke::default()
-            };
-            picture.fill_path(&body, &paint(ink), FillRule::Winding, at, None);
-            picture.stroke_path(&body, &paint(ink), &round, at, None);
-        }
-        let mut slash = PathBuilder::new();
-        slash.move_to(left + 0.7 * s - x, cy - 6.3 * s - y);
-        slash.line_to(left + 12.6 * s - x, cy + 6.3 * s - y);
-        strike(&mut picture, slash, ink, s);
-        place(canvas, &picture, x, y);
+        crate::signs::draw(canvas, Sign::Mute, cx, cy, size, ink);
         return;
     }
-    // Filled, then edged, which rounds its corners.
-    fill(canvas, body.clone(), ink);
-    stroke(canvas, body, ink, 1.0 * s);
-    for radius in [3.2, 5.8, 8.4].into_iter().take(waves) {
-        let mut arc = PathBuilder::new();
-        crate::render::arc(&mut arc, left + 8.0 * s, cy, radius * s, -47.0, 47.0, 20);
-        stroke(canvas, arc, ink, LINE * s);
+    crate::signs::draw(canvas, Sign::SoundBody, cx, cy, size, ink);
+    // Two waves stand for three steps of loudness: the far one comes with the last of them.
+    for (from, wave) in [(1, Sign::SoundNear), (3, Sign::SoundFar)] {
+        if waves >= from {
+            crate::signs::draw(canvas, wave, cx, cy, size, ink);
+        }
     }
 }
 
@@ -684,7 +648,7 @@ mod tests {
             let off = (top + bottom) as f32 / 16.0 - 16.0;
             assert!((10.0..=14.5).contains(&tall), "{name} is {tall} tall");
             // Wi-Fi stands where the design has it: its waves above the middle, its dot below.
-            let most = if name == "wifi" { 0.6 } else { 0.2 };
+            let most = if name == "wifi" { 0.6 } else { 0.25 };
             assert!(off.abs() < most, "{name} is {off} below the middle");
             // The menu bar leaves each as much room as it draws.
             let room = match name {

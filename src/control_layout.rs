@@ -70,14 +70,14 @@ const BEFORE: [Kind; 16] = [
 /// Controls that stand together, and how they look there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
-    /// A round switch, a name and its state, two to a row.
+    /// A symbol, a name, its state and a switch, one to a row.
     Links,
     /// A slider a row.
     Sliders,
     Music,
     /// A sign over a name, four to a row.
     Buttons,
-    /// Figures along the bottom, two to a row.
+    /// Figures along the bottom.
     Facts,
 }
 
@@ -150,16 +150,14 @@ impl Item for Kind {
 /// The controls shown, in order.
 pub type Controls = Arrangement<Kind, { ALL.len() }>;
 
-/// Everything but Windows' Quick Settings.
+/// Everything there is.
 pub fn default_controls() -> Controls {
-    let mut controls = Controls::of(&ALL);
-    controls.remove(Kind::QuickSettings);
-    controls
+    Controls::of(&ALL)
 }
 
 /// `controls` as they're to be shown: those that still have the order they came in before
 /// there were groups go by today's, and an order of the user's own stays as it is. Of just a
-/// few there's no telling, so they stay too.
+/// few there's no telling, so they stay too. All there were then are all there are now.
 pub fn grouped(controls: Controls) -> Controls {
     const TELLING: usize = 8;
     let shown = controls.shown();
@@ -167,6 +165,9 @@ pub fn grouped(controls: Controls) -> Controls {
     let untouched = shown.iter().all(|kind| order.any(|other| other == kind));
     if !untouched || shown.len() < TELLING {
         return controls;
+    }
+    if shown.len() == BEFORE.len() {
+        return default_controls();
     }
     let today: Vec<Kind> = ALL.into_iter().filter(|k| shown.contains(k)).collect();
     Controls::of(&today)

@@ -834,6 +834,7 @@ const PAGES: [Page; 9] = [
     },
 ];
 
+#[cfg(test)]
 const MENU_BAR: usize = 4;
 const SHORTCUTS: usize = 6;
 const CORNERS: usize = 7;

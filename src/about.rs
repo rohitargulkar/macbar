@@ -427,7 +427,6 @@ impl State {
             &mut canvas,
             (m + 16.0 * s, m + group_y, size.0 as f32 - 32.0 * s, group_h),
             crate::design::GROUP_RADIUS * s,
-            s,
             crate::theme::group(),
         );
         let value_x = left + (label_w + self.px(10.0)) as f32;

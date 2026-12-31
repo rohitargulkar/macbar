@@ -1493,7 +1493,7 @@ impl Pad {
         let lit = self.press == Some(Press::More) || self.menu_open;
         let fill = crate::theme::ink(if lit { 50 } else { 24 });
         let r = 15.0 * s;
-        crate::design::piece(canvas, (bx - r, by - r, 2.0 * r, 2.0 * r), r, s, fill);
+        crate::design::piece(canvas, (bx - r, by - r, 2.0 * r, 2.0 * r), r, fill);
         for dx in [-6.0, 0.0, 6.0] {
             let mut dot = PathBuilder::new();
             dot.push_circle(bx + dx * s, by, 1.7 * s);
@@ -1533,7 +1533,7 @@ impl Pad {
             } else {
                 crate::theme::hover()
             };
-            crate::design::piece(&mut strip, (x, top, w, h), h / 2.0, self.scale, colour);
+            crate::design::piece(&mut strip, (x, top, w, h), h / 2.0, colour);
             let used = (w - self.px(28.0)).max(1.0) as u32;
             if let Some(part) =
                 IntRect::from_xywh(0, 0, used, glyphs.height()).and_then(|r| glyphs.clone_rect(r))
@@ -1656,7 +1656,7 @@ impl Pad {
                             (x, y, cell.w - 8.0 * s - 2.0 * by, cell.h - 2.0 * by)
                         };
                         let r = crate::design::GROUP_RADIUS * s;
-                        crate::design::piece(&mut view, inside(2.0), r, s, fill);
+                        crate::design::piece(&mut view, inside(2.0), r, fill);
                         if !self.pointed {
                             let r = crate::design::BUTTON_RADIUS * s;
                             crate::design::focus_ring(&mut view, inside(4.0), r, s);
@@ -1686,7 +1686,7 @@ impl Pad {
                         let row = (cell.x, y, cell.w, cell.h);
                         let r = crate::design::ROW_RADIUS * s;
                         let fill = crate::theme::accent_row(255);
-                        crate::design::piece(&mut view, row, r, s, fill);
+                        crate::design::piece(&mut view, row, r, fill);
                     }
                     let icon = self.px(LIST_ICON);
                     let ix = cell.x + self.px(10.0);

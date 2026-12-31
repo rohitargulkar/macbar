@@ -1570,9 +1570,7 @@ impl Settings {
             settings.recent_count = 0;
         }
         if !controls_given && old_screenshot == Some(false) {
-            settings
-                .controls
-                .replace(Kind::Screenshot, Kind::QuickSettings);
+            settings.controls.remove(Kind::Screenshot);
         }
         if !basics_moved {
             settings.move_basics();

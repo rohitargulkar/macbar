@@ -442,10 +442,10 @@ impl State {
                 } else {
                     crate::theme::hover()
                 };
-                crate::design::piece(&mut canvas, disc, round, self.scale, ink);
+                crate::design::piece(&mut canvas, disc, round, ink);
             } else if command == Command::PlayPause {
                 let ink = crate::theme::group();
-                crate::design::piece(&mut canvas, disc, round, self.scale, ink);
+                crate::design::piece(&mut canvas, disc, round, ink);
             }
             crate::control::draw_media_button(
                 &mut canvas,

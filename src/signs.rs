@@ -2,7 +2,7 @@
 //! path as SVG writes it, on a square 24 wide, drawn with round ends as thick at any size as
 //! its neighbours'.
 
-use tiny_skia::{Color, FillRule, LineCap, LineJoin, Path, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{Color, LineCap, LineJoin, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 /// What an icon shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -17,14 +17,11 @@ pub enum Sign {
     Code,
     Convert,
     Dark,
-    /// A dial without its hand.
-    Dial,
     Edit,
     Enter,
     File,
     Film,
     Folder,
-    Gauge,
     Headphones,
     Keyboard,
     Left,
@@ -34,6 +31,10 @@ pub enum Sign {
     Moon,
     Mute,
     Nearby,
+    /// A globe.
+    Language,
+    /// A bar of memory, and a processor.
+    Memory,
     Next,
     Note,
     Pause,
@@ -42,6 +43,7 @@ pub enum Sign {
     Play,
     Power,
     Previous,
+    Processor,
     Restart,
     Right,
     Screen,
@@ -49,6 +51,10 @@ pub enum Sign {
     Search,
     Sliders,
     Sound,
+    /// Its parts: the speaker, the near wave and the far one.
+    SoundBody,
+    SoundNear,
+    SoundFar,
     Sun,
     Task,
     Timer,
@@ -67,7 +73,7 @@ impl Sign {
                 "M12 8v13M5 11h14M2 15q2 6 10 6t10-6M2 15l4 1m16-1-4 1M15 5a3 3 0 1 1-6 0 3 3 0 0 1 6 0"
             }
             Sign::Bin => "M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7",
-            Sign::Bluetooth => "M6 7l12 10-6 5V2l6 5L6 17",
+            Sign::Bluetooth => "M5 6l14 12-7 4V2l7 5L5 18",
             Sign::Calculator => {
                 "M5 2h14v20H5ZM8.5 6h7v3h-7ZM8.5 13.5h.1m3.3 0h.1m3.3 0h.1M8.5 17.5h.1m3.3 0h.1m3.3 0h.1"
             }
@@ -76,64 +82,69 @@ impl Sign {
             Sign::Close => "M6 6l12 12M18 6 6 18",
             Sign::Code => "M8 8l-5 4 5 4m8-8 5 4-5 4m-3-11-2 14",
             Sign::Convert => "M3 7h17m-5-5 5 5-5 5M21 17H4m5-5-5 5 5 5",
-            Sign::Dark => "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M12 3v18",
-            Sign::Dial => "M4 18a10 10 0 1 1 16 0Z",
+            Sign::Dark => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 3v18M15 5v14M18 6v12",
             Sign::Edit => "M3 21l1-5L17 3l4 4L8 20ZM14 6l4 4",
             Sign::Enter => "M20 5v9H4m5-5-5 5 5 5",
             Sign::File => "M5 2h9l5 5v15H5ZM14 2v6h5M9 12h6m-6 4h5",
             Sign::Film => "M2 5h20v14H2ZM10 9l5 3-5 3Z",
             Sign::Folder => "M2 6q0-2 2-2h5l2 3h9q2 0 2 2v9q0 2-2 2H4q-2 0-2-2ZM2 10h20",
-            Sign::Gauge => "M4 18a10 10 0 1 1 16 0ZM12 14l5-6",
             Sign::Headphones => {
-                "M3 16v-4a9 9 0 0 1 18 0v4M3 14q0-2 2-2h2v9H5q-2 0-2-2zM21 14q0-2-2-2h-2v9h2q2 0 2-2z"
+                "M3 15v-3a9 9 0 0 1 18 0v3M3 14h4v7H5q-2 0-2-2ZM21 14h-4v7h2q2 0 2-2Z"
             }
             Sign::Keyboard => {
                 "M2 5h20v14H2ZM6 9h.1m4 0h.1m4 0h.1m4 0h.1M6 12h.1m4 0h.1m4 0h.1m4 0h.1M8 15h8"
             }
-            Sign::Left => "M15 5l-7 7 7 7",
+            Sign::Language => {
+                "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM2 12h20M12 2q-9 10 0 20 9-10 0-20"
+            }
+            Sign::Memory => "M2 6h20v11H2ZM6 10v3m4-3v3m4-3v3m4-3v3M6 17v2m6-2v2m6-2v2",
+            Sign::Processor => {
+                "M5 5h14v14H5ZM9 9h6v6H9ZM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"
+            }
+            Sign::SoundBody => "M3 9h4l5-5v16l-5-5H3Z",
+            Sign::SoundNear => "M16 8q4 4 0 8",
+            Sign::SoundFar => "M19 5q6 7 0 14",
+            Sign::Left => "M15 6l-6 6 6 6",
             Sign::Lines => "M4 6h16M4 12h16M4 18h10",
             Sign::Lock => "M5 11h14v10H5ZM8 11V7a4 4 0 0 1 8 0v4",
-            Sign::Mirror => "M2 9h14v11H2ZM7 6V4h15v11h-3",
-            Sign::Moon => "M20.5 14A9 9 0 0 1 10 3a9.2 9.2 0 1 0 10.5 11Z",
-            Sign::Mute => "M3 9h4l5-5v16l-5-5H3zM16 9l6 6m0-6-6 6",
-            Sign::Nearby => "M5 18a10 10 0 1 1 14 0M8 15a6 6 0 1 1 8 0M12 10h.01M9 21l3-5 3 5Z",
-            Sign::Next => "M13 12 3 5v14zM22 12 12 5v14Z",
+            Sign::Mirror => "M4 16H2V4h15v3M7 10h15v10H7Z",
+            Sign::Moon => "M21 14A9.5 9.5 0 0 1 10 3 9.5 9.5 0 1 0 21 14Z",
+            Sign::Mute => "M3 9h4l5-5v16l-5-5H3ZM16 9l6 6m0-6-6 6",
+            Sign::Nearby => {
+                "M8 16a6 6 0 1 1 8 0M5 19a10 10 0 1 1 14 0M12 14l-4 7h8ZM13 11a1 1 0 1 1-2 0 1 1 0 1 1 2 0"
+            }
+            Sign::Next => "M5 5l12 7-12 7ZM19 5v14",
             Sign::Note => {
                 "M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0"
             }
-            Sign::Pause => "M5 4h5v16H5zm9 0h5v16h-5z",
+            Sign::Pause => "M8 5v14m8-14v14",
             Sign::Person => "M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21q0-7 8-7t8 7",
             Sign::Picture => {
                 "M3 4h18v16H3ZM3 16l5-5 5 5 3-3 5 5M17 8.5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 0 1 3 0"
             }
-            Sign::Play => "M6 4Q6 2 8 3L21 11Q22 12 21 13L8 21Q6 22 6 20Z",
+            Sign::Play => "M7 4v16l13-8Z",
             Sign::Power => "M12 2v9M6 5a9 9 0 1 0 12 0",
-            Sign::Previous => "M11 12l10-7v14zM2 12l10-7v14Z",
+            Sign::Previous => "M19 5 7 12l12 7ZM5 5v14",
             Sign::Restart => "M20 12a8 8 0 1 1-2.6-5.9M18 2v5h-5",
-            Sign::Right => "M9 5l7 7-7 7",
+            Sign::Right => "M9 6l6 6-6 6",
             Sign::Screen => "M3 5h18v12H3ZM8 21h8m-4-4v4",
-            Sign::Screenshot => "M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M12 8v8m-4-4h8",
-            Sign::Search => "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0m-2 5 6 6",
+            Sign::Screenshot => "M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 8h10v8H7Z",
+            Sign::Search => "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6",
             Sign::Sliders => {
-                "M6 3.5h12a3.3 3.3 0 0 1 0 6.6H6a3.3 3.3 0 0 1 0-6.6M6 14h12a3.3 3.3 0 0 1 0 6.6H6A3.3 3.3 0 0 1 6 14 M6.4 6.8h.5m10.3 10.5h.5"
+                "M3 7h4m5 0h9M3 17h10m5 0h3M12 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M18 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0"
             }
-            Sign::Sound => "M3 9h4l5-5v16l-5-5H3zM16 9q3 3 0 6m3-9q6 6 0 12",
+            Sign::Sound => "M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8M19 5q6 7 0 14",
             Sign::Sun => {
-                "M16.5 12a4.5 4.5 0 1 1-9 0 4.5 4.5 0 0 1 9 0M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"
+                "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"
             }
-            Sign::Task => "M2 5h12v10H2Zm16 4h4v10H8v-1",
-            Sign::Timer => "M20 14a8 8 0 1 1-16 0 8 8 0 0 1 16 0M10 2h4m-2 4V2m6 6 2-2m-8 8 3-4",
-            Sign::Wifi => "M2 8Q12-1 22 8M5.5 12Q12 6 18.5 12M9 16q3-3 6 0M12 19h.1",
-            Sign::WifiLow => "M9 16q3-3 6 0M12 19h.1",
-            Sign::WifiMiddle => "M5.5 12Q12 6 18.5 12",
-            Sign::WifiHigh => "M2 8Q12-1 22 8",
+            Sign::Task => "M3 4h18v5H3ZM3 13h7v7H3ZM14 13h7v7h-7Z",
+            Sign::Timer => "M20 14a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM10 2h4M12 14l3-4M18 8l2-2",
+            Sign::Wifi => "M2 8q10-9 20 0M5 12q7-6 14 0M8 16q4-4 8 0M12 20h.1",
+            Sign::WifiLow => "M8 16q4-4 8 0M12 20h.1",
+            Sign::WifiMiddle => "M5 12q7-6 14 0",
+            Sign::WifiHigh => "M2 8q10-9 20 0",
             Sign::Wired => "M9 3h6v5H9ZM3 16h6v5H3ZM15 16h6v5h-6ZM12 8v4M6 16v-4h12v4",
         }
-    }
-
-    /// Drawn whole and not in outline.
-    fn solid(self) -> bool {
-        matches!(self, Sign::Play | Sign::Pause | Sign::Previous | Sign::Next)
     }
 }
 
@@ -145,19 +156,10 @@ pub fn draw(canvas: &mut Pixmap, sign: Sign, cx: f32, cy: f32, size: f32, ink: C
     let k = size / 24.0;
     let at = Transform::from_row(k, 0.0, 0.0, k, cx - size / 2.0, cy - size / 2.0);
     let paint = crate::render::paint(ink);
-    if sign.solid() {
-        canvas.fill_path(&path, &paint, FillRule::Winding, at, None);
-    }
-    if sign == Sign::Dark
-        && let Some(half) = parse("M12 3a9 9 0 0 0 0 18Z")
-    {
-        canvas.fill_path(&half, &paint, FillRule::Winding, at, None);
-    }
     let stroke = Stroke {
         width: match sign {
-            _ if sign.solid() => 1.0,
-            Sign::Wifi | Sign::WifiLow | Sign::WifiMiddle | Sign::WifiHigh => 2.6,
-            _ => 1.9,
+            Sign::Pause => 3.0,
+            _ => 1.8,
         },
         line_cap: LineCap::Round,
         line_join: LineJoin::Round,
@@ -307,7 +309,13 @@ fn arc(path: &mut PathBuilder, from: (f32, f32), to: (f32, f32), r: f32, large: 
 mod tests {
     use super::*;
 
-    const ALL: [Sign; 49] = [
+    const ALL: [Sign; 53] = [
+        Sign::Language,
+        Sign::Memory,
+        Sign::Processor,
+        Sign::SoundBody,
+        Sign::SoundNear,
+        Sign::SoundFar,
         Sign::WifiLow,
         Sign::WifiMiddle,
         Sign::WifiHigh,
@@ -323,12 +331,10 @@ mod tests {
         Sign::Close,
         Sign::Convert,
         Sign::Dark,
-        Sign::Dial,
         Sign::Edit,
         Sign::Enter,
         Sign::File,
         Sign::Folder,
-        Sign::Gauge,
         Sign::Headphones,
         Sign::Keyboard,
         Sign::Left,

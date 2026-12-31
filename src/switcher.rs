@@ -466,7 +466,7 @@ impl State {
                 let side = self.icon + 2.0 * grow;
                 let mark = (r.left as f32 - grow, r.top as f32 - grow, side, side);
                 let corner = (self.icon * 0.25 + grow).min(crate::design::CARD_RADIUS * s);
-                crate::design::piece(&mut canvas, mark, corner, s, crate::theme::group());
+                crate::design::piece(&mut canvas, mark, corner, crate::theme::group());
                 crate::design::focus_ring(&mut canvas, mark, corner, s);
             }
             if let Some(icon) = &entry.icon {
@@ -503,7 +503,6 @@ impl State {
                         &mut canvas,
                         (x, y + 1.0 * s, rw, rh - 2.0 * s),
                         crate::design::ROW_RADIUS * s,
-                        s,
                         crate::theme::accent_row(255),
                     );
                 }

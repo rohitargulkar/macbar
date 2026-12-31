@@ -19,8 +19,9 @@ static DARK: AtomicBool = AtomicBool::new(true);
 
 /// Macbar's own accent, macOS's blue: the default.
 pub const BLUE: (u8, u8, u8) = (10, 132, 255);
-/// What stands for it wherever white is drawn on it.
+/// What stands for it wherever white is drawn on it, in dark and in light.
 const SEA: (u8, u8, u8) = (6, 102, 213);
+const DEEP: (u8, u8, u8) = (0, 61, 158);
 
 /// The accent chosen, as 0xRRGGBB.
 static ACCENT: AtomicU32 = AtomicU32::new(pack(BLUE));
@@ -155,17 +156,20 @@ struct Shades {
     row: (u8, u8, u8),
     hover: (u8, u8, u8),
     pressed: (u8, u8, u8),
+    /// On glass: see `active`.
+    active: (u8, u8, u8),
 }
 
 fn shades(colour: (u8, u8, u8)) -> Shades {
-    // Macbar's own blue, a shade deeper than macOS's, on which white words read.
+    // Macbar's own blue, deeper than macOS's, on which white words read.
     if colour == BLUE {
         return Shades {
-            bright: SEA,
-            base: SEA,
-            row: SEA,
-            hover: (30, 122, 230),
-            pressed: (4, 82, 176),
+            bright: pick(SEA, DEEP),
+            base: pick(SEA, DEEP),
+            row: pick(SEA, DEEP),
+            hover: pick((30, 122, 230), (26, 84, 180)),
+            pressed: pick((4, 82, 176), (0, 46, 122)),
+            active: pick((180, 225, 255), DEEP),
         };
     }
     let base = darkened(colour, 3.0);
@@ -175,6 +179,7 @@ fn shades(colour: (u8, u8, u8)) -> Shades {
         row: darkened(scaled(base, 0.85), 4.5),
         hover: lightened(base, 0.12),
         pressed: scaled(base, 0.8),
+        active: pick(lightened(colour, 0.68), darkened(colour, 9.0)),
     }
 }
 
@@ -295,46 +300,63 @@ pub fn ink(alpha: u8) -> Color {
 
 /// How strong words that stand behind the rest are drawn: a shortcut, a note, a heading.
 pub fn faint() -> f32 {
-    pick(0.77, 0.79)
+    pick(0.85, 0.86)
 }
 
 /// A panel's background where there's no glass.
 pub fn sheet() -> Color {
-    rgba([41, 43, 50, 255], [233, 235, 241, 255])
+    rgba([31, 38, 55, 255], [226, 234, 243, 255])
 }
 
-/// A group of rows, or a button, on a panel.
+/// A button on a panel, or something else that has to stand apart.
 pub fn group() -> Color {
-    rgba([255, 255, 255, 19], [255, 255, 255, 115])
+    rgba([255, 255, 255, 26], [13, 32, 53, 18])
 }
 
 /// The line between two rows.
 pub fn line() -> Color {
-    rgba([255, 255, 255, 44], [20, 25, 34, 34])
+    rgba([255, 255, 255, 44], [13, 32, 53, 34])
 }
 
 /// Behind what the pointer is on, and what it presses.
 pub fn hover() -> Color {
-    rgba([255, 255, 255, 18], [11, 22, 52, 18])
+    rgba([255, 255, 255, 28], [13, 32, 53, 20])
 }
 
 pub fn pressed() -> Color {
-    rgba([255, 255, 255, 46], [11, 22, 52, 36])
+    rgba([255, 255, 255, 42], [13, 32, 53, 43])
 }
 
 /// The part of a slider or a meter that isn't filled.
 pub fn track() -> Color {
-    rgba([255, 255, 255, 64], [18, 21, 35, 54])
+    rgba([255, 255, 255, 64], [17, 23, 39, 48])
+}
+
+/// The track of a switch that's off.
+pub fn off() -> Color {
+    rgba([255, 255, 255, 82], [17, 23, 39, 112])
+}
+
+/// What's on: its symbol, its words, a switch's track and a slider's filled part. The accent,
+/// deep in light and pale in dark, so that it reads on glass as words do.
+pub fn active() -> Color {
+    let (r, g, b) = current().active;
+    Color::from_rgba8(r, g, b, 255)
+}
+
+/// The knob on `active`.
+pub fn on_active() -> Color {
+    rgba([17, 23, 39, 255], [255, 255, 255, 255])
 }
 
 /// Round what the keyboard is on.
 pub fn focus() -> Color {
-    rgba([101, 182, 255, 255], [0, 105, 234, 255])
+    active()
 }
 
 /// The colour of text, lines and symbols, without alpha.
 pub fn ink_rgb() -> (u8, u8, u8) {
-    pick((255, 255, 255), (23, 25, 30))
+    pick((255, 255, 255), (17, 23, 39))
 }
 
 /// `dark` while Macbar looks dark, otherwise `light`, each red, green, blue and alpha.
@@ -352,7 +374,7 @@ mod tests {
         let blue = Accent::Blue;
         apply(Appearance::Light, blue, None);
         assert!(!dark());
-        assert_eq!(ink_rgb(), (23, 25, 30));
+        assert_eq!(ink_rgb(), (17, 23, 39));
         assert!(!apply(Appearance::Light, blue, None), "nothing changed");
         assert!(apply(Appearance::Dark, blue, None));
         assert!(dark());

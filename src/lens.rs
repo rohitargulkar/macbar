@@ -32,7 +32,7 @@ pub struct Style {
     tint: ([u8; 4], [u8; 4]),
     /// How far the picture is blurred first, in pixels.
     blur: usize,
-    /// A fine edge all round.
+    /// Light on its face and a fine line of it along its top, as `glass` draws them.
     rim: bool,
     /// Words stand on it: where what's behind is too near their colour, it's tinted more.
     words: bool,
@@ -40,7 +40,7 @@ pub struct Style {
 
 pub const DOCK: Style = Style {
     tint: crate::glass::DOCK.tint,
-    blur: 16,
+    blur: 20,
     rim: true,
     words: false,
 };
@@ -48,7 +48,7 @@ pub const DOCK: Style = Style {
 /// The menu bar has no edge but its lower one.
 pub const MENU_BAR: Style = Style {
     tint: crate::glass::MENU_BAR.tint,
-    blur: 16,
+    blur: 20,
     rim: false,
     words: true,
 };
@@ -82,51 +82,9 @@ pub struct Picture {
     /// heavily is kept at half size.
     shrink: usize,
     pixels: Vec<[u8; 3]>,
-    /// The same before it was softened, for the edge that bends it. Empty without one.
-    sharp: Vec<[u8; 3]>,
     /// How bright what it was taken of is, 0 to 255, inside the margin, before any tint.
     light: f32,
 }
-
-/// The bent edge of a Dock: how the glass is there, and what it's drawn from.
-struct Bent<'a> {
-    picture: &'a Picture,
-    origin: POINT,
-    glass: crate::liquid::Liquid,
-    scale: f32,
-}
-
-impl Bent<'_> {
-    /// The colour at `(px, py)` on the canvas, `depth` inside the edge whose way out is `n`:
-    /// what's `soft` there goes over into what the edge bends.
-    fn colour(&self, soft: [f32; 3], (px, py): (f32, f32), n: (f32, f32), at: Depth) -> [f32; 3] {
-        let (bend, t, lit, shade) = at;
-        let picture = self.picture;
-        let (wide, tall, shrink) = (picture.width(), picture.height(), picture.shrink as f32);
-        let body = 1.0 - t * t * (3.0 - 2.0 * t);
-        let (tint, share) = self.glass.tint;
-        let share = share * (0.45 + 0.55 * t);
-        std::array::from_fn(|c| {
-            let by = bend * (1.0 + (c as f32 - 1.0) * self.glass.rainbow);
-            let place = |at: f32, from: i32, most: usize| {
-                (((at - from as f32) / shrink).max(0.0) as usize).min(most - 1)
-            };
-            let x = place(
-                self.origin.x as f32 + px - n.0 * by,
-                picture.area.left,
-                wide,
-            );
-            let y = place(self.origin.y as f32 + py - n.1 * by, picture.area.top, tall);
-            let seen = f32::from(picture.sharp[y * wide + x][c]);
-            let bent = (seen + (tint[c] - seen) * share) * (1.0 - shade);
-            let own = soft[c] + (bent - soft[c]) * body;
-            own + (255.0 - own) * lit
-        })
-    }
-}
-
-/// How bent and lit the glass is somewhere (see `liquid::at_depth`).
-type Depth = (f32, f32, f32, f32);
 
 impl Picture {
     fn width(&self) -> usize {
@@ -549,14 +507,10 @@ fn crop(all: &[[u8; 4]], place: RECT, area: RECT, style: Style, dark: bool) -> O
         tinted: crate::glass::tinted(),
         shrink: 1,
         pixels,
-        sharp: Vec::new(),
         light,
     };
     if style.blur >= 4 {
         halve(&mut picture);
-    }
-    if style.rim {
-        picture.sharp = picture.pixels.clone();
     }
     soften(&mut picture, style);
     Some(picture)
@@ -640,7 +594,7 @@ fn blur_pass(
     }
 }
 
-/// A blur, then the colours lifted and tinted: a clearer version of the plain glass.
+/// A blur, then the tint, as the plain glass has them.
 fn soften(picture: &mut Picture, style: Style) {
     let (w, h) = (picture.width(), picture.height());
     let mut other = picture.pixels.clone();
@@ -671,39 +625,71 @@ fn soften(picture: &mut Picture, style: Style) {
             0.0
         };
         let share = (share + more).min(0.8);
-        *pixel = std::array::from_fn(|k| {
-            let lifted = (grey + (colour[k] - grey) * 1.3).clamp(0.0, 255.0);
-            (lifted + (tint[k] - lifted) * share) as u8
-        });
+        *pixel = std::array::from_fn(|k| (colour[k] + (tint[k] - colour[k]) * share) as u8);
     }
 }
 
-/// The glass: the picture cut to the bar's shape, with its edge.
+/// The light on a bar's face: how much white each part of it takes, looked up along the light.
+struct Wash {
+    /// From 0 to 256, for 256 steps along it.
+    steps: [u16; 256],
+    /// How far along the bar's top left corner is, and how far a pixel right and one down go.
+    from: f32,
+    right: f32,
+    down: f32,
+}
+
+impl Wash {
+    fn new(bar: &Bar, dark: bool) -> Self {
+        let ((x0, y0), (x1, y1)) = crate::design::wash_line(bar.width, bar.height);
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let long = (dx * dx + dy * dy).max(1.0);
+        let stops = crate::design::WASH
+            .map(|(at, on_dark, on_light)| (at, f32::from(if dark { on_dark } else { on_light })));
+        let steps = std::array::from_fn(|i| {
+            let t = i as f32 / 255.0;
+            let after = stops
+                .iter()
+                .position(|stop| stop.0 >= t)
+                .unwrap_or(2)
+                .max(1);
+            let ((a, from), (b, to)) = (stops[after - 1], stops[after]);
+            let share = ((t - a) / (b - a)).clamp(0.0, 1.0);
+            ((from + (to - from) * share) * 256.0 / 255.0).round() as u16
+        });
+        Self {
+            steps,
+            from: -(x0 * dx + y0 * dy) / long * 255.0,
+            right: dx / long * 255.0,
+            down: dy / long * 255.0,
+        }
+    }
+
+    fn on(&self, colour: [u8; 3], x: f32, y: f32) -> [u8; 3] {
+        let along = self.from + x * self.right + y * self.down;
+        let share = u32::from(self.steps[along as usize & 255]);
+        colour.map(|c| (u32::from(c) + (((255 - u32::from(c)) * share) >> 8)) as u8)
+    }
+}
+
+/// The glass: the picture cut to the bar's shape, with the light on it.
 fn paint(canvas: &mut Pixmap, picture: &Picture, origin: POINT, bar: &Bar, style: Style) {
     if picture.outdated() || !picture.holds(origin, bar) {
         return;
     }
-    let (on_dark, on_light) = (70u8, 191u8);
-    let rim = match (style.rim, picture.dark) {
-        (false, _) => 0.0,
-        (true, true) => f32::from(on_dark) / 255.0,
-        (true, false) => f32::from(on_light) / 255.0,
-    };
+    let [upper, lower] = [crate::design::UPPER_EDGE, crate::design::LOWER_EDGE].map(|edge| {
+        f32::from(crate::design::edge_light(
+            edge,
+            crate::glass::scale(),
+            picture.dark,
+        )) / 255.0
+    });
+    let upper = if style.rim { upper } else { 0.0 };
+    let wash = Wash::new(bar, picture.dark);
     let (hw, hh) = (bar.width / 2.0, bar.height / 2.0);
     let (cx, cy) = (bar.left + hw, bar.top + hh);
     let radius = bar.radius.min(hw).min(hh);
     let columns = canvas.width() as usize;
-    let bent = (style.rim && !picture.sharp.is_empty()).then(|| Bent {
-        picture,
-        origin,
-        glass: crate::liquid::dock(match picture.dark {
-            true => style.tint.0,
-            false => style.tint.1,
-        }),
-        scale: crate::glass::scale(),
-    });
-    // How far in the edge has a say.
-    let reach = bent.as_ref().map_or(2.0, |b| b.glass.bevel * b.scale);
     let xs =
         (bar.left.floor().max(0.0) as usize)..((bar.left + bar.width).ceil() as usize).min(columns);
     let ys = (bar.top.floor().max(0.0) as usize)
@@ -716,16 +702,15 @@ fn paint(canvas: &mut Pixmap, picture: &Picture, origin: POINT, bar: &Bar, style
         let row = picture.row(origin.y + y as i32);
         // How far past the straight part of the sides this row is, among the round corners.
         let dy = (py - cy).abs() - (hh - radius);
-        let edge = (py - cy).abs() > hh - reach;
-        let clear = reach + if dy > 0.0 { radius } else { 0.0 };
-        // Along the straight part of the top and the bottom it's the same all the way.
-        let (up, down) = (hh - (py - cy).abs(), (0.0, (py - cy).signum()));
-        let along = (bent.as_ref().filter(|_| edge))
-            .map(|b| crate::liquid::at_depth(up, down, &b.glass, b.scale));
+        let edge = (py - cy).abs() > hh - 2.0;
+        let clear = 2.0 + if dy > 0.0 { radius } else { 0.0 };
         for x in xs.clone() {
             let px = x as f32 + 0.5;
             let column = (origin.x + x as i32 - picture.area.left).max(0) as usize >> shift;
-            let colour = row[column.min(row.len() - 1)];
+            let mut colour = row[column.min(row.len() - 1)];
+            if style.rim {
+                colour = wash.on(colour, px - bar.left, py - bar.top);
+            }
             let under = pixels[y * columns + x];
             // Inside there's nothing to work out: most of a bar.
             if !edge && (px - cx).abs() < hw - clear {
@@ -750,30 +735,13 @@ fn paint(canvas: &mut Pixmap, picture: &Picture, origin: POINT, bar: &Bar, style
             if cover <= 0.0 || under.alpha() == 255 {
                 continue;
             }
-            // A line as wide as a pixel along the edge.
-            let colour = match &bent {
-                Some(bent) => {
-                    let soft = colour.map(f32::from);
-                    let (n, at) = match along {
-                        Some(along) if dx <= 0.0 && dx < dy && cover >= 1.0 => (down, along),
-                        _ => {
-                            let side = (px - cx).signum();
-                            let n = match (dx > 0.0, dy > 0.0) {
-                                (true, true) => (dx / outside * side, dy / outside * down.1),
-                                _ if dx > dy => (side, 0.0),
-                                _ => down,
-                            };
-                            let (glass, s) = (&bent.glass, bent.scale);
-                            (n, crate::liquid::at_depth(-distance, n, glass, s))
-                        }
-                    };
-                    bent.colour(soft, (px, py), n, at)
-                }
-                None => {
-                    let light = rim * (1.5 + distance).clamp(0.0, 1.0);
-                    colour.map(|c| f32::from(c) + (255.0 - f32::from(c)) * light)
-                }
-            };
+            // A line as wide as a pixel along the edge, which fades out round the corners.
+            let round = radius.max(8.0);
+            let down = 1.0 - (py - bar.top) / round;
+            let up = 1.0 - (bar.top + bar.height - py) / round;
+            let light = (upper * down.max(0.0) + lower * up.max(0.0)).min(1.0)
+                * (1.5 + distance).clamp(0.0, 1.0);
+            let colour = colour.map(|c| f32::from(c) + (255.0 - f32::from(c)) * light);
             pixels[y * columns + x] = behind_pixel(under, colour, cover);
         }
     }
@@ -882,10 +850,7 @@ mod tests {
     #[ignore = "timing, not a check: run with --nocapture"]
     fn time_the_glass() {
         let time = |name: &str, width: u32, height: u32, bar: Bar, style: Style| {
-            let mut picture = gradient(rect(-40, -40, width as i32 + 40, height as i32 + 40));
-            if style.rim {
-                picture.sharp = picture.pixels.clone();
-            }
+            let picture = gradient(rect(-40, -40, width as i32 + 40, height as i32 + 40));
             let mut canvas = Pixmap::new(width, height).unwrap();
             let start = Instant::now();
             for _ in 0..200 {
@@ -975,7 +940,6 @@ mod tests {
             tinted: false,
             shrink: 1,
             pixels,
-            sharp: Vec::new(),
             light: 0.0,
         }
     }
@@ -1003,12 +967,19 @@ mod tests {
         let picture = gradient(rect(0, 0, 250, 136));
         paint(&mut canvas, &picture, POINT::default(), &BAR, DOCK);
         let at = |x: u32, y: u32| canvas.pixel(x, y).unwrap();
+        // The light on it: some from the top left, none past the middle, a little at the end.
+        let wash = Wash::new(&BAR, picture.dark);
         for (x, y) in [(120, 70), (43, 70), (196, 70), (120, 43)] {
-            assert!(at(x, y).red().abs_diff(x as u8) <= 1, "{x}, {y}");
-            assert!(at(x, y).green().abs_diff(y as u8) <= 1, "{x}, {y}");
+            let (px, py) = (x as f32 + 0.5 - BAR.left, y as f32 + 0.5 - BAR.top);
+            let [red, green, _] = wash.on([x as u8, y as u8, 0], px, py);
+            assert!(at(x, y).red().abs_diff(red) <= 1, "{x}, {y}");
+            assert!(at(x, y).green().abs_diff(green) <= 1, "{x}, {y}");
         }
-        // The outermost pixel is lit, and nothing is outside or off the round corners.
-        assert!(at(40, 70).red() > 80 && at(120, 40).green() > 80);
+        let blue = |x: f32, y: f32| wash.on([0; 3], x, y)[2];
+        assert!(blue(1.0, 1.0) >= 28 && blue(90.0, 31.0) <= 1);
+        assert!((6..=10).contains(&blue(159.0, 55.0)));
+        // The top line is lit, the sides aren't, and nothing is outside or off the round corners.
+        assert!(at(120, 40).green() > 80 && at(40, 70).red() < 80);
         for (x, y) in [(20, 68), (39, 70), (41, 41)] {
             assert_eq!(at(x, y).alpha(), 0, "{x}, {y}");
         }

@@ -29,25 +29,6 @@ pub struct Surface {
     shown: Cell<Option<(HWND, POINT, u8)>>,
 }
 
-/// Shows what the layered window `hwnd` was last given at `opacity`, without drawing it anew.
-pub fn fade(hwnd: HWND, opacity: u8) {
-    let blend = blend(opacity);
-    unsafe {
-        let blend = Some(&raw const blend);
-        let _ = UpdateLayeredWindow(
-            hwnd,
-            None,
-            None,
-            None,
-            None,
-            None,
-            COLORREF(0),
-            blend,
-            ULW_ALPHA,
-        );
-    }
-}
-
 impl Surface {
     pub fn new(width: u32, height: u32) -> Option<Self> {
         let (width, height) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);

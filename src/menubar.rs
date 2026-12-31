@@ -2283,8 +2283,7 @@ pub fn draw_volume(canvas: &mut Pixmap, left: f32, mid: f32, s: f32, volume: Vol
     };
     let ink = crate::theme::ink(235);
     if silent(volume) {
-        // The struck speaker is narrower: in the middle of the same room.
-        crate::glyphs::speaker(canvas, left + 2.0 * s, mid, s, ink, 0, true);
+        crate::glyphs::speaker(canvas, left, mid, s, ink, 0, true);
         return;
     }
     crate::glyphs::speaker(canvas, left, mid, s, crate::theme::ink(70), 3, false);
@@ -2307,18 +2306,18 @@ pub fn draw_battery(canvas: &mut Pixmap, x: f32, mid: f32, s: f32, battery: Batt
     let (width, height) = (21.0 * s, 10.0 * s);
     let top = mid - height / 2.0;
     if let Some(body) = rounded_rect(x, top, width, height, 3.0 * s) {
-        canvas.stroke_shape(&body, &ink(235), &stroke(1.0 * s));
+        canvas.stroke_shape(&body, &ink(255), &stroke(1.35 * s));
     }
     if let Some(nub) = rounded_rect(
         x + width + 1.0 * s,
         mid - 2.0 * s,
-        1.8 * s,
+        1.6 * s,
         4.0 * s,
         0.8 * s,
     ) {
-        canvas.fill_shape(&nub, &ink(235));
+        canvas.fill_shape(&nub, &ink(255));
     }
-    let inset = 1.6 * s;
+    let inset = 2.2 * s;
     let level = (battery.percent as f32 / 100.0).clamp(0.05, 1.0);
     let mut paint = ink(235);
     paint.set_color(charge_colour(battery));
@@ -2327,7 +2326,7 @@ pub fn draw_battery(canvas: &mut Pixmap, x: f32, mid: f32, s: f32, battery: Batt
         top + inset,
         (width - 2.0 * inset) * level,
         height - 2.0 * inset,
-        1.5 * s,
+        1.0 * s,
     ) {
         canvas.fill_shape(&fill, &paint);
     }
