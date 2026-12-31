@@ -7,6 +7,8 @@
 //! through it. A panel that opens over an app gets flat glass, as macOS's looks there.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{
     IGraphicsEffect, IGraphicsEffect_Impl, IGraphicsEffectSource, IGraphicsEffectSource_Impl,
@@ -216,6 +218,8 @@ pub struct Glass {
     generation: u32,
     /// The compositor couldn't make it: the panel draws its own background.
     failed: bool,
+    /// When the compositor had it on the screen, since it was last put there.
+    shown: Option<Arc<OnceLock<Instant>>>,
 }
 
 struct Scene {
@@ -249,6 +253,7 @@ impl Glass {
             bar: None,
             generation: 0,
             failed: false,
+            shown: None,
         }
     }
 
@@ -261,6 +266,31 @@ impl Glass {
     /// Whether the glass is on the screen.
     pub fn placed(&self) -> bool {
         self.placed.is_some()
+    }
+
+    /// Whether it can be seen by now: the compositor works beside Macbar, and takes a few
+    /// frames to bring a new glass up. True where there's none to wait for.
+    pub fn ready(&self) -> bool {
+        const FRAME: Duration = Duration::from_millis(16);
+        self.placed.is_none()
+            || self.shown.as_ref().is_none_or(|shown| {
+                let since = shown.get();
+                since.is_some_and(|since| since.elapsed() >= FRAME)
+            })
+    }
+
+    /// Notices when what was asked of the compositor so far is on the screen.
+    fn watch(&mut self) {
+        let shown = Arc::new(OnceLock::new());
+        let tell = shown.clone();
+        let asked = crate::compositor::get()
+            .and_then(|c| c.RequestCommitAsync())
+            .and_then(|commit| {
+                commit.when(move |_| {
+                    let _ = tell.set(Instant::now());
+                })
+            });
+        self.shown = asked.ok().map(|()| shown);
     }
 
     /// Hides the glass until it's next put somewhere.
@@ -277,7 +307,8 @@ impl Glass {
     /// Fades the glass with its panel, from 0 (gone) to 1.
     pub fn fade(&self, opacity: f32) {
         if let Some(scene) = &self.scene {
-            let _ = scene.root.SetOpacity(opacity);
+            // Never quite gone, so that the compositor has the blur ready from the start.
+            let _ = scene.root.SetOpacity(opacity.max(0.004));
         }
     }
 
@@ -387,6 +418,7 @@ impl Glass {
             let _ = scene.fit(bar);
             self.bar = Some(bar);
         }
+        let new = self.placed.is_none();
         if self.placed != Some(area) {
             self.placed = Some(area);
             unsafe {
@@ -400,6 +432,9 @@ impl Glass {
                     SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
+        }
+        if new {
+            self.watch();
         }
     }
 }

@@ -1741,8 +1741,7 @@ impl State {
     fn draw_system(&self, canvas: &mut Pixmap, [x, y, w, h]: [f32; 4]) {
         let s = self.scale;
         let mid = y + h / 2.0;
-        // A digit less leaves its room, so nothing moves.
-        let share = |n: u8| format!("{}{n}%", if n < 10 { "\u{2007}" } else { "" });
+        let share = |n: u8| format!("{n}%");
         let (cpu, memory) = match &self.usage {
             Some(usage) => (share(usage.cpu), share(usage.memory())),
             None => ("–".to_owned(), "–".to_owned()),
@@ -1752,9 +1751,11 @@ impl State {
             let picture = self.picture(words, 12.0, bold, 120.0 * s);
             picture.map_or(0.0, |(_, used)| used as f32 / s)
         };
+        // A digit less leaves its room at the end, so nothing moves.
+        let least = wide("00%", true);
         let widths = |name: &str, figure: &str| {
             let name = wide(name, false);
-            (name, 22.0 + name + 5.0 + wide(figure, true))
+            (name, 22.0 + name + 5.0 + wide(figure, true).max(least))
         };
         let ink = crate::theme::ink(255);
         let (cpu_name, cpu_wide) = widths("CPU", &cpu);

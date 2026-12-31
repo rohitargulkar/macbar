@@ -18,8 +18,10 @@ use crate::glass::Glass;
 use crate::surface::Surface;
 
 /// How long a panel takes to come and to go, in milliseconds.
-const IN_MS: f32 = 120.0;
+const IN_MS: f32 = 100.0;
 const OUT_MS: f32 = 130.0;
+/// The longest a panel waits for its glass before it comes without.
+const LONGEST_WAIT_MS: u128 = 120;
 /// The timer a panel's window steps its coming with, and how often: Windows rounds it up to a
 /// frame.
 pub const TIMER: usize = 0xFADE;
@@ -37,27 +39,44 @@ fn moves() -> bool {
 
 /// A panel's coming: how far along it is.
 #[derive(Default)]
-pub struct Coming(Cell<Option<Instant>>);
+pub struct Coming {
+    since: Cell<Option<Instant>>,
+    /// Its glass isn't on the screen yet, and nothing else of it shows until it is: words over
+    /// the window behind it would flash by.
+    waits: Cell<bool>,
+}
 
 impl Coming {
     /// Starts it for the panel `hwnd`, whose window then gets [`TIMER`] until it's there.
     pub fn start(&self, hwnd: HWND) {
         if moves() {
-            self.0.set(Some(Instant::now()));
+            self.since.set(Some(Instant::now()));
+            self.waits.set(true);
             crate::win::start_timer(hwnd, TIMER, FRAME_MS);
         }
     }
 
     /// How much of the panel shows, from 0 to 1.
     pub fn opacity(&self) -> f32 {
-        self.0.get().map_or(1.0, |since| {
-            ease(since.elapsed().as_secs_f32() * 1000.0 / IN_MS)
-        })
+        match self.since.get() {
+            Some(_) if self.waits.get() => 0.0,
+            Some(since) => ease(since.elapsed().as_secs_f32() * 1000.0 / IN_MS),
+            None => 1.0,
+        }
     }
 
     /// The same as Windows counts it.
     pub fn alpha(&self) -> u8 {
         (self.opacity() * 255.0).round() as u8
+    }
+
+    /// Starts to show once the glass is `ready`, or has kept it waiting for too long.
+    fn wait(&self, ready: bool) {
+        let long = |since: Instant| since.elapsed().as_millis() >= LONGEST_WAIT_MS;
+        if self.waits.get() && (ready || self.since.get().is_none_or(long)) {
+            self.waits.set(false);
+            self.since.set(Some(Instant::now()));
+        }
     }
 
     /// One frame of it, in answer to [`TIMER`].
@@ -68,9 +87,11 @@ impl Coming {
         position: POINT,
         glasses: impl IntoIterator<Item = &'a Glass>,
     ) {
+        let glasses: Vec<&Glass> = glasses.into_iter().collect();
+        self.wait(glasses.iter().all(|glass| glass.ready()));
         let opacity = self.opacity();
         if opacity >= 1.0 {
-            self.0.set(None);
+            self.since.set(None);
             crate::win::stop_timer(hwnd, TIMER);
         }
         if let Some(surface) = surface {
@@ -191,7 +212,27 @@ mod tests {
     fn a_panel_that_does_not_come_is_there() {
         let coming = Coming::default();
         assert_eq!((coming.opacity(), coming.alpha()), (1.0, 255));
-        coming.0.set(Some(Instant::now()));
+        coming.since.set(Some(Instant::now()));
         assert!(coming.opacity() < 0.5);
+    }
+
+    #[test]
+    fn nothing_shows_before_the_glass_does() {
+        let ago = |ms| Instant::now().checked_sub(std::time::Duration::from_millis(ms));
+        let coming = Coming::default();
+        coming.since.set(ago(60));
+        coming.waits.set(true);
+        coming.wait(false);
+        assert_eq!(coming.alpha(), 0);
+        coming.wait(true);
+        assert!(
+            !coming.waits.get() && coming.opacity() < 0.5,
+            "from the start"
+        );
+        // Glass that never comes doesn't keep it away.
+        coming.waits.set(true);
+        coming.since.set(ago(130));
+        coming.wait(false);
+        assert!(!coming.waits.get());
     }
 }
