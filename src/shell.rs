@@ -806,8 +806,44 @@ pub fn edit_in_notepad(file: &std::path::Path) {
     );
 }
 
-/// Opens a File Explorer window with `file` selected.
+/// File Pilot, if Rohit has folders open in it instead of in File Explorer: the program Windows
+/// starts for a folder.
+fn file_pilot() -> Option<&'static str> {
+    static PROGRAM: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let program = PROGRAM.get_or_init(|| {
+        let key = r"Software\Classes\Directory\shell\open\command";
+        file_pilot_in(&crate::about::reg_string(HKEY_CURRENT_USER, key, "")?)
+    });
+    // It can have been taken away since.
+    program
+        .as_deref()
+        .filter(|program| std::path::Path::new(program).is_file())
+}
+
+/// Its program in `command`, `"C:\...\FPilot.exe" "%1"`.
+fn file_pilot_in(command: &str) -> Option<String> {
+    let program = command.trim().strip_prefix('"')?.split('"').next()?;
+    let name = program.rsplit('\\').next()?;
+    name.eq_ignore_ascii_case("fpilot.exe")
+        .then(|| program.to_owned())
+}
+
+/// The app that shows files, by name.
+pub fn files_app() -> &'static str {
+    match file_pilot() {
+        Some(_) => "File Pilot",
+        None => "File Explorer",
+    }
+}
+
+/// Shows where `file` is: File Explorer with it selected, or its folder in File Pilot.
 pub fn show_in_explorer(file: &str) {
+    if let Some(program) = file_pilot()
+        && let Some(folder) = std::path::Path::new(file).parent().filter(|f| f.is_dir())
+    {
+        let _ = std::process::Command::new(program).arg(folder).spawn();
+        return;
+    }
     let arguments = HSTRING::from(format!("/select,\"{file}\""));
     let parameters = arguments.clone();
     crate::launch::open(
@@ -1155,5 +1191,19 @@ mod covered_tests {
         assert!(!is_covered(hwnd));
         assert_eq!(uncover(hwnd), None);
         let _ = unsafe { DestroyWindow(hwnd) };
+    }
+}
+
+#[cfg(test)]
+mod file_pilot_tests {
+    use super::*;
+    #[test]
+    fn file_pilot_is_known_by_its_program() {
+        let own = r#""C:\Users\me\FilePilot\FPilot.exe" "%1""#;
+        let program = r"C:\Users\me\FilePilot\FPilot.exe";
+        assert_eq!(file_pilot_in(own).as_deref(), Some(program));
+        assert_eq!(file_pilot_in(r#""C:\Windows\explorer.exe" "%1""#), None);
+        assert_eq!(file_pilot_in(r"C:\Windows\explorer.exe"), None);
+        assert_eq!(file_pilot_in(""), None);
     }
 }

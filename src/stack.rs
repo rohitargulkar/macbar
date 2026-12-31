@@ -271,6 +271,11 @@ fn rect(left: f32, top: f32, width: f32, height: f32) -> RECT {
     }
 }
 
+/// What the button for the folder itself says.
+fn open_in() -> String {
+    format!("Open in {}", crate::shell::files_app())
+}
+
 impl State {
     fn px(&self, v: f32) -> f32 {
         v * self.scale
@@ -439,9 +444,10 @@ impl State {
             let picture_left = area.right as f32 - icon;
             let mid = (area.top + area.bottom) as f32 / 2.0;
             // The name in a dark pill, right-aligned against the picture.
+            let folder = open_in();
             let name = match target {
                 Target::File(i) => self.entries[i].name.as_str(),
-                Target::Folder => "Open in File Explorer",
+                Target::Folder => folder.as_str(),
             };
             if let Some((text, used)) =
                 text::render(name, &style, (label_width - self.px(20.0)) as u32)
@@ -639,9 +645,7 @@ impl State {
                     let height = (area.bottom - area.top) as f32;
                     let place = (left, top, cell_w, height);
                     crate::design::piece(canvas, place, height / 2.0, s, colour);
-                    if let Some((text, used)) =
-                        text::render("Open in File Explorer", &style, cell_w as u32)
-                    {
+                    if let Some((text, used)) = text::render(&open_in(), &style, cell_w as u32) {
                         crate::render::blit_text(
                             canvas,
                             &text,

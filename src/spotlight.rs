@@ -1223,7 +1223,7 @@ fn describe(hit: &Hit) -> (String, String) {
         Hit::Web(query) => (format!("Search the web for “{query}”"), String::new()),
         Hit::Spotify(query) => (
             format!("Search Spotify for “{query}”"),
-            "Opens the Spotify app".to_owned(),
+            "Opens Needle".to_owned(),
         ),
         Hit::Clip(clip) => (clip.title(), clip.detail()),
         Hit::Action(action) => {
@@ -1429,8 +1429,11 @@ fn result_menu(line: usize) {
             if matches!(entry.kind, Kind::File | Kind::Folder) {
                 menu.separator();
                 menu.add(MENU_LOOK, "Quick Look").shortcut("Ctrl+Y");
-                menu.add(MENU_REVEAL, "Show in File Explorer")
-                    .shortcut("Ctrl+Enter");
+                menu.add(
+                    MENU_REVEAL,
+                    format!("Show in {}", crate::shell::files_app()),
+                )
+                .shortcut("Ctrl+Enter");
                 menu.add(MENU_COPY_PATH, "Copy Path");
             }
         }

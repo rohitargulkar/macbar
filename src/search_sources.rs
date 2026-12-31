@@ -63,12 +63,24 @@ fn folder_items(folder: PCWSTR, parsing: SIGDN) -> Vec<(String, String)> {
     found
 }
 
+/// What else `name` is found by: Needle is Rohit's own Spotify, and Activity his Task Manager.
+fn also(name: &str) -> &'static str {
+    match name {
+        "Needle" => "spotify music",
+        "Activity" => "task manager",
+        _ => "",
+    }
+}
+
 /// Every app in the Start menu.
 pub fn apps() -> Vec<Entry> {
     folder_items(w!("shell:AppsFolder"), SIGDN_PARENTRELATIVEPARSING)
         .into_iter()
         .filter(|(name, id)| is_app(name, id))
-        .map(|(name, id)| Entry::new(name, Kind::App, format!(r"shell:AppsFolder\{id}"), "", ""))
+        .map(|(name, id)| {
+            let also = also(&name);
+            Entry::new(name, Kind::App, format!(r"shell:AppsFolder\{id}"), "", also)
+        })
         .collect()
 }
 

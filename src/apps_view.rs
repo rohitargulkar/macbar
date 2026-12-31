@@ -1948,8 +1948,11 @@ fn app_menu(hwnd: HWND, index: usize) {
     }
     menu.separator();
     menu.add(APP_KEEP, "Keep in Dock").checked(docked);
-    menu.add(APP_SHOW_FILE, "Show in File Explorer")
-        .enabled(file.is_some());
+    menu.add(
+        APP_SHOW_FILE,
+        format!("Show in {}", crate::shell::files_app()),
+    )
+    .enabled(file.is_some());
     menu.separator();
     menu.add(APP_UNINSTALL, "Uninstall…");
     // Runs its own message loop: nothing may be borrowed.

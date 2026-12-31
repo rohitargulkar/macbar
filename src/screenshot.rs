@@ -1130,7 +1130,7 @@ unsafe extern "system" fn thumbnail_proc(
                 .unwrap_or_default();
             let mut menu = crate::menu::Menu::new();
             menu.add(MENU_OPEN, "Open");
-            menu.add(MENU_SHOW, "Show in File Explorer");
+            menu.add(MENU_SHOW, format!("Show in {}", crate::shell::files_app()));
             menu.separator();
             menu.add(MENU_DELETE, "Delete");
             THUMBNAIL.with_borrow_mut(|t| {

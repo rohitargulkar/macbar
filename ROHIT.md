@@ -47,6 +47,7 @@ Dock, glass, menu bar and Spotlight for this PC. Rohit's own version of [Limani]
 - Control Center's tiles stand in groups (`control_layout.rs`). An order Rohit made himself stays as it is; the old standard order shows in the new groups without its file being changed.
 - To see a panel beside the design: the ignored tests named `preview` and `preview_design`, one at a time (`--test-threads=1`), with `MACBAR_REFERENCE` as the folder of the design's pictures. They write to `target/coast` (`reference.rs`).
 - Until 30 December 2026 Macbar crashed when a song's state was read just as Windows changed it, a fault in Windows' `Windows.Media.MediaControl.dll`. It's now read only in the events that tell of a change, and once for a new player (`Told` in `media.rs`): never call `GetPlaybackInfo` or `GetTimelineProperties` anywhere else. After a crash the guard starts the Dock again (`crashed` in `guard.rs`). Crash files: `%LOCALAPPDATA%\CrashDumps`.
+- Folders: "Show in File Explorer" goes to File Pilot when Windows opens folders with it (`file_pilot` in `shell.rs`); File Pilot shows the folder, not the marked file. "spotify" in Spotlight finds Needle and "task manager" finds Activity (`also` in `search_sources.rs`).
 - `figures.rs` is no longer used.
 - Codex (GPT) gave Apps, the dialogs, the app switcher, window previews, stacks, the player, the screenshot bar and Quick Look the same look on 30 December 2026.
 - With Windows' animations off, or on battery saver, nothing moves: the Dock doesn't magnify either (`grow` in `main.rs`).

@@ -5820,9 +5820,12 @@ fn icon_menu(hwnd: HWND, index: usize) {
             menu.submenu("Options", options)
                 .icon(menu::Icon::Sign(Sign::Sliders));
             menu.separator();
-            menu.add(ICON_SHOW_FILE, "Show in File Explorer")
-                .enabled(app.file().is_some())
-                .icon(menu::Icon::Sign(Sign::Folder));
+            menu.add(
+                ICON_SHOW_FILE,
+                format!("Show in {}", crate::shell::files_app()),
+            )
+            .enabled(app.file().is_some())
+            .icon(menu::Icon::Sign(Sign::Folder));
             if !windows.is_empty() {
                 menu.add(ICON_HIDE, "Hide")
                     .icon(menu::Icon::Sign(Sign::Moon));
@@ -5847,8 +5850,11 @@ fn icon_menu(hwnd: HWND, index: usize) {
                 menu.add(0, empty).enabled(false);
             }
             menu.separator();
-            menu.add(ICON_OPEN_FOLDER, "Open in File Explorer")
-                .icon(menu::Icon::Sign(Sign::Folder));
+            menu.add(
+                ICON_OPEN_FOLDER,
+                format!("Open in {}", crate::shell::files_app()),
+            )
+            .icon(menu::Icon::Sign(Sign::Folder));
             menu.separator();
             menu.add(ICON_ADD_FOLDER, "Add Folder to Dock…");
             if app.kind == apps::Kind::Stack {
