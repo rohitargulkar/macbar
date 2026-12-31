@@ -103,14 +103,8 @@ pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
 fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass::Look) {
     let (left, top) = (x as f32 + bar.left, y as f32 + bar.top);
     let (w, h, r) = (bar.width, bar.height, bar.radius);
-    if std::env::var_os("MACBAR_LIQUID").is_some() && look.rim {
-        // The Dock's is thinner than a panel's.
-        let liquid = match look.tint.0[3] < 150 {
-            true => crate::liquid::CLEAR,
-            false => crate::liquid::panel(crate::theme::dark()),
-        };
-        return crate::liquid::lay(screen, &[(left, top, w, h, r)], &liquid, scale());
-    }
+    let at = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+    let behind = crate::liquid::Behind::of(screen.clone(), at);
     let blurred = blur(screen, look.saturation);
     let shadow = crate::render::Shadow {
         steps: 14,
@@ -131,13 +125,35 @@ fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass:
         Transform::identity(),
         Some(&mask),
     );
-    let tint = look.tint;
-    let tint = crate::theme::rgba(tint.0, tint.1);
+    let dark = crate::theme::dark();
+    let mut own = crate::theme::pick(look.tint.0, look.tint.1);
+    let area = windows::Win32::Foundation::RECT {
+        left: left as i32,
+        top: top as i32,
+        right: (left + w) as i32,
+        bottom: (top + h) as i32,
+    };
+    if look.liquid {
+        own = crate::glass::enough(own, dark, behind.light(area));
+    }
+    let tint = Color::from_rgba8(own[0], own[1], own[2], own[3]);
     crate::render::fill_rounded(screen, left, top, w, h, r, tint);
     if look.rim {
-        let edge = crate::render::rounded_rect(left + 0.5, top + 0.5, w - 1.0, h - 1.0, r).unwrap();
+        let place = Bar {
+            left,
+            top,
+            width: w,
+            height: h,
+            radius: r,
+        };
+        let size = (screen.width(), screen.height());
+        let liquid = match look.liquid {
+            true => crate::liquid::panel(dark, own),
+            false => crate::liquid::dock(own),
+        };
         crate::design::sheen(screen, &shape, (top, h), 1.0);
-        crate::design::lit_edge(screen, &edge, (left, top, w, h), 1.0, 1.0);
+        let rim = crate::liquid::rim(Some(&behind), at, size, &place, &liquid, scale()).unwrap();
+        crate::render::blit(screen, &rim, 0.0, 0.0, 1.0);
     }
 }
 

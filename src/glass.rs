@@ -15,9 +15,9 @@ use windows::Graphics::Effects::{
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{
-    CompositionBrush, CompositionEffectBrush, CompositionEffectSourceParameter,
-    CompositionRoundedRectangleGeometry, CompositionVisualSurface, Compositor, ContainerVisual,
-    ShapeVisual, SpriteVisual,
+    CompositionBrush, CompositionColorBrush, CompositionEffectBrush,
+    CompositionEffectSourceParameter, CompositionRoundedRectangleGeometry,
+    CompositionVisualSurface, Compositor, ContainerVisual, ShapeVisual, SpriteVisual,
 };
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -37,6 +37,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR, implement, w};
 use windows_numerics::{Vector2, Vector3};
+
+use crate::liquid::Behind;
 
 /// The glass's place inside its panel's window: left, top, width and height, and its corners'
 /// radius, in pixels.
@@ -60,6 +62,8 @@ pub struct Look {
     pub shadow: Option<(f32, f32, u8)>,
     /// How much the colours behind are lifted: 1 leaves them, 1.4 is CSS's `saturate(140%)`.
     pub saturation: f32,
+    /// Its edge bends what's behind it (see `liquid.rs`), and it's as clear as words on it allow.
+    pub liquid: bool,
 }
 
 impl Look {
@@ -75,7 +79,7 @@ impl Look {
 }
 
 /// The screen's scale.
-fn scale() -> f32 {
+pub fn scale() -> f32 {
     unsafe { GetDpiForSystem() as f32 / 96.0 }
 }
 
@@ -85,6 +89,7 @@ pub const DOCK: Look = Look {
     rim: true,
     shadow: Some((18.0, 5.0, 52)),
     saturation: 1.55,
+    liquid: false,
 };
 
 /// The menu bar: thin too, but for its words, with no edge, which would run along the
@@ -94,6 +99,7 @@ pub const MENU_BAR: Look = Look {
     rim: false,
     shadow: None,
     saturation: 1.45,
+    liquid: false,
 };
 
 /// Panels, all of them full of words: dense enough to read over a window as well as over the
@@ -103,6 +109,7 @@ pub const PANEL: Look = Look {
     rim: true,
     shadow: Some((34.0, 14.0, 52)),
     saturation: 1.45,
+    liquid: true,
 };
 
 /// Cards that stand in a column, such as Notification Center's: the same with a shorter
@@ -115,8 +122,25 @@ pub const CARD: Look = Look {
 /// Small labels, such as an app's name over its Dock icon, with a small shadow.
 pub const LABEL: Look = Look {
     shadow: Some((8.0, 2.0, 40)),
+    liquid: false,
     ..PANEL
 };
+
+/// The least of its own colour a liquid panel has, in dark and in light, where what's behind it
+/// lets its words be read all the same.
+const CLEAREST: (u8, u8) = (140, 138);
+
+/// `colour` with as much of it as words need over something as bright as `light`: its darkest
+/// and its brightest patch, 0 to 1.
+pub fn enough([r, g, b, a]: [u8; 4], dark: bool, (least, most): (f32, f32)) -> [u8; 4] {
+    // White words are lost on something bright, dark ones on something dark.
+    let (clearest, hard) = match dark {
+        true => (CLEAREST.0, (most - 0.2) / 0.5),
+        false => (CLEAREST.1, (0.75 - least) / 0.5),
+    };
+    let more = f32::from(a.saturating_sub(clearest)) * hard.clamp(0.0, 1.0);
+    [r, g, b, clearest.min(a) + more.round() as u8]
+}
 
 /// White light along `stops` (see `design::EDGE`) from the corner at `(0, 0)` to `end`, in
 /// shares of what it's put on.
@@ -211,6 +235,10 @@ pub struct Glass {
     generation: u32,
     /// The compositor couldn't make it: the panel draws its own background.
     failed: bool,
+    /// The bent rim, in a window of its own between the glass and the panel.
+    rim: Option<HWND>,
+    /// What the panel opened over, for as long as it shows.
+    behind: Option<Behind>,
 }
 
 struct Scene {
@@ -227,6 +255,8 @@ struct Scene {
     rim_outline: CompositionRoundedRectangleGeometry,
     /// Whether it was made for the dark look.
     dark: bool,
+    /// Its own colour.
+    tint: CompositionColorBrush,
 }
 
 impl Glass {
@@ -239,6 +269,8 @@ impl Glass {
             bar: None,
             generation: 0,
             failed: false,
+            rim: None,
+            behind: None,
         }
     }
 
@@ -255,13 +287,14 @@ impl Glass {
 
     /// Hides the glass until it's next put somewhere.
     pub fn hide(&mut self) {
-        if self.placed.take().is_some()
-            && let Some(window) = self.window
-        {
-            unsafe {
-                let _ = ShowWindow(window, SW_HIDE);
+        if self.placed.take().is_some() {
+            for window in [self.window, self.rim].into_iter().flatten() {
+                unsafe {
+                    let _ = ShowWindow(window, SW_HIDE);
+                }
             }
         }
+        self.behind = None;
     }
 
     /// Fades the glass with its panel, from 0 (gone) to 1.
@@ -269,23 +302,79 @@ impl Glass {
         if let Some(scene) = &self.scene {
             let _ = scene.root.SetOpacity(opacity);
         }
+        if let Some(rim) = self.rim {
+            crate::surface::fade(rim, (opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+        }
     }
 
     /// Tucks the glass back right under `panel`, after the panel was raised to the front.
     pub fn restack(&self, panel: HWND) {
-        if self.placed.is_some()
-            && let Some(window) = self.window
-        {
+        if self.placed.is_none() {
+            return;
+        }
+        let mut over = panel;
+        for window in [self.rim, self.window].into_iter().flatten() {
             unsafe {
-                let _ = SetWindowPos(
-                    window,
-                    Some(panel),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-                );
+                let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+                let _ = SetWindowPos(window, Some(over), 0, 0, 0, 0, still);
+            }
+            over = window;
+        }
+    }
+
+    /// Draws the bent rim for the glass at `bar` on the screen, and gives the glass as much
+    /// colour as its words need there.
+    fn bend(&mut self, panel: HWND, bar: Bar, dark: bool) {
+        let at = POINT {
+            x: bar.left.floor() as i32,
+            y: bar.top.floor() as i32,
+        };
+        let own = Bar {
+            left: bar.left - at.x as f32,
+            top: bar.top - at.y as f32,
+            ..bar
+        };
+        let size = (
+            (own.left + own.width).ceil() as u32,
+            (own.top + own.height).ceil() as u32,
+        );
+        let area = RECT {
+            left: at.x,
+            top: at.y,
+            right: at.x + size.0 as i32,
+            bottom: at.y + size.1 as i32,
+        };
+        if self.placed.is_none() {
+            // More than it needs now: a panel can grow while it's open, and is in the way then.
+            self.behind = Behind::take(RECT {
+                left: area.left - 24,
+                top: area.top - 24,
+                right: area.right + 24,
+                bottom: area.bottom + 240,
+            });
+        }
+        let behind = self.behind.as_ref().filter(|behind| behind.holds(area));
+        let (on_dark, on_light) = self.look.tint;
+        let mut colour = tint(if dark { on_dark } else { on_light }, tinted());
+        if let Some(behind) = behind.filter(|_| !tinted()) {
+            colour = enough(colour, dark, behind.light(area));
+        }
+        if let Some(scene) = &self.scene {
+            let [r, g, b, a] = colour;
+            let _ = scene.tint.SetColor(rgba(r, g, b, a));
+        }
+        let rim = self.rim.or_else(|| make_layer().ok());
+        self.rim = rim;
+        let liquid = crate::liquid::panel(dark, colour);
+        if let Some(rim) = rim
+            && let Some(canvas) = crate::liquid::rim(behind, at, size, &own, &liquid, scale())
+            && let Some(surface) = crate::surface::Surface::from_pixmap(&canvas)
+        {
+            // Windows keeps the picture; nothing of it stays here.
+            surface.present(rim, &canvas, at);
+            unsafe {
+                let still = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                let _ = SetWindowPos(rim, Some(panel), 0, 0, 0, 0, still);
             }
         }
     }
@@ -349,9 +438,9 @@ impl Glass {
         self.window = Some(window);
         let dark = crate::theme::dark();
         let generation = GENERATION.load(Ordering::Relaxed);
-        if self.generation != generation
-            || self.scene.as_ref().is_none_or(|scene| scene.dark != dark)
-        {
+        let remade = self.generation != generation
+            || self.scene.as_ref().is_none_or(|scene| scene.dark != dark);
+        if remade {
             self.drop_scene();
             self.generation = generation;
             // Without it the blurred backdrop shows black.
@@ -371,6 +460,15 @@ impl Glass {
                 return;
             }
         }
+        let moved = self.bar != Some(bar) || self.placed != Some(area);
+        if self.look.liquid && (moved || remade) {
+            let on_screen = Bar {
+                left: bar.left + area.left as f32,
+                top: bar.top + area.top as f32,
+                ..bar
+            };
+            self.bend(panel, on_screen, dark);
+        }
         if self.bar != Some(bar)
             && let Some(scene) = &self.scene
         {
@@ -378,11 +476,12 @@ impl Glass {
             self.bar = Some(bar);
         }
         if self.placed != Some(area) {
+            let over = self.rim.filter(|_| self.look.liquid).unwrap_or(panel);
             self.placed = Some(area);
             unsafe {
                 let _ = SetWindowPos(
                     window,
-                    Some(panel),
+                    Some(over),
                     area.left,
                     area.top,
                     area.right - area.left,
@@ -397,7 +496,7 @@ impl Glass {
 impl Drop for Glass {
     fn drop(&mut self) {
         self.drop_scene();
-        if let Some(window) = self.window.take() {
+        for window in [self.window.take(), self.rim.take()].into_iter().flatten() {
             unsafe {
                 let _ = DestroyWindow(window);
             }
@@ -418,6 +517,15 @@ fn make_window() -> windows::core::Result<HWND> {
             | WS_EX_TOPMOST
             | WS_EX_TOOLWINDOW
             | WS_EX_NOACTIVATE,
+        w!("MacbarGlass"),
+        w!("Macbar"),
+    )
+}
+
+/// The window of a bent rim: a picture that the pointer passes through.
+fn make_layer() -> windows::core::Result<HWND> {
+    crate::win::popup(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
         w!("MacbarGlass"),
         w!("Macbar"),
     )
@@ -463,9 +571,10 @@ impl Scene {
         glass.SetClip(&c.CreateGeometricClipWithGeometry(&outline)?)?;
         let (on_dark, on_light) = look.tint;
         let [r, g, b, a] = tint(if dark { on_dark } else { on_light }, tinted());
+        let tint = c.CreateColorBrushWithColor(rgba(r, g, b, a))?;
         let fills: [CompositionBrush; 2] = [
             saturated_backdrop(&c, look.saturation)?.cast()?,
-            c.CreateColorBrushWithColor(rgba(r, g, b, a))?.cast()?,
+            tint.cast()?,
         ];
         let sheen = match look.rim {
             true => Some(light(&c, &crate::design::SHEEN, dark, v2(0.0, 1.0))?),
@@ -481,7 +590,8 @@ impl Scene {
         // A fine edge.
         let rim_outline = c.CreateRoundedRectangleGeometry()?;
         let rim_shape = c.CreateSpriteShapeWithGeometry(&rim_outline)?;
-        if look.rim {
+        // A liquid one's edge is in its bent rim.
+        if look.rim && !look.liquid {
             let edge = light(&c, &crate::design::EDGE, dark, v2(1.0, 1.0))?;
             rim_shape.SetStrokeBrush(&edge)?;
         }
@@ -504,6 +614,7 @@ impl Scene {
             rim,
             rim_outline,
             dark,
+            tint,
         })
     }
 

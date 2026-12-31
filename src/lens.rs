@@ -82,9 +82,51 @@ pub struct Picture {
     /// heavily is kept at half size.
     shrink: usize,
     pixels: Vec<[u8; 3]>,
+    /// The same before it was softened, for the edge that bends it. Empty without one.
+    sharp: Vec<[u8; 3]>,
     /// How bright what it was taken of is, 0 to 255, inside the margin, before any tint.
     light: f32,
 }
+
+/// The bent edge of a Dock: how the glass is there, and what it's drawn from.
+struct Bent<'a> {
+    picture: &'a Picture,
+    origin: POINT,
+    glass: crate::liquid::Liquid,
+    scale: f32,
+}
+
+impl Bent<'_> {
+    /// The colour at `(px, py)` on the canvas, `depth` inside the edge whose way out is `n`:
+    /// what's `soft` there goes over into what the edge bends.
+    fn colour(&self, soft: [f32; 3], (px, py): (f32, f32), n: (f32, f32), at: Depth) -> [f32; 3] {
+        let (bend, t, lit, shade) = at;
+        let picture = self.picture;
+        let (wide, tall, shrink) = (picture.width(), picture.height(), picture.shrink as f32);
+        let body = 1.0 - t * t * (3.0 - 2.0 * t);
+        let (tint, share) = self.glass.tint;
+        let share = share * (0.45 + 0.55 * t);
+        std::array::from_fn(|c| {
+            let by = bend * (1.0 + (c as f32 - 1.0) * self.glass.rainbow);
+            let place = |at: f32, from: i32, most: usize| {
+                (((at - from as f32) / shrink).max(0.0) as usize).min(most - 1)
+            };
+            let x = place(
+                self.origin.x as f32 + px - n.0 * by,
+                picture.area.left,
+                wide,
+            );
+            let y = place(self.origin.y as f32 + py - n.1 * by, picture.area.top, tall);
+            let seen = f32::from(picture.sharp[y * wide + x][c]);
+            let bent = (seen + (tint[c] - seen) * share) * (1.0 - shade);
+            let own = soft[c] + (bent - soft[c]) * body;
+            own + (255.0 - own) * lit
+        })
+    }
+}
+
+/// How bent and lit the glass is somewhere (see `liquid::at_depth`).
+type Depth = (f32, f32, f32, f32);
 
 impl Picture {
     fn width(&self) -> usize {
@@ -507,10 +549,14 @@ fn crop(all: &[[u8; 4]], place: RECT, area: RECT, style: Style, dark: bool) -> O
         tinted: crate::glass::tinted(),
         shrink: 1,
         pixels,
+        sharp: Vec::new(),
         light,
     };
     if style.blur >= 4 {
         halve(&mut picture);
+    }
+    if style.rim {
+        picture.sharp = picture.pixels.clone();
     }
     soften(&mut picture, style);
     Some(picture)
@@ -647,6 +693,17 @@ fn paint(canvas: &mut Pixmap, picture: &Picture, origin: POINT, bar: &Bar, style
     let (cx, cy) = (bar.left + hw, bar.top + hh);
     let radius = bar.radius.min(hw).min(hh);
     let columns = canvas.width() as usize;
+    let bent = (style.rim && !picture.sharp.is_empty()).then(|| Bent {
+        picture,
+        origin,
+        glass: crate::liquid::dock(match picture.dark {
+            true => style.tint.0,
+            false => style.tint.1,
+        }),
+        scale: crate::glass::scale(),
+    });
+    // How far in the edge has a say.
+    let reach = bent.as_ref().map_or(2.0, |b| b.glass.bevel * b.scale);
     let xs =
         (bar.left.floor().max(0.0) as usize)..((bar.left + bar.width).ceil() as usize).min(columns);
     let ys = (bar.top.floor().max(0.0) as usize)
@@ -659,8 +716,12 @@ fn paint(canvas: &mut Pixmap, picture: &Picture, origin: POINT, bar: &Bar, style
         let row = picture.row(origin.y + y as i32);
         // How far past the straight part of the sides this row is, among the round corners.
         let dy = (py - cy).abs() - (hh - radius);
-        let edge = (py - cy).abs() > hh - 2.0;
-        let clear = 2.0 + if dy > 0.0 { radius } else { 0.0 };
+        let edge = (py - cy).abs() > hh - reach;
+        let clear = reach + if dy > 0.0 { radius } else { 0.0 };
+        // Along the straight part of the top and the bottom it's the same all the way.
+        let (up, down) = (hh - (py - cy).abs(), (0.0, (py - cy).signum()));
+        let along = (bent.as_ref().filter(|_| edge))
+            .map(|b| crate::liquid::at_depth(up, down, &b.glass, b.scale));
         for x in xs.clone() {
             let px = x as f32 + 0.5;
             let column = (origin.x + x as i32 - picture.area.left).max(0) as usize >> shift;
@@ -690,8 +751,29 @@ fn paint(canvas: &mut Pixmap, picture: &Picture, origin: POINT, bar: &Bar, style
                 continue;
             }
             // A line as wide as a pixel along the edge.
-            let light = rim * (1.5 + distance).clamp(0.0, 1.0);
-            let colour = colour.map(|c| f32::from(c) + (255.0 - f32::from(c)) * light);
+            let colour = match &bent {
+                Some(bent) => {
+                    let soft = colour.map(f32::from);
+                    let (n, at) = match along {
+                        Some(along) if dx <= 0.0 && dx < dy && cover >= 1.0 => (down, along),
+                        _ => {
+                            let side = (px - cx).signum();
+                            let n = match (dx > 0.0, dy > 0.0) {
+                                (true, true) => (dx / outside * side, dy / outside * down.1),
+                                _ if dx > dy => (side, 0.0),
+                                _ => down,
+                            };
+                            let (glass, s) = (&bent.glass, bent.scale);
+                            (n, crate::liquid::at_depth(-distance, n, glass, s))
+                        }
+                    };
+                    bent.colour(soft, (px, py), n, at)
+                }
+                None => {
+                    let light = rim * (1.5 + distance).clamp(0.0, 1.0);
+                    colour.map(|c| f32::from(c) + (255.0 - f32::from(c)) * light)
+                }
+            };
             pixels[y * columns + x] = behind_pixel(under, colour, cover);
         }
     }
@@ -800,7 +882,10 @@ mod tests {
     #[ignore = "timing, not a check: run with --nocapture"]
     fn time_the_glass() {
         let time = |name: &str, width: u32, height: u32, bar: Bar, style: Style| {
-            let picture = gradient(rect(-40, -40, width as i32 + 40, height as i32 + 40));
+            let mut picture = gradient(rect(-40, -40, width as i32 + 40, height as i32 + 40));
+            if style.rim {
+                picture.sharp = picture.pixels.clone();
+            }
             let mut canvas = Pixmap::new(width, height).unwrap();
             let start = Instant::now();
             for _ in 0..200 {
@@ -890,6 +975,7 @@ mod tests {
             tinted: false,
             shrink: 1,
             pixels,
+            sharp: Vec::new(),
             light: 0.0,
         }
     }

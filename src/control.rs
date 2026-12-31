@@ -3389,13 +3389,15 @@ mod tests {
         for dark in [false, true] {
             theme::in_look(dark, || {
                 let tint = crate::glass::PANEL.tint;
-                let glass = theme::rgba(tint.0, tint.1);
                 // Without glass, and with it over something black or white.
-                for sheet in [
-                    over([0.0; 3], theme::sheet(), 1.0),
-                    over([0.0; 3], glass, 1.0),
-                    over([1.0; 3], glass, 1.0),
-                ] {
+                // Its own colour goes by how bright that is.
+                let glass = |light: f32| {
+                    let own = theme::pick(tint.0, tint.1);
+                    let [r, g, b, a] = crate::glass::enough(own, dark, (light, light));
+                    over([light; 3], Color::from_rgba8(r, g, b, a), 1.0)
+                };
+                let all = (0..=20).map(|i| glass(i as f32 / 20.0));
+                for sheet in all.chain([over([0.0; 3], theme::sheet(), 1.0)]) {
                     let card = over(sheet, theme::group(), 1.0);
                     let lit = over(card, theme::hover(), 1.0);
                     let pressed = over(card, theme::pressed(), 1.0);
