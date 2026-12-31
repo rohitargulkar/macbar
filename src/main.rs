@@ -56,6 +56,7 @@ mod menu;
 mod menubar;
 mod mirrors;
 mod network;
+mod news;
 mod notifications;
 mod pdf_helper;
 mod peek;
@@ -98,6 +99,7 @@ mod text;
 mod theme;
 mod tiles;
 mod timer;
+mod toasts;
 mod trace;
 mod traffic;
 mod tray;
@@ -6423,6 +6425,10 @@ unsafe extern "system" fn window_proc(
             crate::win::stop_timer(hwnd, STARTUP_HIDE_TIMER);
             // Apps' icons are put on file now if they aren't there, not on its first opening.
             apps_view::prepare();
+            // Read once now, so that they're there the first time the clock is clicked.
+            if with_dock(|d| d.settings.has(Feature::NotificationCenter)).unwrap_or(false) {
+                notifications::prepare();
+            }
             with_dock(|d| {
                 if d.hides() && !d.tracking && d.calling.is_empty() {
                     d.reveal.target = 0.0;

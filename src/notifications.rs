@@ -1,8 +1,8 @@
-//! Notification Center, hanging from the clock at the right of the main screen: widgets (see
-//! `widgets`). Edit Widgets, under the widgets,
-//! adds, removes and moves them. Windows' notifications aren't shown or read. The pointer or
-//! the keyboard work it, as Control Center: Tab and the arrows go from one to the next. Esc or a
-//! click elsewhere closes it.
+//! Notification Center, hanging from the clock at the right of the main screen: Windows'
+//! notifications (see `news`) over widgets (see `widgets`). Edit Widgets, under the widgets,
+//! adds, removes and moves them. The pointer or the keyboard work it, as Control Center: Tab
+//! and the arrows go from one to the next, and Delete clears a notification. Esc or a click
+//! elsewhere closes it.
 
 use std::cell::RefCell;
 
@@ -11,16 +11,17 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SYSTEMTIME,
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, ReleaseCapture, SetCapture, VK_BACK, VK_DELETE, VK_DOWN, VK_ESCAPE, VK_LEFT,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DestroyWindow, SWP_SHOWWINDOW, SetForegroundWindow, WA_INACTIVE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-    WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WM_APP, WM_CAPTURECHANGED, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_TIMER, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
 use windows::core::{PCWSTR, w};
 
+use crate::news::{News, Part};
 use crate::render::Canvas;
 use crate::render::rounded_rect;
 use crate::surface::Surface;
@@ -35,6 +36,11 @@ const CLOCK_TIMER: usize = 2;
 /// The second look at the processor, soon after the first, which gives its first figure.
 const SAMPLE_TIMER: usize = 3;
 const SAMPLE_MS: u32 = 700;
+/// Reads Windows' notifications again while open, which doesn't tell when there's a new one.
+const NEWS_TIMER: usize = 4;
+const NEWS_MS: u32 = 5000;
+/// Posted to the panel once those are read, if anything is new.
+const WM_NEWS: u32 = WM_APP + 1;
 
 /// Sizes in points: the panel, the room between its cards and round them for their shadows,
 /// and how far it stays from the screen's edge and the menu bar.
@@ -55,6 +61,8 @@ const RADIUS: f32 = crate::design::CARD_RADIUS;
 /// What a point on the panel is over.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Target {
+    /// Something on the card of notifications.
+    News(Part),
     /// Opens Windows' own calendar.
     Calendar,
     /// The widgets that open what they show.
@@ -95,11 +103,25 @@ fn opener(widget: Widget) -> Target {
     }
 }
 
+/// Reads Windows' notifications, for the panel to have them at once when it opens.
+pub fn prepare() {
+    read_news(HWND::default());
+}
+
+/// Has them read again, and the panel at `hwnd` told.
+fn read_news(hwnd: HWND) {
+    let scale = unsafe { GetDpiForSystem() } as f32 / 96.0;
+    let side = (crate::news::ICON * scale).round() as u32;
+    crate::toasts::read(side, hwnd, WM_NEWS);
+}
+
 /// A card to draw: where it is, and its corners' radius.
 type Card = ([f32; 4], f32);
 
 /// Where everything goes, in the window.
 struct Plan {
+    /// The card of notifications, if there's one.
+    news: Option<[f32; 4]>,
     widgets: Vec<(Widget, [f32; 4])>,
     buttons: Vec<(Target, [f32; 4])>,
     /// From the top of the first card to the bottom of the last.
@@ -145,6 +167,11 @@ struct State {
     cpu_before: Option<widgets::CpuTimes>,
     /// Where each widget shown is, in the window, as last drawn.
     placed: Vec<(Widget, [f32; 4])>,
+    /// Windows' notifications, over the widgets; put away while those are edited.
+    news: News,
+    /// The panel as last drawn, over glass: scrolling the notifications draws only their card
+    /// anew.
+    drawn: Option<Pixmap>,
     /// The widgets are being added, removed and moved.
     editing: bool,
     /// The widget being dragged to another place.
@@ -163,17 +190,37 @@ impl State {
         widget.height(weeks, self.note.len())
     }
 
-    /// Where `shown` go, as many of them as the screen has room for: a row for each, but for
-    /// two small ones after another, which share one. Also returns where the next would start.
-    fn rows(&self, shown: &[Widget]) -> (Vec<(Widget, [f32; 4])>, f32) {
+    /// How tall the card of notifications is: as tall as it would like, as far as the widgets
+    /// and Edit Widgets leave room, but never so low that nothing can be read on it.
+    fn news_height(&self) -> f32 {
+        let wants = match self.editing {
+            true => 0.0,
+            false => self.news.wants(self.scale),
+        };
+        if wants <= 0.0 {
+            return 0.0;
+        }
+        let all = (self.monitor.bottom - self.anchor.y) as f32 - self.px(2.0 * BELOW);
+        let gap = self.px(GAP).round();
+        let widgets = self.rows(self.options.order.shown(), 0.0).1 - self.px(MARGIN);
+        let left = all - widgets - gap - self.px(BUTTON_H).round() - gap;
+        wants.min(left.max(self.px(crate::news::LEAST)).floor())
+    }
+
+    /// Where `shown` go, as many of them as the screen has room for with the top `taken` by
+    /// something else: a row for each, but for two small ones after another, which share one.
+    /// Also returns where the next would start.
+    fn rows(&self, shown: &[Widget], taken: f32) -> (Vec<(Widget, [f32; 4])>, f32) {
         let m = self.px(MARGIN);
         let at = |v: f32| self.px(v).round();
-        // The buttons under them need room too: Edit Widgets, and while editing two rows.
+        // The buttons under them need room too: Edit Widgets, and while editing two rows,
+        // which are left free otherwise as well, so that none drops out of sight then.
+        let buttons = if taken > 0.0 { 1.0 } else { 2.0 };
         let room = (self.monitor.bottom - self.anchor.y) as f32
             - self.px(2.0 * BELOW)
-            - 2.0 * self.px(BUTTON_H + GAP);
+            - buttons * self.px(BUTTON_H + GAP);
         let mut placed: Vec<(Widget, [f32; 4])> = Vec::new();
-        let mut top = m;
+        let mut top = m + taken;
         let mut left = shown;
         while let [widget, rest @ ..] = left {
             let mut tall = at(self.tall(*widget));
@@ -214,8 +261,11 @@ impl State {
         let half = self.px(widgets::HALF).round();
         let across = |i: usize| m + (i % 2) as f32 * (wide - half);
         let shown = self.options.order.shown();
-        let (placed, mut top) = self.rows(shown);
+        let news = self.news_height();
+        let taken = if news > 0.0 { news + gap } else { 0.0 };
+        let (placed, mut top) = self.rows(shown, taken);
         let mut plan = Plan {
+            news: (news > 0.0).then_some([m, m, wide, news]),
             widgets: placed,
             buttons: Vec::new(),
             height: 0.0,
@@ -227,7 +277,7 @@ impl State {
             let some = !hidden.is_empty() || plan.widgets.len() < shown.len();
             hidden.retain(|&widget| {
                 let with: Vec<Widget> = shown.iter().copied().chain([widget]).collect();
-                self.rows(&with).0.len() == with.len()
+                self.rows(&with, 0.0).0.len() == with.len()
             });
             if some && hidden.is_empty() {
                 plan.buttons.push((Target::Full, [m, top, wide, button]));
@@ -310,7 +360,7 @@ impl State {
         // so that it stays in sight.
         loop {
             let shown = self.options.order.shown();
-            let seen = self.rows(shown).0.iter().any(|(w, _)| *w == moving);
+            let seen = self.rows(shown, 0.0).0.iter().any(|(w, _)| *w == moving);
             let at = shown.iter().position(|&w| w == moving).unwrap_or(0);
             let Some(earlier) = at.checked_sub(1).filter(|_| !seen) else {
                 break;
@@ -338,7 +388,13 @@ impl State {
             false => opener(widget),
         });
         let buttons = plan.buttons.iter().map(|&(target, _)| target);
-        widgets
+        let news = match plan.news {
+            Some(_) => self.news.stops(self.scale),
+            None => Vec::new(),
+        };
+        news.into_iter()
+            .map(Target::News)
+            .chain(widgets)
             .chain(buttons)
             .filter(|&target| target != Target::Full)
             .collect()
@@ -357,6 +413,11 @@ impl State {
             (Some(i), false) => (i + n - 1) % n,
         };
         self.keyed = Some(stops[next]);
+        self.news.left();
+        if let Target::News(part) = stops[next] {
+            let tall = self.news_height();
+            self.news.reveal(part, tall, self.scale);
+        }
     }
 
     /// Does what the keyboard is on, `target`. A widget taken out or put back leaves it on the
@@ -377,12 +438,37 @@ impl State {
         }
     }
 
+    /// Clears the notification the keyboard is on, and goes to the next. Returns whether it's
+    /// on one.
+    fn clear_keyed(&mut self) -> bool {
+        let Some(Target::News(Part::Open(id) | Part::More(id))) = self.keyed else {
+            return false;
+        };
+        let on = |state: &Self| -> Vec<Target> {
+            let mut stops = state.stops();
+            stops.retain(|stop| matches!(stop, Target::News(Part::Open(_))));
+            stops
+        };
+        let open = Target::News(Part::Open(id));
+        let at = on(self).iter().position(|&stop| stop == open);
+        self.click(Target::News(Part::Clear(id)));
+        let left = on(self);
+        let next = left.get(at.unwrap_or_default()).or(left.last()).copied();
+        self.keyed = next.or(self.stops().first().copied());
+        if let Some(Target::News(part)) = self.keyed {
+            let tall = self.news_height();
+            self.news.reveal(part, tall, self.scale);
+        }
+        true
+    }
+
     /// Does what `key` asks of the panel. Returns whether that's anything.
     fn key(&mut self, key: u16, shift: bool) -> bool {
         match (key, self.keyed) {
             (k, _) if k == VK_TAB.0 => self.step(!shift),
             (k, _) if k == VK_DOWN.0 || k == VK_RIGHT.0 => self.step(true),
             (k, _) if k == VK_UP.0 || k == VK_LEFT.0 => self.step(false),
+            (k, _) if k == VK_DELETE.0 || k == VK_BACK.0 => return self.clear_keyed(),
             (k, Some(target)) if k == VK_RETURN.0 || k == VK_SPACE.0 => self.press_key(target),
             _ => return false,
         }
@@ -394,6 +480,10 @@ impl State {
     fn click(&mut self, target: Target) {
         let after = match target {
             Target::Full => return,
+            Target::News(part) => match self.press_news(part) {
+                Some(after) => after,
+                None => return,
+            },
             Target::Edit => return self.set_editing(true),
             Target::Done => return self.set_editing(false),
             Target::Reset => return self.options.order = default_widgets(),
@@ -409,6 +499,32 @@ impl State {
         self.done = true;
     }
 
+    /// Does what a click on `part` of the notifications does. Returns what's to be done once
+    /// the panel is gone, if it's to go.
+    fn press_news(&mut self, part: Part) -> Option<After> {
+        let mut gone = self.news.press(part);
+        let after = match part {
+            Part::Allow => Some(After::Run(w!("ms-settings:privacy-notifications"))),
+            Part::Open(id) => {
+                let app = self.news.app(id).unwrap_or_default();
+                match crate::toasts::opens(&app) {
+                    // As in Windows, one that has been opened is done with.
+                    Some(target) => {
+                        gone.push(id);
+                        Some(After::App(target))
+                    }
+                    None => Some(After::WindowsPanel),
+                }
+            }
+            _ => None,
+        };
+        if !gone.is_empty() {
+            crate::toasts::clear(gone);
+            self.news.show(crate::toasts::latest());
+        }
+        after
+    }
+
     /// Takes another look at the processor, memory, the drive and the note.
     fn sample(&mut self) {
         let now = widgets::cpu_times();
@@ -422,6 +538,8 @@ impl State {
 }
 
 enum After {
+    /// The app the Start menu names so.
+    App(String),
     Run(PCWSTR),
     WindowsPanel,
     /// The note, in Notepad.
@@ -475,7 +593,12 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
         editing: false,
         moving: None,
         swapped: None,
+        news: News::default(),
+        drawn: None,
     };
+    // As they were last read; what's new since comes a moment later.
+    state.news.show(crate::toasts::latest());
+    read_news(hwnd);
     state.sample();
     state.coming.start(hwnd);
     state.draw();
@@ -492,6 +615,7 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
     }
     crate::win::start_timer(hwnd, SAMPLE_TIMER, SAMPLE_MS);
     crate::win::start_timer(hwnd, REFRESH_TIMER, REFRESH_MS);
+    crate::win::start_timer(hwnd, NEWS_TIMER, NEWS_MS);
     loop {
         if STATE.with_borrow(|s| s.as_ref().is_none_or(|s| s.done)) {
             break;
@@ -515,9 +639,26 @@ pub fn show(anchor: POINT, options: Options) -> (bool, Widgets) {
         Some(After::WindowsPanel) => crate::shell::press_win_key(b'N'),
         Some(After::Run(target)) => crate::shell::open(target),
         Some(After::Note) => open_note(),
+        Some(After::App(target)) => open_app(&target),
         None => return (false, order),
     }
     (true, order)
+}
+
+/// Brings the app that `target` starts to the front, or starts it. One the Start menu doesn't
+/// have can only be opened from Windows' own list.
+fn open_app(target: &str) {
+    let app = crate::apps::App::from_start("", target);
+    let mut windows = crate::running::taskbar_windows(true);
+    windows.retain(|window| app.owns(window));
+    let windows: Vec<HWND> = windows.iter().map(|window| window.hwnd).collect();
+    if !windows.is_empty() {
+        crate::running::activate_app(&windows);
+    } else if app.shell_item().is_some() {
+        app.launch();
+    } else {
+        crate::shell::press_win_key(b'N');
+    }
 }
 
 /// Opens the note in Notepad, making an empty one first where there's none.
@@ -597,6 +738,8 @@ impl State {
         if let Some(surface) = &self.surface {
             surface.present_faded(self.hwnd, &canvas, self.position, self.coming.alpha());
         }
+        // Without glass the card's shadow and edge would have to be drawn anew as well.
+        self.drawn = crate::glass::on().then_some(canvas);
         // A glass under each card; those left over hide.
         while self.glasses.len() < self.cards.len() {
             self.glasses
@@ -618,6 +761,56 @@ impl State {
                 None => glass.hide(),
             }
         }
+    }
+
+    /// Draws the card of notifications anew and leaves the rest as it is, which takes a third of
+    /// the time.
+    fn draw_news(&mut self) {
+        match self.repaint_news() {
+            Some(canvas) => {
+                if let Some(surface) = &self.surface {
+                    let alpha = self.coming.alpha();
+                    surface.present_faded(self.hwnd, &canvas, self.position, alpha);
+                }
+                self.drawn = Some(canvas);
+            }
+            None => self.draw(),
+        }
+    }
+
+    /// The panel as last drawn with the card of notifications as it is now. None where it has
+    /// to be drawn whole.
+    fn repaint_news(&mut self) -> Option<Pixmap> {
+        let area = self.plan().news?;
+        let mut canvas = self.drawn.take()?;
+        let [x, y, w, h] = area;
+        let rect = tiny_skia::Rect::from_xywh(x, y, w, h)?;
+        let clear = Paint {
+            blend_mode: tiny_skia::BlendMode::Clear,
+            anti_alias: false,
+            ..Paint::default()
+        };
+        canvas.fill_rect(rect, &clear, tiny_skia::Transform::identity(), None);
+        let r = RADIUS * self.scale;
+        let bare = crate::theme::ink(1);
+        crate::render::fill_rounded(&mut canvas, x, y, w, h, r, bare);
+        self.targets.retain(|(t, _)| !matches!(t, Target::News(_)));
+        let found = self.paint_news(&mut canvas, area);
+        self.targets.splice(0..0, found);
+        Some(canvas)
+    }
+
+    /// Draws what's on the card of notifications, at `area`. Returns what can be pressed.
+    fn paint_news(&mut self, canvas: &mut Pixmap, area: [f32; 4]) -> Vec<(Target, [f32; 4])> {
+        let part = |target| match target {
+            Some(Target::News(part)) => Some(part),
+            _ => None,
+        };
+        let on = (part(self.hovered), part(self.keyed));
+        let found = self.news.draw(canvas, area, self.scale, on).into_iter();
+        found
+            .map(|(part, area)| (Target::News(part), area))
+            .collect()
     }
 
     fn paint(&mut self, sw: u32, sh: u32) -> Option<Pixmap> {
@@ -690,6 +883,11 @@ impl State {
         let month_name = format!("{month_name} {year}");
 
         let plan = self.plan();
+        if let Some(area) = plan.news {
+            card(&mut canvas, area, RADIUS * s, false);
+            let found = self.paint_news(&mut canvas, area);
+            self.targets.extend(found);
+        }
         for &(widget, area) in &plan.widgets {
             let [x, top, wide, tall] = area;
             let target = opener(widget);
@@ -793,6 +991,26 @@ impl State {
             .map(|(target, _)| *target)
     }
 
+    /// A turn of the wheel with the pointer at `(x, y)`: over the notifications they scroll.
+    fn wheel(&mut self, delta: i32, x: i32, y: i32) {
+        let Some([left, top, wide, tall]) = self.plan().news else {
+            return;
+        };
+        let (fx, fy) = (x as f32, y as f32);
+        if fx < left || fx >= left + wide || fy < top || fy >= top + tall {
+            return;
+        }
+        if self.news.wheel(delta, tall, self.scale) {
+            // What's under the pointer now is only known once it's drawn.
+            self.hovered = None;
+            self.draw_news();
+            self.hovered = self.target_at(x, y);
+            if self.hovered.is_some() {
+                self.draw_news();
+            }
+        }
+    }
+
     /// Whether window point `(x, y)` is on one of the cards.
     fn inside(&self, x: i32, y: i32) -> bool {
         let m = self.px(MARGIN) as i32;
@@ -832,9 +1050,8 @@ unsafe extern "system" fn notifications_proc(
         WM_TIMER if wparam.0 == CLOCK_TIMER => {
             crate::win::start_timer(hwnd, CLOCK_TIMER, ms_to_next_minute());
             with(|s| {
-                if s.options.order.shown().contains(&Widget::Clock) {
-                    s.draw();
-                }
+                // Both the clock and how long ago a notification came.
+                s.draw();
             });
             LRESULT(0)
         }
@@ -843,6 +1060,24 @@ unsafe extern "system" fn notifications_proc(
                 s.sample();
                 s.draw();
             });
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == NEWS_TIMER => {
+            read_news(hwnd);
+            LRESULT(0)
+        }
+        WM_NEWS => {
+            with(|s| {
+                s.news.show(crate::toasts::latest());
+                s.draw();
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            // The wheel's position comes in screen pixels.
+            let (x, y) = point();
+            with(|s| s.wheel(delta, x - s.position.x, y - s.position.y));
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 as u16 == VK_ESCAPE.0 => {
@@ -887,8 +1122,17 @@ unsafe extern "system" fn notifications_proc(
                 }
                 let hovered = s.target_at(x, y);
                 if hovered != s.hovered {
+                    if s.hovered == Some(Target::News(Part::ClearAll)) {
+                        s.news.left();
+                    }
+                    let within = |target| matches!(target, None | Some(Target::News(_)));
+                    let news = within(s.hovered) && within(hovered);
                     s.hovered = hovered;
-                    s.draw();
+                    if news {
+                        s.draw_news();
+                    } else {
+                        s.draw();
+                    }
                 }
             });
             LRESULT(0)
@@ -1019,6 +1263,8 @@ mod tests {
             editing: false,
             moving: None,
             swapped: None,
+            news: News::default(),
+            drawn: None,
         }
     }
 
@@ -1319,6 +1565,202 @@ mod tests {
                 for (_, b) in &placed[i + 1..] {
                     assert!(a[1] + a[3] < b[1] || a[0] + a[2] < b[0]);
                 }
+            }
+        }
+    }
+
+    /// The panel on Rohit's screen, with every widget and made-up notifications.
+    fn with_news() -> State {
+        set_day(2026, 12, 30, 3);
+        widgets::WEEK_START.set(Some(0));
+        let mut state = on_screen(1.25, 1200);
+        state.options.order = Widgets::of(Widget::ALL);
+        state.note = vec!["Try Spotlight with the Windows key.".to_owned()];
+        state.news.show(Some(crate::news::tests::some()));
+        state
+    }
+
+    #[test]
+    fn notifications_take_the_room_the_widgets_leave() {
+        let mut state = with_news();
+        painted(&mut state);
+        let plan = state.plan();
+        assert_eq!(plan.widgets.len(), 5, "none has to go");
+        let [_, top, _, tall] = plan.news.unwrap();
+        assert!(top + tall < plan.widgets[0].1[1]);
+        assert!(tall >= state.px(230.0), "{tall}");
+        let end = state.anchor.y as f32 + state.px(BELOW) + plan.height;
+        assert!(end <= 1200.0, "{end}");
+        // With fewer widgets it's as tall as it likes, and no taller.
+        state.options.order = Widgets::of(&Widget::ALL[..1]);
+        assert_eq!(state.plan().news.unwrap()[3], state.news.wants(1.25));
+        // Editing has all the room.
+        state.click(Target::Edit);
+        assert!(state.plan().news.is_none());
+        assert!(!state.stops().iter().any(|s| matches!(s, Target::News(_))));
+        // On short screens it still ends in sight.
+        for (scale, tall) in SCREENS {
+            for shown in [Widget::ALL, &Widget::ALL[2..3], &[]] {
+                let mut state = on_screen(scale, tall);
+                state.news.show(Some(crate::news::tests::some()));
+                state.options.order = Widgets::of(shown);
+                painted(&mut state);
+                let end = state.anchor.y as f32 + state.px(BELOW) + state.height();
+                assert!(
+                    end <= tall as f32,
+                    "{shown:?} at {scale}, {tall} high: {end}"
+                );
+                for target in state.stops() {
+                    state.key(VK_TAB.0, false);
+                    assert_eq!(state.keyed, Some(target));
+                    painted(&mut state);
+                    let (x, y) = middle(&state, target);
+                    let found = state.target_at(x, y);
+                    assert!(found.is_some(), "{target:?} at {scale}, {tall} high");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_card_drawn_by_itself_is_as_in_the_whole() {
+        crate::glass::set_on(true);
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            let mut state = with_news();
+            state.click(Target::News(Part::More(9)));
+            state.drawn = Some(painted(&mut state));
+            let tall = state.news_height();
+            assert!(state.news.wheel(-120, tall, 1.25));
+            state.hovered = Some(Target::News(Part::Open(6)));
+            let alone = state.repaint_news().unwrap();
+            let targets = state.targets.clone();
+            let whole = painted(&mut state);
+            assert!(alone.data() == whole.data(), "dark {dark}");
+            assert_eq!(targets, state.targets);
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_notification_opens_its_app() {
+        let mut state = with_news();
+        painted(&mut state);
+        let open = |id| Target::News(Part::Open(id));
+        let (x, y) = middle(&state, open(8));
+        assert_eq!(state.target_at(x, y), Some(open(8)));
+        // The button that clears comes with the pointer, over the rest.
+        state.hovered = Some(open(8));
+        painted(&mut state);
+        let (x, y) = middle(&state, Target::News(Part::Clear(8)));
+        assert_eq!(state.target_at(x, y), Some(Target::News(Part::Clear(8))));
+        state.click(Target::News(Part::More(9)));
+        assert!(!state.done, "its others show here");
+        state.click(Target::News(Part::ClearAll));
+        assert!(
+            !state.done && state.news.wants(1.0) > 100.0,
+            "it asks first"
+        );
+    }
+
+    /// Draws the panel with made-up notifications as on Rohit's screen, and times it.
+    #[test]
+    #[ignore = "writes target/coast/news-*.png"]
+    fn preview_news() {
+        crate::glass::set_on(true);
+        let icon = |id: &str| {
+            let _ = unsafe {
+                windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+                )
+            };
+            let name = windows::core::HSTRING::from(format!(r"shell:AppsFolder\{id}"));
+            let item: windows::Win32::UI::Shell::IShellItem =
+                unsafe { windows::Win32::UI::Shell::SHCreateItemFromParsingName(&name, None) }
+                    .ok()?;
+            let icon = crate::icon_helper::pictures(Some(&item), &[40], false).pop()?;
+            icon.map(std::sync::Arc::new)
+        };
+        let reading = || {
+            let mut some = crate::news::tests::some();
+            for (app, id) in [
+                ("messages", "Microsoft.YourPhone_8wekyb3d8bbwe!App"),
+                (
+                    "outlook",
+                    "Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows",
+                ),
+                ("claude", "Claude_pzs8sxrjxfjjc!Claude"),
+                (
+                    "microsoft store",
+                    "Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+                ),
+            ] {
+                some.icons.insert(app.to_owned(), icon(id));
+            }
+            some
+        };
+        let reading = reading();
+        for dark in [false, true] {
+            crate::theme::set_dark(dark);
+            for name in [
+                "news",
+                "news-hover",
+                "news-open",
+                "news-end",
+                "news-none",
+                "news-no",
+            ] {
+                let mut state = with_news();
+                state.options.hour24 = false;
+                state.news.show(Some(reading.clone()));
+                match name {
+                    "news-hover" => state.hovered = Some(Target::News(Part::Open(9))),
+                    "news-open" => {
+                        state.click(Target::News(Part::More(9)));
+                        state.click(Target::News(Part::ClearAll));
+                        state.hovered = Some(Target::News(Part::Clear(7)));
+                    }
+                    "news-end" => {
+                        let last = state.stops().into_iter();
+                        let last = last.filter(|s| matches!(s, Target::News(_))).last();
+                        for _ in 0..state.stops().iter().position(|&s| Some(s) == last).unwrap() + 1
+                        {
+                            state.key(VK_TAB.0, false);
+                        }
+                    }
+                    "news-none" => state.news.show(Some(Default::default())),
+                    "news-no" => state.news.show(Some(crate::toasts::Reading {
+                        refused: true,
+                        ..Default::default()
+                    })),
+                    _ => {}
+                }
+                painted(&mut state);
+                let start = std::time::Instant::now();
+                let picture = painted(&mut state);
+                let whole = start.elapsed();
+                state.drawn = Some(picture.clone());
+                let start = std::time::Instant::now();
+                state.repaint_news();
+                println!(
+                    "{name}: drawn in {whole:?}, the card in {:?}",
+                    start.elapsed()
+                );
+                let sheets: Vec<_> = (state.cards.iter())
+                    .map(|&([left, top, width, height], radius)| {
+                        let bar = crate::glass::Bar {
+                            left,
+                            top,
+                            width,
+                            height,
+                            radius,
+                        };
+                        (bar, crate::glass::CARD)
+                    })
+                    .collect();
+                let at = |px| crate::reference::at(px) - state.px(MARGIN) as i32;
+                let at = (at(1165), at(45));
+                crate::reference::compare(name, "", &picture, at, &sheets);
             }
         }
     }

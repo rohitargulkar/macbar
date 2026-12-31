@@ -145,6 +145,7 @@ impl Light {
 }
 
 /// The Glass setting is on. Off until Macbar reads its settings, and so in tests' pictures.
+#[cfg(not(test))]
 static ON: AtomicBool = AtomicBool::new(false);
 /// Liquid Glass is set to Tinted.
 static TINTED: AtomicBool = AtomicBool::new(false);
@@ -159,7 +160,16 @@ static GENERATION: AtomicU32 = AtomicU32::new(0);
 
 /// Turns glass on or off everywhere, as the setting says.
 pub fn set_on(on: bool) {
+    // Each test has its own, so that none beside it makes real glass.
+    #[cfg(test)]
+    return TEST_ON.set(on);
+    #[cfg(not(test))]
     ON.store(on, Ordering::Relaxed);
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Makes every glass Tinted or Clear, as the setting says. Returns whether that changed, so
@@ -202,7 +212,11 @@ pub fn transparent() -> bool {
 
 /// Whether panels have glass under them now.
 pub fn on() -> bool {
-    ON.load(Ordering::Relaxed) && CLEAR.load(Ordering::Relaxed)
+    #[cfg(test)]
+    let on = TEST_ON.get();
+    #[cfg(not(test))]
+    let on = ON.load(Ordering::Relaxed);
+    on && CLEAR.load(Ordering::Relaxed)
 }
 
 /// The glass under one panel. Nothing is made until it first shows.

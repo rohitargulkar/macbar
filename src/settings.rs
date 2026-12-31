@@ -387,7 +387,7 @@ pub const FEATURES: [FeatureInfo; 66] = [
     on(
         Feature::NotificationCenter,
         "notification_center",
-        "clicking the clock opens Macbar's Notification Center, with widgets and a calendar; off, it opens Windows' own",
+        "clicking the clock opens Macbar's Notification Center, with notifications, widgets and a calendar; off, it opens Windows' own",
     ),
     on(
         Feature::QuickLook,
