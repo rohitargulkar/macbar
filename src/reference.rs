@@ -91,7 +91,8 @@ pub fn compare(
 
 /// The part `(x, y, width, height)`, measured at 125 %, of the design's picture `name`.
 pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
-    let folder = std::env::var("MACBAR_REFERENCE").ok()?;
+    let folder = std::env::var("MACBAR_PARTS").or_else(|_| std::env::var("MACBAR_REFERENCE"));
+    let folder = folder.ok()?;
     let picture = Pixmap::load_png(format!("{folder}/{name}.png")).ok()?;
     let (w, h) = (at(w as i32) as u32, at(h as i32) as u32);
     picture.clone_rect(tiny_skia::IntRect::from_xywh(at(x), at(y), w, h)?)
@@ -102,6 +103,14 @@ pub fn part(name: &str, (x, y, w, h): (i32, i32, u32, u32)) -> Option<Pixmap> {
 fn glass(screen: &mut Pixmap, (x, y): (i32, i32), bar: &Bar, look: crate::glass::Look) {
     let (left, top) = (x as f32 + bar.left, y as f32 + bar.top);
     let (w, h, r) = (bar.width, bar.height, bar.radius);
+    if std::env::var_os("MACBAR_LIQUID").is_some() && look.rim {
+        // The Dock's is thinner than a panel's.
+        let liquid = match look.tint.0[3] < 150 {
+            true => crate::liquid::CLEAR,
+            false => crate::liquid::panel(crate::theme::dark()),
+        };
+        return crate::liquid::lay(screen, &[(left, top, w, h, r)], &liquid, scale());
+    }
     let blurred = blur(screen, look.saturation);
     let shadow = crate::render::Shadow {
         steps: 14,

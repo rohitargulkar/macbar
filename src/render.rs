@@ -996,6 +996,14 @@ mod tests {
                     let x = 285.6 + 60.0 * i as f32 + if i > 14 { 18.8 } else { 0.0 };
                     let look = if dark { "desk-dark" } else { "desk-light" };
                     let small = crate::reference::part(look, (x.round() as i32, 928, 50, 50));
+                    // Without the corners of the picture it was cut from.
+                    let small = small.map(|cut| {
+                        let side = cut.width();
+                        let mut own = Pixmap::new(side, side).unwrap();
+                        let r = if i > 14 { 0.0 } else { side as f32 * 0.24 };
+                        rounded_picture(&mut own, &cut, 0.0, 0.0, side as f32, r);
+                        own
+                    });
                     let large = small
                         .as_ref()
                         .and_then(|icon| shrink(icon, at(88) as u32, at(88) as u32));

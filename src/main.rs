@@ -51,6 +51,8 @@ mod label;
 mod language;
 mod launch;
 mod lens;
+#[cfg(test)]
+mod liquid;
 mod media;
 mod menu;
 mod menubar;
